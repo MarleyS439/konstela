@@ -289,14 +289,16 @@ Rectangle {
                         height: visible ? implicitHeight : 0
                         onTriggered: tabItem.page.view.audioMuted = !tabItem.muted
                     }
-                    QQC2.MenuItem {
+                    HintMenuItem {
+                        hint: "F5"
                         text: "Recarregar"
                         icon.name: "view-refresh"
                         enabled: !tabItem.blank
                         onTriggered: tabItem.page.view.reload()
                     }
                     QQC2.MenuSeparator {}
-                    QQC2.MenuItem {
+                    HintMenuItem {
+                        hint: "Ctrl+W"
                         text: "Fechar aba"
                         icon.name: "window-close"
                         onTriggered: strip.closeRequested(tabItem.index)

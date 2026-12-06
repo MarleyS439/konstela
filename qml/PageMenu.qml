@@ -50,7 +50,7 @@ QQC2.Menu {
     function can(flag) { return ((info.editFlags || 0) & flag) !== 0 }
 
     // Item que some por inteiro (sem deixar espaço) quando não se aplica
-    component Item_: QQC2.MenuItem {
+    component Item_: HintMenuItem {
         property bool shown: true
         visible: shown
         height: shown ? implicitHeight : 0
@@ -104,21 +104,21 @@ QQC2.Menu {
     Sep_ { shown: menu.isMedia }
 
     // ---- campo de texto
-    Item_ { shown: menu.editable; text: "Desfazer"; icon.name: "edit-undo"; enabled: menu.can(ContextMenuRequest.CanUndo)
+    Item_ { shown: menu.editable; hint: "Ctrl+Z"; text: "Desfazer"; icon.name: "edit-undo"; enabled: menu.can(ContextMenuRequest.CanUndo)
             onTriggered: menu.act(WebEngineView.Undo) }
-    Item_ { shown: menu.editable; text: "Refazer"; icon.name: "edit-redo"; enabled: menu.can(ContextMenuRequest.CanRedo)
+    Item_ { shown: menu.editable; hint: "Ctrl+Shift+Z"; text: "Refazer"; icon.name: "edit-redo"; enabled: menu.can(ContextMenuRequest.CanRedo)
             onTriggered: menu.act(WebEngineView.Redo) }
     Sep_ { shown: menu.editable }
-    Item_ { shown: menu.editable; text: "Recortar"; icon.name: "edit-cut"; enabled: menu.can(ContextMenuRequest.CanCut)
+    Item_ { shown: menu.editable; hint: "Ctrl+X"; text: "Recortar"; icon.name: "edit-cut"; enabled: menu.can(ContextMenuRequest.CanCut)
             onTriggered: menu.act(WebEngineView.Cut) }
-    Item_ { shown: menu.editable || menu.hasSelection; text: "Copiar"; icon.name: "edit-copy"
+    Item_ { shown: menu.editable || menu.hasSelection; hint: "Ctrl+C"; text: "Copiar"; icon.name: "edit-copy"
             enabled: !menu.editable || menu.can(ContextMenuRequest.CanCopy)
             onTriggered: menu.act(WebEngineView.Copy) }
-    Item_ { shown: menu.editable; text: "Colar"; icon.name: "edit-paste"; enabled: menu.can(ContextMenuRequest.CanPaste)
+    Item_ { shown: menu.editable; hint: "Ctrl+V"; text: "Colar"; icon.name: "edit-paste"; enabled: menu.can(ContextMenuRequest.CanPaste)
             onTriggered: menu.act(WebEngineView.Paste) }
-    Item_ { shown: menu.editable; text: "Colar sem formatação"; icon.name: "edit-paste"; enabled: menu.can(ContextMenuRequest.CanPaste)
+    Item_ { shown: menu.editable; hint: "Ctrl+Shift+V"; text: "Colar sem formatação"; icon.name: "edit-paste"; enabled: menu.can(ContextMenuRequest.CanPaste)
             onTriggered: menu.act(WebEngineView.PasteAndMatchStyle) }
-    Item_ { shown: menu.editable; text: "Selecionar tudo"; icon.name: "edit-select-all"; enabled: menu.can(ContextMenuRequest.CanSelectAll)
+    Item_ { shown: menu.editable; hint: "Ctrl+A"; text: "Selecionar tudo"; icon.name: "edit-select-all"; enabled: menu.can(ContextMenuRequest.CanSelectAll)
             onTriggered: menu.act(WebEngineView.SelectAll) }
 
     // ---- texto selecionado
@@ -128,16 +128,16 @@ QQC2.Menu {
     Sep_ { shown: menu.hasSelection || menu.editable }
 
     // ---- página
-    Item_ { shown: menu.plainPage; text: "Voltar"; icon.name: "go-previous"; enabled: menu.view && menu.view.canGoBack
+    Item_ { shown: menu.plainPage; hint: "Alt+Left"; text: "Voltar"; icon.name: "go-previous"; enabled: menu.view && menu.view.canGoBack
             onTriggered: menu.view.goBack() }
-    Item_ { shown: menu.plainPage; text: "Avançar"; icon.name: "go-next"; enabled: menu.view && menu.view.canGoForward
+    Item_ { shown: menu.plainPage; hint: "Alt+Right"; text: "Avançar"; icon.name: "go-next"; enabled: menu.view && menu.view.canGoForward
             onTriggered: menu.view.goForward() }
-    Item_ { shown: menu.plainPage; text: "Recarregar"; icon.name: "view-refresh"
+    Item_ { shown: menu.plainPage; hint: "F5"; text: "Recarregar"; icon.name: "view-refresh"
             onTriggered: menu.view.reload() }
     Sep_ { shown: menu.plainPage }
-    Item_ { shown: menu.plainPage; text: "Salvar página como…"; icon.name: "document-save-as"
+    Item_ { shown: menu.plainPage; hint: "Ctrl+S"; text: "Salvar página como…"; icon.name: "document-save-as"
             onTriggered: menu.act(WebEngineView.SavePage) }
-    Item_ { shown: menu.plainPage; text: "Imprimir…"; icon.name: "document-print"
+    Item_ { shown: menu.plainPage; hint: "Ctrl+P"; text: "Imprimir…"; icon.name: "document-print"
             onTriggered: menu.printRequested() }
     // Compartilhar: o link sob o cursor ou, sem link, a página
     ShareMenu {
@@ -154,11 +154,11 @@ QQC2.Menu {
     Item_ { shown: menu.plainPage && menu.webPage; text: "Código QR da página"; icon.name: "view-barcode-qr"
             onTriggered: menu.qrRequested(menu.pageUrl, menu.view.title) }
     Sep_ {}
-    Item_ { shown: menu.plainPage && menu.webPage; text: "Ver código-fonte"; icon.name: "text-html"
+    Item_ { shown: menu.plainPage && menu.webPage; hint: "Ctrl+U"; text: "Ver código-fonte"; icon.name: "text-html"
             onTriggered: menu.tab.viewSource() }
     Item_ { shown: !menu.editable && menu.webPage && menu.store && menu.store.adblockEnabled; text: "Bloquear elemento…"; icon.name: "edit-delete-shred"
             onTriggered: menu.blockElementRequested(menu.info.x, menu.info.y) }
-    Item_ { text: "Inspecionar"; icon.name: "code-context"
+    Item_ { hint: "Ctrl+Shift+I"; text: "Inspecionar"; icon.name: "code-context"
             // Abre o painel do desenvolvedor e então aponta o elemento (Main.inspect)
             onTriggered: menu.tab.inspectRequested(true) }
 }

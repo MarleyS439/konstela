@@ -629,7 +629,7 @@ QQC2.TextField {
                 }
                 QQC2.MenuSeparator {}
                 QQC2.MenuItem {
-                    text: "Atualizar listas (EasyList + EasyPrivacy)"
+                    text: "Atualizar listas de bloqueio"
                     icon.name: "view-refresh"
                     onTriggered: field.adblock.update()
                 }
@@ -678,7 +678,8 @@ QQC2.TextField {
                     onObjectRemoved: (index, object) => keyMenu.removeItem(object)
                 }
                 QQC2.MenuSeparator {}
-                QQC2.MenuItem {
+                HintMenuItem {
+                    hint: "Ctrl+Shift+P"
                     text: "Gerenciar senhas…"
                     icon.name: "configure"
                     onTriggered: field.managePasswordsRequested()

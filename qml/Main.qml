@@ -579,6 +579,7 @@ Kirigami.ApplicationWindow {
         function onFinished(ok, message) { if (message) root.showPassiveNotification(message, ok ? "short" : "long") }
     }
     Shortcut { sequence: StandardKey.Print; onActivated: root.printPage(root.currentTab) }
+    Shortcut { sequence: StandardKey.Save; onActivated: if (root.currentTab && !root.currentTab.isBlank) root.currentView.triggerWebAction(WebEngineView.SavePage) }
     PageMenu {
         id: pageMenu
         store: root.store
@@ -1061,9 +1062,9 @@ Kirigami.ApplicationWindow {
                             }
                             QQC2.MenuSeparator { visible: accountItem.visible; height: visible ? implicitHeight : 0 }
 
-                            QQC2.MenuItem { text: "Nova aba"; icon.name: "tab-new"; onTriggered: root.newTab("") }
-                            QQC2.MenuItem { text: "Nova aba anônima"; icon.name: "view-private"; onTriggered: root.newTab("", false, true) }
-                            QQC2.MenuItem { text: "Reabrir aba fechada"; icon.name: "edit-undo"; enabled: root.closedUrls.length > 0; onTriggered: root.reopenClosedTab() }
+                            HintMenuItem { hint: "Ctrl+T"; text: "Nova aba"; icon.name: "tab-new"; onTriggered: root.newTab("") }
+                            HintMenuItem { hint: "Ctrl+Shift+N"; text: "Nova aba anônima"; icon.name: "view-private"; onTriggered: root.newTab("", false, true) }
+                            HintMenuItem { hint: "Ctrl+Shift+T"; text: "Reabrir aba fechada"; icon.name: "edit-undo"; enabled: root.closedUrls.length > 0; onTriggered: root.reopenClosedTab() }
                             QQC2.MenuSeparator {}
                             ShareMenu {
                                 plasma: root.plasma
@@ -1082,19 +1083,21 @@ Kirigami.ApplicationWindow {
                                 onTriggered: root.store.setForceDark(checked)
                             }
                             QQC2.MenuSeparator {}
-                            QQC2.MenuItem { text: "Procurar na página"; icon.name: "edit-find"; onTriggered: { root.findVisible = true; findField.forceActiveFocus() } }
-                            QQC2.MenuItem {
+                            HintMenuItem { hint: "Ctrl+F"; text: "Procurar na página"; icon.name: "edit-find"; onTriggered: { root.findVisible = true; findField.forceActiveFocus() } }
+                            HintMenuItem {
+                                hint: "Ctrl+0"
                                 text: "Zoom: " + Math.round((root.currentView ? root.currentView.zoomFactor : 1) * 100) + "%"
                                 icon.name: "zoom-original"
                                 onTriggered: if (root.currentView) root.currentView.zoomFactor = 1.0
                             }
-                            QQC2.MenuItem { text: "Tela cheia"; icon.name: "view-fullscreen"; onTriggered: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
+                            HintMenuItem { hint: "F11"; text: "Tela cheia"; icon.name: "view-fullscreen"; onTriggered: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
                             QQC2.MenuSeparator {}
                             QQC2.MenuItem { text: "Painel lateral"; icon.name: "sidebar-expand-left"; onTriggered: root.sidebarVisible = true }
-                            QQC2.MenuItem { text: "Ferramentas do desenvolvedor"; icon.name: "tools"; onTriggered: devPanel.toggle(root.currentTab) }
-                            QQC2.MenuItem { text: "Imprimir…"; icon.name: "document-print"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.printPage(root.currentTab) }
-                            QQC2.MenuItem { text: "Ver código-fonte"; icon.name: "text-html"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentTab.viewSource() }
-                            QQC2.MenuItem { text: "Apagar dados de navegação…"; icon.name: "edit-clear-history"; onTriggered: clearDialog.open() }
+                            HintMenuItem { hint: "F12"; text: "Ferramentas do desenvolvedor"; icon.name: "tools"; onTriggered: devPanel.toggle(root.currentTab) }
+                            HintMenuItem { hint: "Ctrl+S"; text: "Salvar página como…"; icon.name: "document-save-as"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentView.triggerWebAction(WebEngineView.SavePage) }
+                            HintMenuItem { hint: "Ctrl+P"; text: "Imprimir…"; icon.name: "document-print"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.printPage(root.currentTab) }
+                            HintMenuItem { hint: "Ctrl+U"; text: "Ver código-fonte"; icon.name: "text-html"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentTab.viewSource() }
+                            HintMenuItem { hint: "Ctrl+Shift+Del"; text: "Apagar dados de navegação…"; icon.name: "edit-clear-history"; onTriggered: clearDialog.open() }
                             QQC2.MenuSeparator { visible: root.defaultBrowser && !root.defaultBrowser.isDefault }
                             QQC2.MenuItem {
                                 visible: root.defaultBrowser && !root.defaultBrowser.isDefault
@@ -1104,8 +1107,8 @@ Kirigami.ApplicationWindow {
                                 onTriggered: root.makeDefaultBrowser()
                             }
                             QQC2.MenuSeparator {}
-                            QQC2.MenuItem { text: "Gerenciador de tarefas"; icon.name: "speedometer"; onTriggered: taskManager.open() }
-                            QQC2.MenuItem { text: "Configurar Konstela…"; icon.name: "configure"; onTriggered: settingsView.open() }
+                            HintMenuItem { hint: "Shift+Esc"; text: "Gerenciador de tarefas"; icon.name: "speedometer"; onTriggered: taskManager.open() }
+                            HintMenuItem { hint: "Ctrl+Shift+,"; text: "Configurar Konstela…"; icon.name: "configure"; onTriggered: settingsView.open() }
                             QQC2.MenuItem { text: "Sobre o Konstela"; icon.name: "help-about"; onTriggered: settingsView.open("about") }
                         }
                     }
