@@ -177,13 +177,8 @@ Kirigami.ApplicationWindow {
                 root.showPassiveNotification("Download perigoso bloqueado (gravaria fora da pasta de Downloads)", "long")
             }
         }
-        function onDownloadStarted(download) {
-            // Download anônimo só é anunciado em janela que tem abas anônimas
-            const isPrivate = root.profiles.privateDownloads.indexOf(download) >= 0
-            if (root.active && (!isPrivate || root.hasIncognitoTabs))
-                root.showPassiveNotification("Baixando " + T.plain(download.downloadFileName), "short",
-                                             "Ver", () => root.showSidebar("downloads"))
-        }
+        // Sem aviso de "Baixando" na janela: o selo pulsante no botão do painel lateral mostra o
+        // download em andamento, e o aviso ficava dizendo "Baixando" depois de o arquivo chegar
         function onDownloadFinished(download) {
             const isPrivate = root.profiles.privateDownloads.indexOf(download) >= 0
             // Com o painel do Plasma mostrando os downloads, o aviso de concluído vem de lá

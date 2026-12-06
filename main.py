@@ -43,7 +43,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -4072,8 +4072,16 @@ class Plasma(QObject):
     # ---- downloads
     @Property(bool, notify=panelChanged)
     def panelDownloads(self):
-        """O Plasma está mostrando os downloads (então o Konstela não repete o aviso de concluído)."""
-        return self._panel_ok and self._store.plasmaPref("panelDownloads")
+        """O Plasma está mostrando os downloads (então o Konstela não repete os avisos na janela)."""
+        if not self._store.plasmaPref("panelDownloads"):
+            return False
+        if not self._panel_ok and self._bus.isConnected():
+            # Antes do primeiro download: o painel de tarefas do Plasma está no ar?
+            try:
+                self._panel_ok = bool(self._bus.interface().isServiceRegistered(self.JOB_SERVICE).value())
+            except Exception:                 # noqa: BLE001
+                pass
+        return self._panel_ok
 
     @Slot(QObject, bool)
     def track(self, download, private):
