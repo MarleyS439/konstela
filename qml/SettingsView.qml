@@ -221,7 +221,7 @@ Item {
                                 Layout.fillWidth: true
                             }
                             QQC2.Label {
-                                text: sp.prof.email || ""
+                                text: sp.prof.email && sp.prof.email !== (sp.prof.name || sp.prof.user) ? sp.prof.email : ""
                                 visible: text !== ""
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight

@@ -1048,7 +1048,8 @@ Kirigami.ApplicationWindow {
                                             text: !accountItem.connected ? "Favoritos e senhas, cifrados"
                                                   : root.sync.state === "needPass" ? "Falta a senha do cofre"
                                                   : root.sync.error ? "Erro na sincronização"
-                                                  : (accountItem.prof.email || accountItem.prof.server || "")
+                                                  : (accountItem.prof.email && accountItem.prof.email !== accountItem.prof.name
+                                                     ? accountItem.prof.email : (accountItem.prof.server || ""))
                                             color: root.sync && root.sync.error && accountItem.connected ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                                             font: Kirigami.Theme.smallFont
                                             textFormat: Text.PlainText

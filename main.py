@@ -727,6 +727,9 @@ class Store(QObject):
         t = text.strip()
         if not t:
             return "about:blank"
+        # Caminho de arquivo local (digitado ou vindo de outro programa): /…, ~/… → file://
+        if t.startswith(("/", "~/")) and not t.startswith("//"):
+            return QUrl.fromLocalFile(os.path.expanduser(t)).toString()
         kw = self.keywordEngine(t)
         if kw:
             return self.searchUrl(kw["query"], kw["engine"])
@@ -1043,12 +1046,17 @@ class Passwords(QObject):
     def _params_ok(m):
         """Parâmetros do scrypt vindos do KWallet: um meta adulterado não pode deixar a chave
         fraca (n pequeno) nem travar o navegador (n enorme)."""
+        # Também vale para o cabeçalho do cofre do Nextcloud, que o servidor pode adulterar:
+        # qualquer tipo estranho (lista, texto, bool…) é só "inválido", nunca uma exceção.
+        # Teto 2**18 (256 MiB): acima disso o maxmem do _derive recusaria de qualquer jeito.
         try:
-            n, r, p = int(m["n"]), int(m["r"]), int(m["p"])
-        except (KeyError, TypeError, ValueError):
+            n, r, p = (m[k] for k in ("n", "r", "p"))
+            if not all(type(x) is int for x in (n, r, p)) or not isinstance(m.get("salt"), str):
+                return False
+            return 2 ** 15 <= n <= 2 ** 18 and n & (n - 1) == 0 and r == 8 and 1 <= p <= 4 \
+                and len(base64.b64decode(m["salt"], validate=True)) >= 16
+        except Exception:                  # noqa: BLE001
             return False
-        return 2 ** 15 <= n <= 2 ** 20 and n & (n - 1) == 0 and r == 8 and 1 <= p <= 4 \
-            and len(base64.b64decode(m.get("salt", ""))) >= 16
 
     @classmethod
     def _derive(cls, password, salt, params):
@@ -1697,9 +1705,15 @@ class NextcloudSync(QObject):
                     raise RuntimeError(f"O servidor não aceitou o login (HTTP {code}). É um Nextcloud?")
                 d = json.loads(body)
                 login, poll, token = d["login"], d["poll"]["endpoint"], d["poll"]["token"]
-                host = QUrl(server).host()
-                if QUrl(login).host() != host or QUrl(poll).host() != host or QUrl(poll).scheme() != QUrl(server).scheme():
+                if not all(isinstance(x, str) for x in (login, poll, token)):
+                    raise RuntimeError("Resposta inválida do servidor.")
+                # Mesmo site, mesmo esquema e mesma porta: a página de login abre numa aba (um
+                # "file://servidor/…" ou "javascript:" passaria só pela checagem do host)
+                su = QUrl(server)
+                if any(QUrl(x).host() != su.host() or QUrl(x).scheme() != su.scheme() or QUrl(x).port() != su.port()
+                       for x in (login, poll)):
                     raise RuntimeError("O servidor respondeu com um endereço de outro site.")
+                host = su.host()
                 self._post.emit(lambda: self.openUrl.emit(login))
                 deadline = time.time() + 20 * 60
                 while time.time() < deadline:
@@ -1710,9 +1724,18 @@ class NextcloudSync(QObject):
                                                {"Content-Type": "application/x-www-form-urlencoded"}, auth=False)
                     if code == 200:
                         r = json.loads(body)
-                        if QUrl(r.get("server", "")).host() != host:
+                        if not isinstance(r, dict) or not isinstance(r.get("server"), str) \
+                                or QUrl(r["server"]).host() != host:
                             raise RuntimeError("O servidor respondeu com um endereço de outro site.")
-                        acct = {"server": server, "user": r["loginName"], "appPassword": r["appPassword"]}
+                        user, app_pw = r.get("loginName"), r.get("appPassword")
+                        if not isinstance(user, str) or not isinstance(app_pw, str) or not user or not app_pw \
+                                or len(user) > 256 or len(app_pw) > 1024 or ":" in user \
+                                or any(ord(ch) < 32 for ch in user + app_pw):
+                            raise RuntimeError("Resposta inválida do servidor.")
+                        if self._cancel.is_set():         # desconectou/cancelou no meio: não grava nada
+                            self._post.emit(lambda: self._set("off", ""))
+                            return
+                        acct = {"server": server, "user": user, "appPassword": app_pw}
                         self._kw(lambda kw, h: kw.writePassword(h, Passwords.FOLDER, self.ACCOUNT, json.dumps(acct), APP_ID))
                         self._acct = acct
                         self._fetch_profile()
@@ -1735,8 +1758,10 @@ class NextcloudSync(QObject):
         try:
             code, _, body = self._http("GET", self._dav("/vault.json"))
             if code == 200:
-                self._remote_header = json.loads(body)["header"]
-                mode = "open"
+                header = json.loads(body).get("header")
+                if not isinstance(header, dict):
+                    raise RuntimeError("O cofre no Nextcloud está corrompido.")
+                self._remote_header, mode = header, "open"
             elif code == 404:
                 self._remote_header, mode = None, "create"
             else:
@@ -1756,13 +1781,41 @@ class NextcloudSync(QObject):
                         "server": QUrl(self._acct["server"]).host(), "time": int(time.time())}
                 user = urllib.parse.quote(prof["user"], safe="")
                 code, _, img = self._http("GET", f"{self._acct['server']}/index.php/avatar/{user}/128")
-                if code == 200 and (img[:8] == b"\x89PNG\r\n\x1a\n" or img[:3] == b"\xff\xd8\xff"):
-                    self._avatar_file.parent.mkdir(parents=True, exist_ok=True)
-                    self._avatar_file.write_bytes(img)
+                if code == 200 and (img[:8] == b"\x89PNG\r\n\x1a\n" or img[:3] == b"\xff\xd8\xff") \
+                        and self._save_avatar(img):
                     prof["avatar"] = int(time.time())
                 self._post.emit(lambda: (self._st.__setitem__("profile", prof), self._save_state(), self.stateChanged.emit()))
         except Exception:                             # noqa: BLE001 — perfil é só enfeite
             pass
+
+    def _save_avatar(self, img: bytes) -> bool:
+        """A foto vem do servidor (bytes quaisquer): só aceita imagem pequena, de tamanho sensato,
+        e grava uma cópia nossa em PNG 128×128. O QML nunca decodifica o arquivo original
+        (um PNG de 8000×8000 comeria centenas de MiB a cada vez que a foto aparece)."""
+        from PySide6.QtCore import QBuffer, QByteArray
+        from PySide6.QtGui import QImageReader
+        if len(img) > 2 * 1024 * 1024:
+            return False
+        buf = QBuffer()
+        buf.setData(QByteArray(img))
+        buf.open(QIODevice.ReadOnly)
+        reader = QImageReader(buf)
+        size = reader.size()
+        if not size.isValid() or not (0 < size.width() <= 2048 and 0 < size.height() <= 2048):
+            return False
+        im = reader.read()
+        if im.isNull():
+            return False
+        im = im.scaled(128, 128, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        self._avatar_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._avatar_file.with_name(self._avatar_file.name + ".tmp")
+        tmp.unlink(missing_ok=True)                   # nada de seguir link simbólico antigo
+        if not im.save(str(tmp), "PNG"):
+            tmp.unlink(missing_ok=True)
+            return False
+        os.chmod(tmp, 0o600)
+        tmp.replace(self._avatar_file)
+        return True
 
     @Slot(str)
     def setPassphrase(self, passphrase):
@@ -1823,7 +1876,11 @@ class NextcloudSync(QObject):
 
     def _ready(self):
         self._busy = False
+        if not self._acct:                         # desconectou enquanto o cofre era aberto
+            self._set("off", "")
+            return
         self._st["base"] = {"b": {}, "p": {}}      # primeira mescla neste computador: une os dois lados
+        self._st["seq"] = 0
         self._save_state()
         self._set("ready", "")
         self._every.start()
@@ -1880,7 +1937,7 @@ class NextcloudSync(QObject):
         self.stateChanged.emit()
         snap = [dict(b) for b in self._store._bookmarks]
         mkey = self._pw._key if self._st["passwords"] else None
-        opts = (self._st["bookmarks"], self._st["passwords"])
+        opts = (self._st["bookmarks"], self._st["passwords"], int(self._st.get("seq", 0)))
         base = json.loads(json.dumps(self._st["base"]))
         self._thread(lambda: self._sync_run(snap, mkey, opts, base), "nextcloud-sync")
 
@@ -1917,9 +1974,28 @@ class NextcloudSync(QObject):
             changed |= h(win) != rh
         return out_l, out_r, out_b, changed
 
+    @staticmethod
+    def _mtime(v):
+        m = v.get("m", 0)
+        return m if type(m) is int and 0 <= m < 2 ** 40 else 0
+
+    @staticmethod
+    def _bookmark_ok(c):
+        """Favorito vindo do cofre: só texto, e nada de "javascript:" (um clique rodaria
+        código no site aberto)."""
+        url = c.get("url") if isinstance(c, dict) else None
+        # Espaço/controle no endereço: o motor os descarta ("java\tscript:" vira javascript:),
+        # mas o QUrl não; os endereços que o próprio navegador grava nunca os têm
+        if not isinstance(url, str) or not url or len(url) > 8192 or any(ord(ch) <= 32 or ord(ch) == 127 for ch in url) \
+                or QUrl(url).scheme().lower() in ("javascript", "vbscript"):
+            return None
+        title, icon = c.get("title", ""), c.get("icon", "")
+        return {"url": url, "title": title[:1000] if isinstance(title, str) else "",
+                "icon": icon if isinstance(icon, str) and len(icon) <= 8192 else ""}
+
     def _sync_run(self, snap, mkey, opts, base, attempt=0):
         try:
-            sync_b, sync_p = opts
+            sync_b, sync_p, seen = opts
             if self._sk is None:
                 raise RuntimeError("Chave do cofre ausente neste computador.")
             pk = None
@@ -1941,8 +2017,21 @@ class NextcloudSync(QObject):
                 data = json.loads(self._open(self._sk, doc["data"], "konstela-vault"))
             except Exception:                         # noqa: BLE001
                 raise RuntimeError("O cofre foi recriado em outro computador. Desconecte e conecte de novo.") from None
+            if not isinstance(data, dict):
+                raise RuntimeError("O cofre no Nextcloud está corrompido.")
+            # Contra reversão: o servidor não decifra o cofre, mas pode devolver uma versão antiga
+            # (cifrada de verdade). Mesclada, ela apagaria aqui as senhas e favoritos mais novos.
+            # Cada gravação sobe "seq"; uma versão abaixo da última vista aqui é recusada.
+            seq = data.get("seq", 0)
+            seq = seq if type(seq) is int and seq >= 0 else 0
+            if seq < seen:
+                raise RuntimeError("O Nextcloud entregou uma versão mais antiga do cofre do que a já sincronizada "
+                                   "aqui (restauração ou adulteração). Nada foi alterado neste computador.")
+            for k in ("b", "p"):
+                if not isinstance(data.get(k), dict):
+                    data[k] = {}
             now = int(time.time())
-            new_data = {"b": data.get("b", {}), "p": data.get("p", {})}
+            new_data = {"b": data["b"], "p": data["p"], "seq": seq}
             new_base = {"b": base.get("b", {}), "p": base.get("p", {})}
             changed = False
             result = {}
@@ -1952,8 +2041,14 @@ class NextcloudSync(QObject):
                 for b in snap:
                     if b.get("url"):
                         local[self._mac("b", b["url"])] = {"url": b["url"], "title": b.get("title", ""), "icon": b.get("icon", "")}
-                remote = {i: {"c": None if v.get("del") else v.get("c"), "m": int(v.get("m", 0))}
-                          for i, v in data.get("b", {}).items() if isinstance(v, dict)}
+                remote = {}
+                for i, v in data["b"].items():
+                    if not isinstance(v, dict):
+                        continue
+                    c = None if v.get("del") else self._bookmark_ok(v.get("c"))
+                    if c is None and not v.get("del"):
+                        continue                      # item malformado: ignora
+                    remote[i] = {"c": c, "m": self._mtime(v)}
                 out_l, out_r, out_b, ch = self._merge(local, remote, base.get("b", {}), now)
                 new_data["b"] = {i: ({"del": 1, "m": v["m"]} if v["c"] is None else {"c": v["c"], "m": v["m"]})
                                  for i, v in out_r.items()}
@@ -1979,11 +2074,13 @@ class NextcloudSync(QObject):
                     if not isinstance(v, dict):
                         continue
                     if v.get("del"):
-                        remote[i] = {"c": None, "m": int(v.get("m", 0))}
+                        remote[i] = {"c": None, "m": self._mtime(v)}
                         continue
                     try:
                         c = json.loads(self._open(pk, v["s"], i))
-                        remote[i] = {"c": {"o": c["o"], "u": c["u"], "p": c["p"]}, "m": int(v.get("m", 0))}
+                        if not all(isinstance(c[k], str) for k in ("o", "u", "p")):
+                            continue
+                        remote[i] = {"c": {"o": c["o"], "u": c["u"], "p": c["p"]}, "m": self._mtime(v)}
                         blobs[i] = v["s"]
                     except Exception:                 # noqa: BLE001 — item corrompido/adulterado: ignora
                         continue
@@ -2012,6 +2109,7 @@ class NextcloudSync(QObject):
 
             body_new = None
             if changed:
+                new_data["seq"] = seq + 1
                 doc_new = {"header": doc["header"], "data": self._seal(self._sk, json.dumps(new_data, ensure_ascii=False).encode(), "konstela-vault")}
                 body_new = json.dumps(doc_new).encode()
                 code, hdrs, _ = self._http("PUT", self._dav("/vault.json"), body_new,
@@ -2024,6 +2122,7 @@ class NextcloudSync(QObject):
             if time.time() - self._st.get("profile", {}).get("time", 0) > 6 * 3600:
                 self._fetch_profile()
             result["base"] = new_base
+            result["seq"] = new_data["seq"]
             self._post.emit(lambda: self._sync_done(result, None))
         except Exception as exc:                      # noqa: BLE001
             msg = str(exc) or exc.__class__.__name__
@@ -2071,6 +2170,7 @@ class NextcloudSync(QObject):
                     self._again = True
                     result["base"]["b"] = self._st["base"].get("b", {})
             self._st["base"] = result["base"]
+            self._st["seq"] = max(int(self._st.get("seq", 0)), result.get("seq", 0))
             self._st["last"] = int(time.time())
             self._save_state()
             if result.get("passwordsChanged"):
@@ -4007,6 +4107,11 @@ class Plasma(QObject):
         for sig in ("cancelRequested", "suspendRequested", "resumeRequested"):
             self._bus.connect(self.JOB_SERVICE, path, "org.kde.JobViewV3", sig, self, SLOT(f"_on_{sig}(QDBusMessage)"))
         job["last"] = None                    # força o envio do estado completo
+        if job["done"]:
+            # Terminou antes de o Plasma responder (ex.: "Salvar página", downloads rápidos): sem
+            # isto, a notificação ficava "Baixando" para sempre
+            self._finish(job, job["state"], job.get("file", ""), panel_only=True)
+            return
         self._tick()
 
     def _job_for(self, msg):
@@ -4063,7 +4168,8 @@ class Plasma(QObject):
             job.update(received=received, total=total, paused=paused, state=state)
             if state in (self.COMPLETED, self.CANCELLED, self.INTERRUPTED):
                 job["done"] = True
-                self._finish(job, state, os.path.join(folder, name) if name else "")
+                job["file"] = os.path.join(folder, name) if name else ""
+                self._finish(job, state, job["file"])
                 continue
             if job["path"]:
                 data = {"title": "Download anônimo" if job["private"] else "Baixando",
@@ -4083,7 +4189,7 @@ class Plasma(QObject):
         if not any(not j["done"] for j in self._jobs.values()):
             self._poll.stop()
 
-    def _finish(self, job, state, path):
+    def _finish(self, job, state, path, panel_only=False):
         if job["path"]:
             if state == self.COMPLETED:
                 # mesma conexão do terminate: o Plasma recebe o "Abrir" antes do fim
@@ -4098,6 +4204,8 @@ class Plasma(QObject):
                 self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "terminate", "(usa{sv})", [1, "", {}])  # 1 = cancelado
             else:
                 self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "terminate", "(usa{sv})", [100, "O download foi interrompido.", {}])
+        if panel_only:
+            return
         if state == self.COMPLETED and not job["private"] and path and os.path.isfile(path):
             self._mark_origin(path, job["url"])
             if self._store.plasmaPref("recentDownloads"):

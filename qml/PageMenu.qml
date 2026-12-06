@@ -39,6 +39,14 @@ QQC2.Menu {
         popup()
     }
     function act(a) { if (view) view.triggerWebAction(a) }
+    // Abrir em nova aba só endereços navegáveis: um link "javascript:"/"data:"/"view-source:" da
+    // página viraria navegação feita pelo navegador (que passa por cima das travas do motor), e
+    // "file:" só a partir de outra página local
+    function openable(u) {
+        const scheme = String(u || "").split(":")[0].toLowerCase()
+        if (scheme === "file") return /^file:/i.test(pageUrl)
+        return ["http", "https", "blob", "ftp"].indexOf(scheme) >= 0
+    }
     function can(flag) { return ((info.editFlags || 0) & flag) !== 0 }
 
     // Item que some por inteiro (sem deixar espaço) quando não se aplica
@@ -67,9 +75,9 @@ QQC2.Menu {
     }
 
     // ---- link
-    Item_ { shown: menu.hasLink; text: "Abrir link em nova aba"; icon.name: "tab-new"
+    Item_ { shown: menu.hasLink && menu.openable(menu.info.linkUrl); text: "Abrir link em nova aba"; icon.name: "tab-new"
             onTriggered: menu.openInNewTab(menu.info.linkUrl, menu.tab.incognito) }
-    Item_ { shown: menu.hasLink && !menu.tab.incognito; text: "Abrir link em aba anônima"; icon.name: "view-private"
+    Item_ { shown: menu.hasLink && menu.openable(menu.info.linkUrl) && !menu.tab.incognito; text: "Abrir link em aba anônima"; icon.name: "view-private"
             onTriggered: menu.openInNewTab(menu.info.linkUrl, true) }
     Item_ { shown: menu.hasLink; text: "Copiar endereço do link"; icon.name: "edit-copy"
             onTriggered: menu.act(WebEngineView.CopyLinkToClipboard) }
@@ -78,7 +86,7 @@ QQC2.Menu {
     Sep_ { shown: menu.hasLink }
 
     // ---- imagem
-    Item_ { shown: menu.isImage && !!menu.info.mediaUrl && !menu.info.mediaUrl.startsWith("data:"); text: "Abrir imagem em nova aba"; icon.name: "image-x-generic"
+    Item_ { shown: menu.isImage && menu.openable(menu.info.mediaUrl); text: "Abrir imagem em nova aba"; icon.name: "image-x-generic"
             onTriggered: menu.openInNewTab(menu.info.mediaUrl, menu.tab.incognito) }
     Item_ { shown: menu.isImage; text: "Salvar imagem como…"; icon.name: "document-save-as"
             onTriggered: menu.act(WebEngineView.DownloadImageToDisk) }
@@ -151,5 +159,6 @@ QQC2.Menu {
     Item_ { shown: !menu.editable && menu.webPage && menu.store && menu.store.adblockEnabled; text: "Bloquear elemento…"; icon.name: "edit-delete-shred"
             onTriggered: menu.blockElementRequested(menu.info.x, menu.info.y) }
     Item_ { text: "Inspecionar"; icon.name: "code-context"
-            onTriggered: menu.act(WebEngineView.InspectElement) }
+            // Abre o painel do desenvolvedor e então aponta o elemento (Main.inspect)
+            onTriggered: menu.tab.inspectRequested(true) }
 }
