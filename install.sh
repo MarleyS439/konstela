@@ -99,7 +99,12 @@ if [ -z "$SRC" ] || [ ! -f "$SRC/main.py" ] || [ ! -f "$SRC/sandbox.py" ]; then
   command -v curl >/dev/null || die "curl is required"
   command -v tar >/dev/null || die "tar is required"
   if [ -z "$REF" ]; then
-    REF="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
+    # The releases/latest page redirects to the latest tag; unlike the API, it has no rate limit
+    latest="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" || true)"
+    case "$latest" in */releases/tag/*) REF="${latest##*/releases/tag/}" ;; esac
+    if [ -z "$REF" ]; then
+      REF="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1 || true)"
+    fi
     [ -n "$REF" ] || die "could not find the latest release (use --ref)"
   fi
   case "$REF" in *[!A-Za-z0-9._/-]*) die "invalid --ref: $REF" ;; esac
