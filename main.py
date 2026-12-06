@@ -28,7 +28,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     Property, QMetaObject, QObject, QProcess, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
 )
-from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QTranslator
+from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
 import PySide6.QtWebChannel  # noqa: F401  (registra o qwebchannel.js nos recursos)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtDBus import QDBusMessage
@@ -43,7 +43,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -283,6 +283,7 @@ class Store(QObject):
 
     bookmarksChanged = Signal()
     historyChanged = Signal()
+    downloadHistoryChanged = Signal()
     enginesChanged = Signal()
     prefsChanged = Signal()
     suggestionsReady = Signal(str, str, "QStringList")   # buscador, termo, sugestões
@@ -294,6 +295,8 @@ class Store(QObject):
         os.chmod(self._dir, 0o700)                  # histórico e favoritos só para o seu usuário
         self._bookmarks = self._load("bookmarks.json", [])
         self._history = self._load("history.json", [])
+        dl = self._load("downloads.json", [])
+        self._downloads = [d for d in dl if isinstance(d, dict) and isinstance(d.get("path"), str)] if isinstance(dl, list) else []
         self._settings = self._load("settings.json", {})
         self._settings.setdefault("engines", [dict(e) for e in DEFAULT_ENGINES])
         self._settings.setdefault("defaultEngine", "ddg")
@@ -431,6 +434,7 @@ class Store(QObject):
         self._history = []
         self._save("history.json", self._history)
         self.historyChanged.emit()
+        self.clearDownloadHistory(0)
 
     @Slot(float)
     def clearHistorySince(self, since):
@@ -438,6 +442,63 @@ class Store(QObject):
         self._history = [h for h in self._history if since > 0 and h.get("time", 0) < since]
         self._save("history.json", self._history)
         self.historyChanged.emit()
+        self.clearDownloadHistory(since)
+
+    # ---- histórico de downloads (só os concluídos fora da aba anônima; os arquivos ficam)
+    @Property("QVariantList", notify=downloadHistoryChanged)
+    def downloadHistory(self):
+        out = []
+        for d in self._downloads:
+            e = dict(d)
+            e["exists"] = os.path.isfile(d["path"])
+            e["icon"] = _MIME_DB.mimeTypeForFile(d["path"], QMimeDatabase.MatchMode.MatchExtension).iconName()
+            out.append(e)
+        return out
+
+    @Slot("QVariantMap")
+    def addDownloadRecord(self, rec):
+        path = str(rec.get("path") or "")
+        if not path or not os.path.isabs(path):
+            return
+        url = str(rec.get("url") or "")
+        if not url.startswith(("http://", "https://", "ftp://")):
+            url = ""                              # data:/blob: podem ser enormes ou ter conteúdo
+        entry = {
+            "id": "%x%04x" % (int(time.time() * 1000), secrets.randbelow(0x10000)),
+            "name": os.path.basename(path),
+            "path": path,
+            "url": url[:2048],
+            "size": max(0, int(rec.get("size") or 0)),
+            "started": int(rec.get("started") or 0) or int(time.time()),
+            "time": int(time.time()),
+        }
+        self._downloads = ([entry] + [d for d in self._downloads if d["path"] != path])[:500]
+        self._save("downloads.json", self._downloads)
+        self.downloadHistoryChanged.emit()
+
+    @Slot(str)
+    def removeDownloadRecord(self, rid):
+        self._downloads = [d for d in self._downloads if d.get("id") != rid]
+        self._save("downloads.json", self._downloads)
+        self.downloadHistoryChanged.emit()
+
+    @Slot(float)
+    def clearDownloadHistory(self, since=0):
+        """Esquece os downloads concluídos a partir de `since` (0 = todos). Não apaga os arquivos."""
+        self._downloads = [d for d in self._downloads if since > 0 and d.get("time", 0) < since]
+        self._save("downloads.json", self._downloads)
+        self.downloadHistoryChanged.emit()
+
+    @Slot(str)
+    def openDownloadedFile(self, path):
+        """Abre o arquivo baixado no aplicativo padrão (nunca executa: programas e .desktop só pela pasta)."""
+        p = os.path.realpath(path)
+        if not any(p == d["path"] or p == os.path.realpath(d["path"]) for d in self._downloads):
+            return
+        if not os.path.isfile(p) or os.access(p, os.X_OK) or p.lower().endswith((".desktop", ".appimage", ".sh", ".run", ".exe", ".msi", ".bat")):
+            self.openFolder(os.path.dirname(p))
+            return
+        open_externally(QUrl.fromLocalFile(p).toString())
 
     @Property("QVariantMap", notify=prefsChanged)
     def clearOnExit(self):
@@ -2829,6 +2890,7 @@ def open_externally(uri):
 
 
 # ------------------------------------------------------ downloads
+_MIME_DB = QMimeDatabase()
 _NAME_SNEAKY = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
 

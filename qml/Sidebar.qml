@@ -15,6 +15,7 @@ Rectangle {
     property var store
     property var passwords
     property var downloads: []
+    property var profiles: null
     property var extensions: null
     property var permissions: null
     property var securityLog: null
@@ -75,11 +76,29 @@ Rectangle {
 
     function formatBytes(n) {
         if (n < 0) return "?"
-        const units = ["B", "KB", "MB", "GB"]
+        const units = ["B", "KB", "MB", "GB", "TB"]
         let i = 0
         while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
-        return n.toFixed(i === 0 ? 0 : 1) + " " + units[i]
+        return Number(n).toLocaleString(Qt.locale(), "f", i === 0 ? 0 : 1) + " " + units[i]
     }
+    function formatEta(s) {
+        s = Math.round(s)
+        if (s < 60) return s + " s"
+        if (s < 3600) return Math.floor(s / 60) + " min " + (s % 60 ? (s % 60) + " s" : "")
+        return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min"
+    }
+    // "12,3 MB de 45,0 MB · 2,1 MB/s · 15 s restantes"
+    function progressText(d) {
+        if (d.isPaused) return "Pausado · " + formatBytes(d.receivedBytes) + (d.totalBytes > 0 ? " de " + formatBytes(d.totalBytes) : "")
+        const sp = profiles ? profiles.statsFor(d).speed : 0
+        let t = formatBytes(d.receivedBytes) + (d.totalBytes > 0 ? " de " + formatBytes(d.totalBytes) : " (tamanho desconhecido)")
+        if (sp > 0) {
+            t += " · " + formatBytes(sp) + "/s"
+            if (d.totalBytes > 0) t += " · " + formatEta((d.totalBytes - d.receivedBytes) / sp).trim() + " restantes"
+        }
+        return t
+    }
+    function hostOf(u) { const m = /^[a-z]+:\/\/([^\/?#]+)/i.exec(u || ""); return m ? m[1] : "" }
 
     function dayLabel(ts) {
         const d = new Date(ts * 1000)
@@ -271,73 +290,175 @@ Rectangle {
             }
 
             // ------------------------------------------------ downloads
+            // "Baixando" (em andamento, pausados e interrompidos desta sessão) e "Baixados",
+            // agrupados por data (histórico guardado; os da aba anônima só enquanto ela existe)
             ColumnLayout {
                 spacing: Kirigami.Units.smallSpacing
+                readonly property var rows: {
+                    const out = []
+                    const sess = side.downloads.slice().reverse()
+                    for (const d of sess)
+                        if (d.state !== WebEngineDownloadRequest.DownloadCompleted)
+                            out.push({ kind: "active", d: d, group: "Baixando" })
+                    const now = Date.now() / 1000
+                    for (const d of sess)
+                        if (d.state === WebEngineDownloadRequest.DownloadCompleted)      // só anônimos chegam aqui
+                            out.push({ kind: "private", d: d, group: "Baixados · " + side.dayLabel(now) })
+                    for (const r of (side.store ? side.store.downloadHistory : []))
+                        out.push({ kind: "done", r: r, group: "Baixados · " + side.dayLabel(r.time) })
+                    return out
+                }
                 QQC2.ScrollView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     ListView {
                         id: downloadList
                         clip: true
-                        model: side.downloads.slice().reverse()
-                        delegate: QQC2.ItemDelegate {
-                            id: dl
+                        model: parent.parent.rows
+                        // Cabeçalho do grupo dentro do item (seções do ListView não leem listas JS)
+                        delegate: Column {
+                            id: dlRow
                             required property var modelData
-                            readonly property bool done: modelData.state === WebEngineDownloadRequest.DownloadCompleted
-                            readonly property bool active: modelData.state === WebEngineDownloadRequest.DownloadInProgress
+                            required property int index
                             width: ListView.view.width
-                            onClicked: if (done) side.store.openFolder(modelData.downloadDirectory)
+                            Kirigami.ListSectionHeader {
+                                width: parent.width
+                                visible: dlRow.index === 0 || downloadList.model[dlRow.index - 1].group !== dlRow.modelData.group
+                                text: dlRow.modelData.group === "Baixando"
+                                      ? "Baixando (" + downloadList.model.filter(x => x.kind === "active").length + ")" : dlRow.modelData.group
+                            }
+                        QQC2.ItemDelegate {
+                            id: dl
+                            readonly property var modelData: dlRow.modelData
+                            readonly property var d: modelData.d || null
+                            readonly property var r: modelData.r || null
+                            readonly property bool running: d !== null && d.state === WebEngineDownloadRequest.DownloadInProgress
+                            readonly property bool failed: d !== null && (d.state === WebEngineDownloadRequest.DownloadInterrupted
+                                                                            || d.state === WebEngineDownloadRequest.DownloadCancelled)
+                            readonly property bool finished: modelData.kind !== "active"
+                            readonly property bool missing: r !== null && !r.exists
+                            width: dlRow.width
+                            // Clique: abre o arquivo baixado (programas só pela pasta)
+                            onClicked: if (r && r.exists) side.store.openDownloadedFile(r.path)
+                                       else if (modelData.kind === "private") side.store.openFolder(d.downloadDirectory)
+                            QQC2.ToolTip.visible: hovered && r !== null && r.url !== ""
+                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                            QQC2.ToolTip.text: r ? r.url : ""
                             contentItem: RowLayout {
                                 spacing: Kirigami.Units.largeSpacing
                                 Kirigami.Icon {
-                                    source: dl.done ? "document-save" : dl.active ? "download" : "dialog-error"
+                                    source: dl.r ? (dl.r.icon || "text-x-generic") : dl.failed ? "dialog-error" : dl.finished ? "document-save" : "download"
+                                    opacity: dl.missing ? 0.4 : 1
                                     implicitWidth: Kirigami.Units.iconSizes.medium
                                     implicitHeight: implicitWidth
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
-                                    QQC2.Label { textFormat: Text.PlainText; Layout.fillWidth: true; text: dl.modelData.downloadFileName; elide: Text.ElideMiddle }
+                                    QQC2.Label {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: dl.r ? dl.r.name : dl.d.downloadFileName
+                                        elide: Text.ElideMiddle
+                                        font.strikeout: dl.missing
+                                        opacity: dl.missing ? 0.6 : 1
+                                    }
                                     QQC2.ProgressBar {
                                         Layout.fillWidth: true
-                                        visible: dl.active
+                                        visible: dl.running
                                         from: 0
-                                        to: dl.modelData.totalBytes > 0 ? dl.modelData.totalBytes : 1
-                                        value: dl.modelData.receivedBytes
-                                        indeterminate: dl.modelData.totalBytes <= 0
+                                        to: dl.d && dl.d.totalBytes > 0 ? dl.d.totalBytes : 1
+                                        value: dl.d ? dl.d.receivedBytes : 0
+                                        indeterminate: dl.d !== null && dl.d.totalBytes <= 0
                                     }
                                     QQC2.Label {
                                         Layout.fillWidth: true
-                                        opacity: 0.6
+                                        opacity: 0.7
                                         font: Kirigami.Theme.smallFont
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 2
                                         elide: Text.ElideRight
-                                        text: dl.done ? side.formatBytes(dl.modelData.totalBytes) + " · clique para abrir a pasta"
-                                            : dl.active ? side.formatBytes(dl.modelData.receivedBytes) + " de " + side.formatBytes(dl.modelData.totalBytes)
-                                            : "Interrompido"
+                                        // repinta a cada segundo com a taxa nova
+                                        property int tick: side.profiles ? Math.round(side.profiles.totalSpeed) + side.profiles.activeReceived : 0
+                                        text: {
+                                            tick
+                                            if (dl.r) {
+                                                const when = new Date(dl.r.time * 1000).toLocaleTimeString(Qt.locale(), "HH:mm")
+                                                const host = side.hostOf(dl.r.url)
+                                                return dl.missing ? "Arquivo apagado ou movido · " + when
+                                                     : side.formatBytes(dl.r.size) + " · " + when + (host ? " · " + host : "")
+                                            }
+                                            if (dl.modelData.kind === "private") return side.formatBytes(dl.d.receivedBytes) + " · aba anônima"
+                                            if (dl.failed) return dl.d.state === WebEngineDownloadRequest.DownloadCancelled ? "Cancelado"
+                                                                  : "Interrompido: " + (dl.d.interruptReasonString || "erro de rede")
+                                            return side.progressText(dl.d)
+                                        }
                                     }
                                 }
                                 QQC2.ToolButton {
-                                    visible: dl.active
+                                    visible: dl.running
+                                    icon.name: dl.d && dl.d.isPaused ? "media-playback-start" : "media-playback-pause"
+                                    onClicked: dl.d.isPaused ? dl.d.resume() : dl.d.pause()
+                                    QQC2.ToolTip.text: dl.d && dl.d.isPaused ? "Continuar" : "Pausar"
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                }
+                                QQC2.ToolButton {
+                                    visible: dl.running
                                     icon.name: "dialog-cancel"
-                                    onClicked: dl.modelData.cancel()
+                                    onClicked: dl.d.cancel()
+                                    QQC2.ToolTip.text: "Cancelar download"
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                }
+                                QQC2.ToolButton {
+                                    visible: dl.r !== null && dl.r.exists
+                                    icon.name: "folder-open"
+                                    onClicked: side.store.openFolder(dl.r.path.substring(0, dl.r.path.lastIndexOf("/")))
+                                    QQC2.ToolTip.text: "Mostrar na pasta"
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                }
+                                QQC2.ToolButton {
+                                    visible: dl.r !== null || dl.failed
+                                    icon.name: "edit-delete-remove"
+                                    onClicked: dl.r ? side.store.removeDownloadRecord(dl.r.id)
+                                                    : side.profiles.downloads = side.profiles.downloads.filter(x => x !== dl.d)
+                                    QQC2.ToolTip.text: "Tirar da lista (o arquivo fica)"
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                                 }
                             }
+                        }
                         }
                         Kirigami.PlaceholderMessage {
                             anchors.centerIn: parent
                             width: parent.width - Kirigami.Units.gridUnit * 2
                             visible: downloadList.count === 0
                             icon.name: "download"
-                            text: "Nenhum download nesta sessão"
+                            text: "Nenhum download"
+                            explanation: "Os arquivos baixados aparecem aqui, com a data."
                         }
                     }
                 }
-                QQC2.Button {
-                    Layout.alignment: Qt.AlignRight
+                RowLayout {
                     Layout.margins: Kirigami.Units.largeSpacing
-                    text: "Abrir pasta de downloads"
-                    icon.name: "folder-download"
-                    onClicked: side.store.openFolder(side.store.downloadDir())
+                    Layout.fillWidth: true
+                    QQC2.Button {
+                        text: "Limpar lista"
+                        icon.name: "edit-clear-history"
+                        enabled: side.store && side.store.downloadHistory.length > 0
+                        onClicked: side.confirm("Limpar a lista de downloads?",
+                                                "Os arquivos continuam na pasta; só a lista é apagada.",
+                                                () => { side.store.clearDownloadHistory(0); if (side.profiles) side.profiles.clearDownloads() })
+                    }
+                    Item { Layout.fillWidth: true }
+                    QQC2.Button {
+                        text: "Abrir pasta"
+                        icon.name: "folder-download"
+                        onClicked: side.store.openFolder(side.store.downloadDir())
+                    }
                 }
             }
 

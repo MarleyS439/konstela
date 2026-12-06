@@ -37,6 +37,54 @@ Item {
 
     signal downloadStarted(var download)
     signal downloadFinished(var download)
+
+    // ---- Progresso dos downloads: taxa (média suave), início e totais, para a barra e o painel
+    property var dlStats: ({})               // id → {speed, started, bytes, t}
+    readonly property var activeDownloads: downloads.filter(d => d.state === WebEngineDownloadRequest.DownloadInProgress)
+    property real totalSpeed: 0
+    property real activeReceived: 0
+    property real activeTotal: 0             // 0 se algum não informa o tamanho
+    function statsFor(d) { return dlStats[d.id] || { speed: 0, started: 0 } }
+    function noteStart(d) {
+        const s = Object.assign({}, dlStats)
+        s[d.id] = { speed: 0, started: Date.now(), bytes: d.receivedBytes, t: Date.now() }
+        dlStats = s
+        speedTimer.start()
+    }
+    Timer {
+        id: speedTimer
+        interval: 1000
+        repeat: true
+        onTriggered: {
+            const now = Date.now(), s = Object.assign({}, profiles.dlStats)
+            let speed = 0, got = 0, total = 0, unknown = false
+            for (const d of profiles.activeDownloads) {
+                const st = s[d.id] || { speed: 0, started: now, bytes: d.receivedBytes, t: now }
+                const dt = (now - st.t) / 1000
+                if (dt > 0) {
+                    const inst = Math.max(0, d.receivedBytes - st.bytes) / dt
+                    st.speed = d.isPaused ? 0 : (st.speed === 0 ? inst : st.speed * 0.6 + inst * 0.4)
+                }
+                st.bytes = d.receivedBytes; st.t = now
+                s[d.id] = st
+                speed += st.speed; got += d.receivedBytes
+                if (d.totalBytes > 0) total += d.totalBytes; else unknown = true
+            }
+            profiles.dlStats = s
+            profiles.totalSpeed = speed
+            profiles.activeReceived = got
+            profiles.activeTotal = unknown ? 0 : total
+            if (profiles.activeDownloads.length === 0) stop()
+        }
+    }
+    // Concluído fora da aba anônima: entra no histórico de downloads (com data)
+    function recordFinished(d) {
+        if (privateDownloads.indexOf(d) >= 0 || d.state !== WebEngineDownloadRequest.DownloadCompleted || !store) return
+        store.addDownloadRecord({ path: d.downloadDirectory + "/" + d.downloadFileName, url: d.url.toString(),
+                                  size: d.totalBytes > 0 ? d.totalBytes : d.receivedBytes, started: Math.round(statsFor(d).started / 1000) })
+        // o histórico mostra o concluído; sai da lista da sessão (que fica só com os em andamento/interrompidos)
+        Qt.callLater(() => { downloads = downloads.filter(x => x !== d) })
+    }
     signal sessionEnded()
 
     Component.onCompleted: {
@@ -188,9 +236,10 @@ Item {
             download.accept()
             profiles.downloads = profiles.downloads.concat([download])
             if (profiles.plasma) profiles.plasma.track(download, false)
+            profiles.noteStart(download)
             profiles.downloadStarted(download)
         }
-        function onDownloadFinished(download) { profiles.downloadFinished(download) }
+        function onDownloadFinished(download) { profiles.downloadFinished(download); profiles.recordFinished(download) }
     }
     Connections {
         target: profiles.incognitoProfile
@@ -200,6 +249,7 @@ Item {
             profiles.downloads = profiles.downloads.concat([download])
             profiles.privateDownloads = profiles.privateDownloads.concat([download])
             if (profiles.plasma) profiles.plasma.track(download, true)
+            profiles.noteStart(download)
             profiles.downloadStarted(download)
         }
         function onDownloadFinished(download) { profiles.downloadFinished(download) }

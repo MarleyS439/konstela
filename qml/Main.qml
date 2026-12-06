@@ -861,8 +861,33 @@ Kirigami.ApplicationWindow {
                         // Com download em andamento, abre direto na lista de downloads
                         onClicked: activeDownloads > 0 && !root.sidebarVisible ? root.openSidebar("downloads")
                                                                                 : root.sidebarVisible = !root.sidebarVisible
-                        tip: activeDownloads > 0 ? activeDownloads + " download(s) em andamento"
-                                                 : "Favoritos, histórico, downloads, senhas e mais (Ctrl+B)"
+                        tip: activeDownloads > 0
+                             ? (activeDownloads === 1 ? "Baixando 1 arquivo" : "Baixando " + activeDownloads + " arquivos") + "\n"
+                               + sidebar.formatBytes(root.profiles.activeReceived)
+                               + (root.profiles.activeTotal > 0 ? " de " + sidebar.formatBytes(root.profiles.activeTotal) : "")
+                               + (root.profiles.totalSpeed > 0 ? " · " + sidebar.formatBytes(root.profiles.totalSpeed) + "/s" : "")
+                               + (root.profiles.activeTotal > 0 && root.profiles.totalSpeed > 0
+                                  ? " · " + sidebar.formatEta((root.profiles.activeTotal - root.profiles.activeReceived) / root.profiles.totalSpeed).trim() + " restantes" : "")
+                             : "Favoritos, histórico, downloads, senhas e mais (Ctrl+B)"
+                        // Progresso total dos downloads, numa barra fina na base do botão
+                        Rectangle {
+                            visible: sidebarButton.activeDownloads > 0
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 3
+                            height: 3
+                            radius: 1.5
+                            color: Qt.alpha(Kirigami.Theme.textColor, 0.2)
+                            Rectangle {
+                                height: parent.height
+                                radius: parent.radius
+                                color: Kirigami.Theme.highlightColor
+                                width: root.profiles.activeTotal > 0
+                                       ? parent.width * Math.min(1, root.profiles.activeReceived / root.profiles.activeTotal) : parent.width
+                                Behavior on width { NumberAnimation { duration: 400 } }
+                            }
+                        }
                         // Selo com o número de downloads em andamento
                         Rectangle {
                             visible: sidebarButton.activeDownloads > 0
@@ -1287,6 +1312,7 @@ Kirigami.ApplicationWindow {
                     store: root.store
                     passwords: root.passwords
                     downloads: root.downloads
+                    profiles: root.profiles
                     extensions: root.extensions
                     permissions: root.permissions
                     securityLog: root.securityLog
