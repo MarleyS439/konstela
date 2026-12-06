@@ -27,11 +27,16 @@ Rectangle {
     function focusSearch() {
         search.forceActiveFocus()
     }
+    // Buscador escolhido por atalho ("yt" + espaço): vale só para esta pesquisa
+    property string keywordEngine: ""
+    readonly property var keywordInfo: page.store.engines, (keywordEngine ? page.store.engine(keywordEngine) : ({}))
+
     function submit() {
         const t = search.text.trim()
         if (!t) return
-        const url = page.store.fixUrl(t)
+        const url = keywordEngine ? page.store.searchUrl(t, keywordEngine) : page.store.fixUrl(t)
         search.text = ""
+        keywordEngine = ""
         page.openRequested(url)
     }
 
@@ -101,24 +106,35 @@ Rectangle {
                         leftPadding: Kirigami.Units.largeSpacing
                         rightPadding: Kirigami.Units.mediumSpacing
                         hoverEnabled: true
-                        onClicked: engineMenu.visible ? engineMenu.close() : engineMenu.open()
-                        QQC2.ToolTip.text: "Buscador: " + (page.store.engines, page.store.engine(page.store.defaultEngine).name || "") + " — clique para trocar"
+                        onClicked: {
+                            if (page.keywordEngine) { page.keywordEngine = ""; search.forceActiveFocus() }
+                            else engineMenu.visible ? engineMenu.close() : engineMenu.open()
+                        }
+                        QQC2.ToolTip.text: page.keywordEngine ? "Pesquisando com " + (page.keywordInfo.name || "") + " — clique para voltar ao buscador padrão"
+                                         : "Buscador: " + (page.store.engines, page.store.engine(page.store.defaultEngine).name || "") + " — clique para trocar"
                         QQC2.ToolTip.visible: hovered
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         background: Rectangle {
                             radius: height / 2
-                            color: engineButton.hovered || engineMenu.visible ? Qt.alpha(Kirigami.Theme.textColor, 0.1) : "transparent"
+                            color: page.keywordEngine ? Qt.alpha(Kirigami.Theme.highlightColor, engineButton.hovered ? 0.35 : 0.22)
+                                 : engineButton.hovered || engineMenu.visible ? Qt.alpha(Kirigami.Theme.textColor, 0.1) : "transparent"
                             Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
                         }
                         contentItem: RowLayout {
                             spacing: Kirigami.Units.smallSpacing
                             EngineIcon {
                                 store: page.store
-                                engineId: page.store.defaultEngine
+                                engineId: page.keywordEngine || page.store.defaultEngine
                                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                             }
+                            QQC2.Label {
+                                visible: page.keywordEngine !== ""
+                                textFormat: Text.PlainText
+                                text: page.keywordInfo.name || ""
+                                font.bold: true
+                            }
                             Kirigami.Icon {
-                                source: "arrow-down"
+                                source: page.keywordEngine ? "window-close-symbolic" : "arrow-down"
                                 implicitWidth: Kirigami.Units.iconSizes.small
                                 implicitHeight: implicitWidth
                                 opacity: 0.6
@@ -178,9 +194,25 @@ Rectangle {
                         Layout.fillWidth: true
                         background: null
                         font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
-                        placeholderText: "Pesquisar com " + (page.store.engines, page.store.engine(page.store.defaultEngine).name || "") + " ou digitar endereço"
+                        placeholderText: page.keywordEngine ? "Pesquisar com " + (page.keywordInfo.name || "")
+                                         : "Pesquisar com " + (page.store.engines, page.store.engine(page.store.defaultEngine).name || "") + " ou digitar endereço"
                         onAccepted: page.submit()
-                        Keys.onEscapePressed: text = ""
+                        onTextEdited: {
+                            // "yt " (ou "yt gatos" colado) → selo do YouTube e só o termo no campo
+                            if (page.keywordEngine) return
+                            const m = /^(\S+) (.*)$/.exec(text)
+                            if (!m || !page.store.isKeyword(m[1])) return
+                            const e = page.store.engines.find(x => x.keyword === m[1])
+                            page.keywordEngine = e.id
+                            text = m[2]
+                        }
+                        Keys.onEscapePressed: { text = ""; page.keywordEngine = "" }
+                        Keys.onPressed: (event) => {
+                            if (event.key === Qt.Key_Backspace && text === "" && page.keywordEngine) {
+                                page.keywordEngine = ""
+                                event.accepted = true
+                            }
+                        }
                     }
                     // Botão de pesquisar: afastado da borda arredondada, com área de clique confortável
                     QQC2.AbstractButton {

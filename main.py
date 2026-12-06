@@ -3514,17 +3514,46 @@ class DefaultBrowser(QObject):
         super().__init__()
         self._is = self._check()
 
-    def _check(self):
+    @staticmethod
+    def _default_in(path, mime):
+        """Primeiro app de "mime" em [Default Applications] de um mimeapps.list, ou None."""
         try:
-            out = subprocess.run(["xdg-settings", "get", "default-web-browser"], capture_output=True,
-                                 text=True, timeout=5).stdout.strip()
-            return out == self.DESKTOP
-        except (OSError, subprocess.SubprocessError):
-            return False
+            lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None
+        section = ""
+        for line in lines:
+            line = line.strip()
+            if line.startswith("["):
+                section = line
+            elif section == "[Default Applications]" and line.partition("=")[0].strip() == mime:
+                apps = [a.strip() for a in line.partition("=")[2].split(";") if a.strip()]
+                return apps[0] if apps else None
+        return None
+
+    def _check(self):
+        # Lê o mimeapps.list em vez de perguntar ao xdg-settings: dentro do isolamento o atalho
+        # ~/.local/share/applications/konstela.desktop não aparece, e o xdg-settings responderia
+        # com o navegador padrão do sistema mesmo quando o Konstela já é o escolhido.
+        cfg = Path(QStandardPaths.writableLocation(QStandardPaths.GenericConfigLocation))
+        desktops = [d.lower() for d in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":") if d]
+        for f in [cfg / f"{d}-mimeapps.list" for d in desktops] + [cfg / "mimeapps.list"]:
+            app = self._default_in(f, "x-scheme-handler/http")
+            if app is not None:
+                return app == self.DESKTOP
+        return False
 
     @Property(bool, notify=changed)
     def isDefault(self):
         return self._is
+
+    @Slot()
+    def refresh(self):
+        """Confere de novo (o padrão pode ter mudado nas Configurações do Sistema)."""
+        now = self._check()
+        if now != self._is:
+            self._is = now
+            self.changed.emit()
 
     @Slot(result=str)
     def makeDefault(self):

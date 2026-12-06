@@ -119,10 +119,16 @@ QQC2.TextField {
 
     onTextEdited: {
         const typed = text
-        // "yt " + espaço → entra no modo de busca do YouTube
-        if (!searchMode && /^\S+ $/.test(typed) && store.isKeyword(typed.trim())) {
-            const e = store.engines.find(x => x.keyword === typed.trim())
+        // "yt " + espaço (ou "yt gatos" colado) → modo de busca do YouTube, com o selo dele
+        const kw = searchMode ? null : /^(\S+) (.*)$/.exec(typed)
+        if (kw && store.isKeyword(kw[1])) {
+            const e = store.engines.find(x => x.keyword === kw[1])
             startSearch(e.id)
+            if (kw[2]) {
+                text = kw[2]
+                lastLength = text.length
+                updateSuggestions(text)
+            }
             return
         }
         const growing = typed.length > lastLength && cursorPosition === typed.length
@@ -414,15 +420,28 @@ QQC2.TextField {
             id: engineChip
             visible: field.searchMode
             implicitHeight: field.height - Kirigami.Units.smallSpacing * 2
-            padding: Kirigami.Units.smallSpacing
-            icon.name: "search"
-            icon.source: (field.store.engineIconRevision, field.engineInfo.id ? field.store.engineIcon(field.engineInfo.id) : "")
-            icon.color: "transparent"
-            icon.width: Kirigami.Units.iconSizes.small
-            icon.height: Kirigami.Units.iconSizes.small
-            text: field.engineInfo.name || ""
-            font.bold: true
+            leftPadding: Kirigami.Units.mediumSpacing
+            rightPadding: Kirigami.Units.mediumSpacing
+            topPadding: 0
+            bottomPadding: 0
             onClicked: engineMenu.open()
+            QQC2.ToolTip.text: "Pesquisando com " + (field.engineInfo.name || "") + " — clique para trocar; Backspace volta ao endereço"
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+            // Ícone e nome sempre visíveis: o estilo do ToolButton escondia o texto
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                EngineIcon {
+                    store: field.store
+                    engineId: field.engineInfo.id || ""
+                }
+                QQC2.Label {
+                    textFormat: Text.PlainText
+                    text: field.engineInfo.name || ""
+                    font.bold: true
+                }
+            }
 
             background: Rectangle {
                 radius: Kirigami.Units.cornerRadius

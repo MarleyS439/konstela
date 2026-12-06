@@ -33,6 +33,8 @@ Kirigami.ApplicationWindow {
     property var securityLog: null          // definido por main.py
     property var cleaner: null              // definido por main.py
     property var defaultBrowser: null       // definido por main.py
+    // O navegador padrão pode ter mudado nas Configurações do Sistema enquanto a janela estava fora de foco
+    onActiveChanged: if (active && defaultBrowser) defaultBrowser.refresh()
     property var plasma: null               // definido por main.py (integração com o Plasma)
     property var appInfo: ({})              // definido por main.py (versões e proteções ativas)
     property var resources: null            // definido por main.py (memória: ResourceMonitor)
