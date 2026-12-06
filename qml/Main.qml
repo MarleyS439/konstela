@@ -565,6 +565,29 @@ Kirigami.ApplicationWindow {
     function openClearDialog() { clearDialog.open() }
 
     QrDialog { id: qrDialog }
+
+    // ---- Avisos no jeito KDE: mensagem embutida (KMessageWidget/InlineMessage) no alto da
+    // página, em vez do balão flutuante do Kirigami no meio da tela. Mesma assinatura do
+    // showPassiveNotification, que é substituído aqui para valer em todo o Konstela.
+    property var notice: null             // {text, type, actionText, callBack, interval}
+    function showPassiveNotification(message, timeout, actionText, callBack) {
+        if (!message) return
+        const text = String(message)
+        let interval = timeout === "long" ? 9000 : (typeof timeout === "number" && timeout > 0 ? timeout : 5000)
+        let type = Kirigami.MessageType.Information
+        if (/\b(erro|falha|falhou|não foi possível|não respondeu|incorret|inválid)/i.test(text)) type = Kirigami.MessageType.Error
+        else if (/\b(bloquead|perigos|excesso|interrompid)/i.test(text)) type = Kirigami.MessageType.Warning
+        else if (/\b(concluído|salva|salvo|copiad|enviad|ligada|agora é|escondido)/i.test(text)) type = Kirigami.MessageType.Positive
+        notice = { text: text, type: type, actionText: actionText || "", callBack: callBack || null, interval: interval }
+        noticeTimer.interval = interval
+        noticeTimer.restart()
+    }
+    function hidePassiveNotification() { notice = null }
+    onNoticeChanged: noticeBox.visible = notice !== null
+    Timer {
+        id: noticeTimer
+        onTriggered: if (noticeBox.mouseOver) restart(); else root.notice = null
+    }
     function printPage(t) {
         if (!t || t.isBlank || !printer) return
         t.printPage(printer)
@@ -1116,6 +1139,29 @@ Kirigami.ApplicationWindow {
                 visible: !root.webFullScreen
                 loading: root.currentView !== null && root.currentView.loading
                 progress: root.currentView ? root.currentView.loadProgress : 0
+            }
+
+            // Aviso do Konstela (ver showPassiveNotification)
+            Kirigami.InlineMessage {
+                id: noticeBox
+                readonly property bool mouseOver: noticeHover.hovered
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                visible: false                // controlado em onNoticeChanged (o × do InlineMessage desfaz vínculos)
+                type: root.notice ? root.notice.type : Kirigami.MessageType.Information
+                text: root.notice ? root.notice.text : ""
+                showCloseButton: true
+                onVisibleChanged: if (!visible) root.notice = null
+                actions: Kirigami.Action {
+                    visible: !!(root.notice && root.notice.actionText)
+                    text: root.notice ? root.notice.actionText : ""
+                    onTriggered: {
+                        const cb = root.notice ? root.notice.callBack : null
+                        root.notice = null
+                        if (typeof cb === "function") cb()
+                    }
+                }
+                HoverHandler { id: noticeHover }
             }
 
             // Pedidos de permissão (microfone, câmera, notificações…)

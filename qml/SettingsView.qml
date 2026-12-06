@@ -353,7 +353,7 @@ Item {
                     text: "Sincronizar agora"
                     icon.name: "view-refresh"
                     enabled: sp.s && !sp.s.busy
-                    onClicked: sp.s.syncNow()
+                    onClicked: sp.s.syncByUser()
                 }
             }
             FormCard.FormCard {

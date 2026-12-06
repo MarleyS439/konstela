@@ -43,7 +43,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -1926,6 +1926,15 @@ class NextcloudSync(QObject):
         self._was_unlocked = now
 
     @Slot()
+    def syncByUser(self):
+        """"Sincronizar agora": só aqui um erro vira aviso na janela (as automáticas, a cada 10 min,
+        ficariam repetindo o aviso sem internet; o erro aparece no menu e nas configurações)."""
+        self._manual = True
+        self.syncNow()
+
+    _manual = False
+
+    @Slot()
     def syncNow(self):
         if self._state != "ready":
             return
@@ -2148,10 +2157,12 @@ class NextcloudSync(QObject):
 
     def _sync_done(self, result, error):
         self._busy = False
+        manual, self._manual = self._manual, False
         if error:
             self._error = error
             self.stateChanged.emit()
-            self.message.emit("Sincronização: " + error, True)
+            if manual:
+                self.message.emit("Sincronização: " + error, True)
         else:
             self._error = ""
             if "bookmarks" in result:
