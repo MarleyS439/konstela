@@ -42,8 +42,8 @@ Item {
     // memória, recarrega ao voltar para ela
     property real lastActive: Date.now()
     property bool hasUnsavedInput: false
-    readonly property bool sleeping: pending || web.lifecycleState !== WebEngineView.LifecycleState.Active
-    readonly property bool discarded: pending || web.lifecycleState === WebEngineView.LifecycleState.Discarded
+    readonly property bool sleeping: pending || (!isBlank && web.lifecycleState !== WebEngineView.LifecycleState.Active)
+    readonly property bool discarded: pending || (!isBlank && web.lifecycleState === WebEngineView.LifecycleState.Discarded)
     // Nunca dorme: tocando som ou vídeo, usando câmera/microfone/tela, carregando
     readonly property bool canSleep: !isBlank && !pending && !capturing && !web.recentlyAudible && !web.loading
                                      && !(hasMedia && media.playing === true)
@@ -54,8 +54,18 @@ Item {
             lazyUrl = ""
             return
         }
-        if (web.lifecycleState !== WebEngineView.LifecycleState.Active)
+        // Aba em branco fica sem processo: ele volta sozinho quando você abrir um endereço
+        if (web.lifecycleState !== WebEngineView.LifecycleState.Active && !isBlank)
             web.lifecycleState = WebEngineView.LifecycleState.Active
+    }
+
+    // A página inicial é QML: a aba em branco não precisa do processo do Chromium (~20 MB).
+    // Sem histórico para voltar ou avançar, ele sai da memória; abrir um endereço o traz de volta.
+    Timer {
+        interval: 1500
+        running: tab.isBlank && !web.loading && !web.canGoBack && !web.canGoForward
+                 && web.lifecycleState === WebEngineView.LifecycleState.Active
+        onTriggered: if (tab.isBlank && !web.visible) web.lifecycleState = WebEngineView.LifecycleState.Discarded
     }
     // Texto digitado e não enviado se perderia ao descartar: confere enquanto a aba está ativa
     // (no mundo isolado do Konstela, que a página não enxerga)
@@ -214,6 +224,13 @@ Item {
 
     function load(target) {
         netError = null
+        // Saindo da tela de certificado inválido para outro endereço: recusa o certificado
+        // (o pedido adiado precisa de resposta) e tira o aviso
+        if (certError) {
+            const err = certError
+            certError = null
+            err.rejectCertificate()
+        }
         web.url = target
         web.forceActiveFocus()
     }
@@ -503,122 +520,145 @@ Item {
         }
     }
 
-    function focusStart() { startPage.focusSearch() }
+    function focusStart() { if (startLoader.item) startLoader.item.focusSearch() }
 
-    StartPage {
-        id: startPage
+    Loader {
+        id: startLoader
         anchors.fill: parent
-        visible: tab.isBlank && tab.netError === null
-        store: tab.store
-        incognito: tab.incognito
-        onOpenRequested: (target) => tab.load(target)
-        onOpenInNewTabRequested: (target) => tab.openInNewTabRequested(target)
+        active: tab.isBlank && tab.netError === null
+        visible: active
+        sourceComponent: Component {
+            StartPage {
+                store: tab.store
+                incognito: tab.incognito
+                onOpenRequested: (target) => tab.load(target)
+                onOpenInNewTabRequested: (target) => tab.openInNewTabRequested(target)
+            }
+        }
     }
 
+    // As telas abaixo só existem enquanto aparecem (Loader): cada aba não carrega
+    // a página inicial, as de erro e a de alerta à toa, o que economiza memória por aba.
+
     // ------------------------------------------------- tela: erro de rede
-    ProblemPage {
+    Loader {
+        id: netErrorLoader
         anchors.fill: parent
-        visible: tab.netError !== null && tab.certError === null
-        iconName: tab.netError ? tab.netError.icon : ""
-        accent: tab.netError && tab.netError.kind === "offline" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor
-        title: tab.netError ? tab.netError.title : ""
-        text: tab.netError ? tab.netError.text : ""
-        details: tab.netError ? tab.netError.errorString + " (" + tab.netError.code + ") · " + tab.netError.url : ""
-        actions: [
-            Kirigami.Action {
-                text: "Tentar de novo"
-                icon.name: "view-refresh"
-                onTriggered: tab.load(tab.netError.url)
-            },
-            Kirigami.Action {
-                text: "Pesquisar “" + (tab.netError ? tab.netError.host : "") + "”"
-                icon.name: "search"
-                visible: tab.netError !== null && tab.netError.kind === "dns"
-                onTriggered: tab.load(tab.store.searchUrl(tab.netError.host, ""))
+        active: tab.netError !== null && tab.certError === null
+        visible: active
+        sourceComponent: Component {
+            ProblemPage {
+                iconName: tab.netError ? tab.netError.icon : ""
+                accent: tab.netError && tab.netError.kind === "offline" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor
+                title: tab.netError ? tab.netError.title : ""
+                text: tab.netError ? tab.netError.text : ""
+                details: tab.netError ? tab.netError.errorString + " (" + tab.netError.code + ") · " + tab.netError.url : ""
+                actions: [
+                    Kirigami.Action {
+                        text: "Tentar de novo"
+                        icon.name: "view-refresh"
+                        onTriggered: tab.load(tab.netError.url)
+                    },
+                    Kirigami.Action {
+                        text: "Pesquisar “" + (tab.netError ? tab.netError.host : "") + "”"
+                        icon.name: "search"
+                        onTriggered: tab.load(tab.store.searchUrl(tab.netError.host, ""))
+                    }
+                ]
             }
-        ]
+        }
     }
 
     // ------------------------------------------- tela: certificado inválido
-    ProblemPage {
+    Loader {
+        id: certErrorLoader
         anchors.fill: parent
-        visible: tab.certError !== null
-        iconName: "security-low"
-        accent: Kirigami.Theme.negativeTextColor
-        title: "Sua conexão com este site não é privada"
-        text: tab.certError
-              ? "O certificado de <b>" + T.escapeHtml(tab.hostOf(tab.certError.url.toString())) + "</b> não é confiável: "
-                + T.escapeHtml(tab.certError.description) + "<br><br>Alguém pode estar tentando se passar pelo site para roubar seus dados "
-                + "(senhas, mensagens, cartões). Não continue, a menos que saiba exatamente por que isso está acontecendo."
-              : ""
-        facts: tab.certInfo.ok
-               ? ["Emitido para", tab.certInfo.subject, "Emitido por", tab.certInfo.issuer,
-                  "Válido de", tab.certInfo.validFrom + " até " + tab.certInfo.validTo]
-               : []
-        details: tab.certError ? "Tipo do erro: " + tab.certError.type + " · " + tab.certError.url : ""
-        actions: [
-            Kirigami.Action {
-                text: "Voltar para a segurança"
-                icon.name: "go-previous"
-                onTriggered: {
-                    const err = tab.certError
-                    tab.certError = null
-                    err.rejectCertificate()
-                    if (web.canGoBack) web.goBack()
-                    else web.url = "about:blank"
-                }
-            },
-            Kirigami.Action {
-                text: "Continuar mesmo assim (inseguro)"
-                icon.name: "dialog-warning"
-                visible: tab.certError !== null && tab.certError.overridable
-                onTriggered: {
-                    const err = tab.certError
-                    tab.certError = null
-                    if (tab.security) tab.security.markOverridden((tab.incognito ? "private:" : "") + tab.hostOf(err.url.toString()))
-                    err.acceptCertificate()
-                }
+        active: tab.certError !== null
+        visible: active
+        sourceComponent: Component {
+            ProblemPage {
+                iconName: "security-low"
+                accent: Kirigami.Theme.negativeTextColor
+                title: "Sua conexão com este site não é privada"
+                text: tab.certError
+                      ? "O certificado de <b>" + T.escapeHtml(tab.hostOf(tab.certError.url.toString())) + "</b> não é confiável: "
+                        + T.escapeHtml(tab.certError.description) + "<br><br>Alguém pode estar tentando se passar pelo site para roubar seus dados "
+                        + "(senhas, mensagens, cartões). Não continue, a menos que saiba exatamente por que isso está acontecendo."
+                      : ""
+                facts: tab.certInfo.ok
+                       ? ["Emitido para", tab.certInfo.subject, "Emitido por", tab.certInfo.issuer,
+                          "Válido de", tab.certInfo.validFrom + " até " + tab.certInfo.validTo]
+                       : []
+                details: tab.certError ? "Tipo do erro: " + tab.certError.type + " · " + tab.certError.url : ""
+                actions: [
+                    Kirigami.Action {
+                        text: "Voltar para a segurança"
+                        icon.name: "go-previous"
+                        onTriggered: {
+                            const err = tab.certError
+                            tab.certError = null
+                            err.rejectCertificate()
+                            if (web.canGoBack) web.goBack()
+                            else web.url = "about:blank"
+                        }
+                    },
+                    Kirigami.Action {
+                        text: "Continuar mesmo assim (inseguro)"
+                        icon.name: "dialog-warning"
+                        onTriggered: {
+                            const err = tab.certError
+                            tab.certError = null
+                            if (tab.security) tab.security.markOverridden((tab.incognito ? "private:" : "") + tab.hostOf(err.url.toString()))
+                            err.acceptCertificate()
+                        }
+                    }
+                ]
             }
-        ]
+        }
     }
 
     // ------------------------------------------- tela: alerta de segurança
-    SecurityAlertPage {
+    Loader {
+        id: alertLoader
         anchors.fill: parent
         z: 5
-        visible: tab.alert !== null
-        alert: tab.alert
-        actions: [
-            Kirigami.Action {
-                text: "Sair deste site"
-                icon.name: "go-home"
-                onTriggered: {
-                    tab.alert = null
-                    web.stop()
-                    web.url = "about:blank"
-                }
-            },
-            Kirigami.Action {
-                text: "Abrir “" + (tab.alert && tab.alert.info ? tab.alert.info.host : "") + "” sem o disfarce"
-                icon.name: "go-next"
-                visible: tab.alert !== null && tab.alert.kind === "userinfo-url"
-                onTriggered: {
-                    const clean = tab.alert.info.clean
-                    tab.alert = null
-                    tab.load(clean)
-                }
-            },
-            Kirigami.Action {
-                text: tab.alert && tab.alert.kind === "userinfo-url" ? "Voltar" : "Voltar à página"
-                icon.name: "go-previous"
-                onTriggered: tab.alert = null
-            },
-            Kirigami.Action {
-                text: "Registro de segurança"
-                icon.name: "view-list-details"
-                onTriggered: tab.securityLogRequested()
+        active: tab.alert !== null
+        visible: active
+        sourceComponent: Component {
+            SecurityAlertPage {
+                alert: tab.alert
+                actions: [
+                    Kirigami.Action {
+                        text: "Sair deste site"
+                        icon.name: "go-home"
+                        onTriggered: {
+                            tab.alert = null
+                            web.stop()
+                            web.url = "about:blank"
+                        }
+                    },
+                    Kirigami.Action {
+                        text: "Abrir “" + (tab.alert && tab.alert.info ? tab.alert.info.host : "") + "” sem o disfarce"
+                        icon.name: "go-next"
+                        onTriggered: {
+                            const clean = tab.alert.info.clean
+                            tab.alert = null
+                            tab.load(clean)
+                        }
+                    },
+                    Kirigami.Action {
+                        text: tab.alert && tab.alert.kind === "userinfo-url" ? "Voltar" : "Voltar à página"
+                        icon.name: "go-previous"
+                        onTriggered: tab.alert = null
+                    },
+                    Kirigami.Action {
+                        text: "Registro de segurança"
+                        icon.name: "view-list-details"
+                        onTriggered: tab.securityLogRequested()
+                    }
+                ]
             }
-        ]
+        }
     }
 
     // Faixa para eventos de gravidade média (não interrompe a página)

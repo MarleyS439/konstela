@@ -579,7 +579,7 @@ Kirigami.ApplicationWindow {
                 id: t.tabId, blank: t.isBlank, incognito: inc,
                 title: t.isBlank ? (inc ? "Aba anônima" : "Nova aba") : (t.pageTitle || T.displayUrl(t.pageUrl)),
                 pid: t.pending ? 0 : Number(t.view.renderProcessPid),
-                state: t.pending ? "pending" : ["active", "frozen", "discarded"][t.view.lifecycleState],
+                state: t.pending ? "pending" : t.isBlank ? "active" : ["active", "frozen", "discarded"][t.view.lifecycleState],
                 current: i === currentIndex, audible: t.view.recentlyAudible === true, unsaved: t.hasUnsavedInput
             })
         }

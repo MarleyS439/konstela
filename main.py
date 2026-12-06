@@ -5,6 +5,7 @@ import html
 import json
 import hashlib
 import base64
+import ctypes
 import os
 import queue
 import re
@@ -2759,6 +2760,20 @@ class ResourceMonitor(QObject):
         self._timer.timeout.connect(self._poll)
         self._timer.start()
         self._poll()
+        # O alocador do sistema guarda memória já liberada (abas fechadas, páginas que saíram);
+        # malloc_trim devolve essa sobra ao sistema. Leva ~1 ms.
+        try:
+            self._trim = ctypes.CDLL("libc.so.6", use_errno=True).malloc_trim
+        except (OSError, AttributeError):
+            self._trim = None
+        self._trim_timer = QTimer(self, interval=60000)
+        self._trim_timer.timeout.connect(self.trim)
+        self._trim_timer.start()
+
+    @Slot()
+    def trim(self):
+        if self._trim:
+            self._trim(0)
 
     @staticmethod
     def _meminfo():
@@ -2887,6 +2902,7 @@ class ResourceMonitor(QObject):
     @Slot()
     def freeNow(self):
         self.freeRequested.emit()
+        QTimer.singleShot(1500, self.trim)     # depois que as abas saírem da memória
 
     # ---- gerenciador de tarefas
     @staticmethod
@@ -3799,6 +3815,15 @@ def harden_engine_environment():
     for f in ("--site-per-process", "--process-per-site", "--enable-smooth-scrolling"):
         if f not in kept:
             kept.append(f)
+    # Sem o processo de reserva que o Chromium deixa aberto para o próximo site (~13 MB parados);
+    # o site seguinte demora alguns milissegundos a mais para começar.
+    off = "SpareRendererForSitePerProcess"
+    feats = [i for i, f in enumerate(kept) if f.startswith("--disable-features=")]
+    if feats:
+        if off not in kept[feats[0]].split("=", 1)[1].split(","):
+            kept[feats[0]] += "," + off
+    else:
+        kept.append("--disable-features=" + off)
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(kept)
 
 
