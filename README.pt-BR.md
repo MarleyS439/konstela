@@ -42,7 +42,9 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
    * O D-Bus passa pelo **xdg-dbus-proxy**, que só libera as chamadas de que o Konstela precisa (notificações, KWallet, portais, painel de downloads, KDE Connect, Atividades, teclas de mídia).
    * Opções perigosas do Chromium (`--no-sandbox`, depuração remota e afins) são ignoradas, venham de onde vierem.
 2. **Privacidade**
-   * **Bloqueador de anúncios e rastreadores** embutido, com EasyList, EasyPrivacy, EasyList Português e a lista de Peter Lowe, atualizadas sozinhas.
+   * **Bloqueador de anúncios e rastreadores** embutido, com EasyList, EasyPrivacy, EasyList Português e a lista de Peter Lowe, atualizadas sozinhas, e **listas do AdGuard** opcionais (base, rastreamento, português/espanhol, avisos de cookies, pop-ups, redes sociais).
+   * **Bloquear elemento** pelo botão direito, e regras próprias na sintaxe do AdBlock e do AdGuard.
+   * **AdGuard DNS** opcional, por HTTPS: domínios de anúncio e rastreio nem chegam a ser encontrados.
    * **Client hints desligados**; o `Accept-Language` enviado aos sites segue o idioma do sistema.
    * **Janelas anônimas**: cookies, logins, cache e histórico duram só até a última aba anônima fechar.
    * **Apagar dados ao fechar** existe, com confirmação, e nunca vem ligado.
@@ -53,6 +55,7 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
 4. **Senhas**
    * Os logins salvos são cifrados com **AES-256-GCM**; a chave vem da sua **senha mestra** (scrypt) e só fica na memória enquanto as senhas estão desbloqueadas.
    * Guardadas no **KWallet** como entradas embaralhadas, de nomes aleatórios: quem ler a carteira não vê as senhas nem os sites.
+   * **Sincronização com o Nextcloud** de favoritos e senhas, **cifrada de ponta a ponta**: você entra pela página do seu Nextcloud, o servidor só guarda dados embaralhados e mantém um backup cifrado por dia. A foto, o nome e o e-mail da conta aparecem no menu.
 5. **Leve na memória**
    * Abas paradas **congelam** (sem usar processador) depois de 5 minutos e **saem da memória** depois de 1 hora; os dois tempos podem ser mudados.
    * Quando a memória aperta (memória livre ou a pressão PSI do kernel), as abas paradas mais antigas saem primeiro. Abas tocando som ou vídeo, usando câmera, microfone ou tela, carregando ou com texto não enviado nunca entram em repouso.
@@ -64,6 +67,8 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
    * Arraste abas entre janelas, ou para fora da janela para abrir uma nova.
    * Reabrir abas fechadas, sites fixados e mais visitados na página inicial, buscadores com atalhos.
    * Modo escuro nos sites, código QR da página, extensões e ferramentas de desenvolvedor.
+   * **Menu do botão direito** para links, imagens, texto e páginas (compartilhar, código QR, salvar como MHTML, imprimir pelo Plasma, código-fonte, inspecionar), com os atalhos de teclado em todos os menus.
+   * **Sugestões de pesquisa** do buscador em uso.
 7. **Integração com o Plasma** (cada uma pode ser desligada)
    * Downloads no **painel do Plasma**, com cancelar, e progresso no ícone da **barra de tarefas**.
    * Downloads concluídos em **Recentes**, e o endereço de origem gravado no arquivo (o Dolphin mostra).
@@ -79,10 +84,10 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
 Baixe o pacote e o `SHA256SUMS` da [versão mais recente](https://github.com/MarleyS439/konstela/releases/latest), confira e instale:
 
 ```bash
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.2/konstela-1.0.2-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.2/SHA256SUMS
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.3/konstela-1.0.3-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.3/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.2-1-any.pkg.tar.zst
+sudo pacman -U konstela-1.0.3-1-any.pkg.tar.zst
 ```
 
 O pacote é gerado pelo GitHub Actions a partir do código da tag, com o [`packaging/PKGBUILD`](packaging/PKGBUILD); as dependências vêm dos repositórios oficiais.

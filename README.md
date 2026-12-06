@@ -42,7 +42,9 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
    * D-Bus goes through **xdg-dbus-proxy**, which only allows the calls Konstela needs (notifications, KWallet, portals, downloads panel, KDE Connect, Activities, media keys).
    * Dangerous Chromium switches (`--no-sandbox`, remote debugging and similar) are ignored, wherever they come from.
 2. **Privacy**
-   * Built-in **ad and tracker blocker** with EasyList, EasyPrivacy, EasyList Portuguese and Peter Lowe's list, updated automatically.
+   * Built-in **ad and tracker blocker** with EasyList, EasyPrivacy, EasyList Portuguese and Peter Lowe's list, updated automatically, plus optional **AdGuard filters** (base, tracking, Portuguese/Spanish, cookie notices, pop-ups, social).
+   * **Block element** from the right-click menu, and your own rules in AdBlock/AdGuard syntax.
+   * Optional **AdGuard DNS** over HTTPS: ad and tracker domains are never even resolved.
    * **Client hints off**; the `Accept-Language` sent to sites follows your system language.
    * **Private windows**: cookies, logins, cache and history live only until the last private tab closes.
    * **Clear data on exit** is available, with a confirmation, and never on by default.
@@ -53,6 +55,7 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
 4. **Passwords**
    * Saved logins are encrypted with **AES-256-GCM**; the key comes from your **master password** (scrypt) and stays in memory only while unlocked.
    * Stored in **KWallet** as opaque entries with random names: anyone reading the wallet sees neither the passwords nor the sites.
+   * **Nextcloud sync** for bookmarks and passwords, **end-to-end encrypted**: you sign in on your own Nextcloud page, the server only stores scrambled data and keeps a daily encrypted backup. Your account photo, name and email appear in the menu.
 5. **Light on memory**
    * Idle tabs **freeze** (no CPU) after 5 minutes and **leave memory** after 1 hour; both times can be changed.
    * When memory gets tight (free memory or the kernel's PSI pressure), the oldest idle tabs leave memory first. Tabs playing audio or video, using the camera, microphone or screen, loading or with unsent text are never put to sleep.
@@ -64,6 +67,8 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
    * Drag tabs between windows, or out of the window to open a new one.
    * Reopen closed tabs, pinned sites and most visited sites on the start page, search engines with shortcuts.
    * Dark mode for sites, page QR code, browser extensions and developer tools.
+   * **Right-click menu** for links, images, text and pages (share, QR code, save as MHTML, print through Plasma, page source, inspect), with keyboard shortcuts shown in every menu.
+   * **Search suggestions** from the engine in use.
 7. **Plasma integration** (each one can be turned off)
    * Downloads in the **Plasma panel** with cancel, and progress on the **taskbar** icon.
    * Completed downloads in **Recent files**, and the source address saved with the file (shown by Dolphin).
@@ -79,10 +84,10 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
 Download the package and `SHA256SUMS` from the [latest release](https://github.com/MarleyS439/konstela/releases/latest), check them and install:
 
 ```bash
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.2/konstela-1.0.2-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.2/SHA256SUMS
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.3/konstela-1.0.3-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.3/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.2-1-any.pkg.tar.zst
+sudo pacman -U konstela-1.0.3-1-any.pkg.tar.zst
 ```
 
 The package is built by GitHub Actions from the tagged source with [`packaging/PKGBUILD`](packaging/PKGBUILD); its dependencies come from the official repositories.
