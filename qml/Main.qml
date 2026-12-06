@@ -1033,13 +1033,13 @@ Kirigami.ApplicationWindow {
                                         Layout.preferredWidth: Kirigami.Units.iconSizes.medium
                                         Layout.preferredHeight: Layout.preferredWidth
                                         source: accountItem.connected ? (accountItem.prof.avatarUrl || "") : ""
-                                        name: accountItem.connected ? (accountItem.prof.name || accountItem.prof.user || "") : ""
+                                        name: accountItem.connected ? (accountItem.prof.title || "") : ""
                                     }
                                     ColumnLayout {
                                         spacing: 0
                                         Layout.fillWidth: true
                                         QQC2.Label {
-                                            text: accountItem.connected ? (accountItem.prof.name || accountItem.prof.user || "Nextcloud") : "Sincronizar com o Nextcloud"
+                                            text: accountItem.connected ? (accountItem.prof.title || "Nextcloud") : "Sincronizar com o Nextcloud"
                                             font.bold: accountItem.connected
                                             textFormat: Text.PlainText
                                             elide: Text.ElideRight
@@ -1049,8 +1049,7 @@ Kirigami.ApplicationWindow {
                                             text: !accountItem.connected ? "Favoritos e senhas, cifrados"
                                                   : root.sync.state === "needPass" ? "Falta a senha do cofre"
                                                   : root.sync.error ? "Erro na sincronização"
-                                                  : (accountItem.prof.email && accountItem.prof.email !== accountItem.prof.name
-                                                     ? accountItem.prof.email : (accountItem.prof.server || ""))
+                                                  : ((accountItem.prof.details || [])[0] || accountItem.prof.server || "")
                                             color: root.sync && root.sync.error && accountItem.connected ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                                             font: Kirigami.Theme.smallFont
                                             textFormat: Text.PlainText

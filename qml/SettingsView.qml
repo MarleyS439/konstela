@@ -208,27 +208,31 @@ Item {
                             Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5
                             Layout.preferredHeight: Layout.preferredWidth
                             source: sp.prof.avatarUrl || ""
-                            name: sp.prof.name || sp.prof.user || ""
+                            name: sp.prof.title || ""
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
                             Kirigami.Heading {
                                 level: 3
-                                text: sp.prof.name || sp.prof.user || "Conta do Nextcloud"
+                                text: sp.prof.title || "Conta do Nextcloud"
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
+                            Repeater {
+                                model: sp.prof.details || []
+                                delegate: QQC2.Label {
+                                    required property string modelData
+                                    text: modelData
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
                             QQC2.Label {
-                                text: sp.prof.email && sp.prof.email !== (sp.prof.name || sp.prof.user) ? sp.prof.email : ""
+                                text: sp.prof.server || ""
                                 visible: text !== ""
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            QQC2.Label {
-                                text: (sp.prof.user || "") + (sp.prof.server ? " · " + sp.prof.server : "")
                                 textFormat: Text.PlainText
                                 opacity: 0.7
                                 elide: Text.ElideRight

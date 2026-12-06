@@ -43,7 +43,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -2208,6 +2208,16 @@ class NextcloudSync(QObject):
         if self._acct:
             p.setdefault("user", self._acct["user"])
             p.setdefault("server", QUrl(self._acct["server"]).host())
+        # Linhas para a interface, sem repetição: no Nextcloud o nome, o e-mail e o usuário
+        # costumam ser o mesmo texto (ex.: conta criada com o e-mail)
+        lines, seen = [], set()
+        for v in (p.get("name"), p.get("email"), p.get("user")):
+            v = str(v or "").strip()
+            if v and v.casefold() not in seen:
+                seen.add(v.casefold())
+                lines.append(v)
+        p["title"] = lines[0] if lines else "Conta do Nextcloud"
+        p["details"] = lines[1:]
         return p
 
     @Property(int, notify=stateChanged)
