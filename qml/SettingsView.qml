@@ -24,6 +24,7 @@ Item {
     property var extensions
     property var plasma
     property var resources
+    property var sync
     property var appInfo: ({})
 
     function open(moduleId) {
@@ -60,6 +61,11 @@ Item {
                 moduleId: "general"; text: "Geral"; icon.name: "preferences-system"
                 keywords: ["navegador padrão", "buscador", "pesquisa", "modo escuro", "aparência"]
                 page: () => generalPage
+            },
+            KirigamiSettings.ConfigurationModule {
+                moduleId: "sync"; text: "Conta e sincronização"; icon.name: "folder-cloud"
+                visible: !!view.sync
+                page: () => syncPage
             },
             KirigamiSettings.ConfigurationModule {
                 moduleId: "privacy"; text: "Privacidade"; icon.name: "view-private"
@@ -168,6 +174,213 @@ Item {
     }
 
     // ---------------------------------------------------------------- Privacidade
+    Component {
+        id: syncPage
+        FormCard.FormCardPage {
+            id: sp
+            readonly property var s: view.sync
+            readonly property string st: s ? s.state : "off"
+            readonly property var prof: s ? s.profile : ({})
+
+            // A página de login abre numa aba desta janela, e as configurações fecham para ela aparecer
+            function login(server) {
+                view.window.syncLoginHere = true
+                s.connectServer(server)
+                view.close()
+            }
+            function when(t) {
+                if (!t) return "ainda não sincronizou"
+                const d = Math.round(Date.now() / 1000 - t)
+                if (d < 60) return "agora há pouco"
+                if (d < 3600) return "há " + Math.round(d / 60) + " min"
+                return new Date(t * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat)
+            }
+
+            // ---- perfil da conta conectada
+            FormCard.FormCard {
+                Layout.topMargin: Kirigami.Units.largeSpacing * 2
+                visible: sp.st === "ready" || sp.st === "needPass"
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.largeSpacing
+                        Kirigami.Avatar {
+                            Layout.preferredWidth: Kirigami.Units.gridUnit * 3.5
+                            Layout.preferredHeight: Layout.preferredWidth
+                            source: sp.prof.avatarUrl || ""
+                            name: sp.prof.name || sp.prof.user || ""
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Kirigami.Heading {
+                                level: 3
+                                text: sp.prof.name || sp.prof.user || "Conta do Nextcloud"
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            QQC2.Label {
+                                text: sp.prof.email || ""
+                                visible: text !== ""
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            QQC2.Label {
+                                text: (sp.prof.user || "") + (sp.prof.server ? " · " + sp.prof.server : "")
+                                textFormat: Text.PlainText
+                                opacity: 0.7
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- desconectado: entrar
+            FormCard.FormHeader { title: "Nextcloud"; visible: sp.st === "off" || sp.st === "login" }
+            FormCard.FormCard {
+                visible: sp.st === "off" || sp.st === "login"
+                FormCard.FormTextDelegate {
+                    text: "Sincronize favoritos e senhas pela sua conta do Nextcloud"
+                    description: "Tudo vai cifrado de ponta a ponta: o servidor guarda só dados embaralhados, numa pasta Konstela, com um backup por dia. Você entra pela página do seu Nextcloud; o Konstela nunca vê a senha da conta."
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormTextFieldDelegate {
+                    id: serverField
+                    label: "Endereço do servidor"
+                    placeholderText: "https://nuvem.exemplo.com"
+                    text: sp.s && sp.s.hint.server ? sp.s.hint.server : ""
+                    enabled: sp.st === "off"
+                    onAccepted: if (text) sp.login(text)
+                }
+                FormCard.FormTextDelegate {
+                    visible: sp.s && !!sp.s.hint.server && sp.st === "off"
+                    description: "Preenchido com a conta do cliente Nextcloud deste computador" + (sp.s && sp.s.hint.user ? " (" + sp.s.hint.user + ")" : "") + "."
+                }
+                FormCard.FormButtonDelegate {
+                    visible: sp.st === "off"
+                    text: "Entrar com o Nextcloud"
+                    icon.name: "go-next"
+                    enabled: serverField.text.length > 3
+                    onClicked: sp.login(serverField.text)
+                }
+                FormCard.FormTextDelegate {
+                    visible: sp.st === "login"
+                    text: "Aguardando a autorização…"
+                    description: "Uma aba com a página do seu Nextcloud foi aberta. Entre e clique em “Conceder acesso”."
+                    leading: QQC2.BusyIndicator { running: sp.st === "login"; implicitWidth: Kirigami.Units.iconSizes.medium; implicitHeight: implicitWidth }
+                }
+                FormCard.FormButtonDelegate {
+                    visible: sp.st === "login"
+                    text: "Cancelar"
+                    icon.name: "dialog-cancel"
+                    onClicked: sp.s.cancelLogin()
+                }
+            }
+
+            // ---- senha do cofre
+            FormCard.FormHeader { title: sp.s && sp.s.mode === "create" ? "Criar o cofre" : "Abrir o cofre"; visible: sp.st === "needPass" }
+            FormCard.FormCard {
+                visible: sp.st === "needPass"
+                FormCard.FormTextDelegate {
+                    description: sp.s && sp.s.mode === "create"
+                        ? "Escolha a senha do cofre. Ela cifra os dados antes de saírem deste computador e será pedida uma vez em cada computador novo. Pode ser a mesma senha mestra do Konstela. Sem ela, ninguém (nem você) recupera os dados da nuvem."
+                        : "Já existe um cofre do Konstela nesta conta. Digite a senha do cofre, definida no primeiro computador."
+                }
+                FormCard.FormPasswordFieldDelegate {
+                    id: passField
+                    label: "Senha do cofre"
+                    enabled: !(sp.s && sp.s.busy)
+                    onAccepted: passButton.clicked()
+                }
+                FormCard.FormPasswordFieldDelegate {
+                    id: passField2
+                    visible: sp.s && sp.s.mode === "create"
+                    label: "Repita a senha"
+                    enabled: !(sp.s && sp.s.busy)
+                    onAccepted: passButton.clicked()
+                }
+                FormCard.FormTextDelegate {
+                    visible: !!(sp.s && sp.s.error)
+                    text: sp.s ? sp.s.error : ""
+                    textItem.color: Kirigami.Theme.negativeTextColor
+                    textItem.wrapMode: Text.Wrap
+                }
+                FormCard.FormButtonDelegate {
+                    id: passButton
+                    text: sp.s && sp.s.busy ? "Aguarde…" : (sp.s && sp.s.mode === "create" ? "Criar cofre e sincronizar" : "Abrir cofre e sincronizar")
+                    icon.name: "lock"
+                    enabled: !(sp.s && sp.s.busy) && passField.text.length >= 8
+                             && (!(sp.s && sp.s.mode === "create") || passField.text === passField2.text)
+                    onClicked: { sp.s.setPassphrase(passField.text); passField.text = ""; passField2.text = "" }
+                }
+                FormCard.FormTextDelegate {
+                    visible: sp.s && sp.s.mode === "create" && passField2.text.length > 0 && passField.text !== passField2.text
+                    description: "As senhas não conferem."
+                }
+            }
+
+            // ---- conectado
+            FormCard.FormHeader { title: "Sincronização"; visible: sp.st === "ready" }
+            FormCard.FormCard {
+                visible: sp.st === "ready"
+                FormCard.FormTextDelegate {
+                    text: sp.s && sp.s.busy ? "Sincronizando…" : "Última sincronização: " + sp.when(sp.s ? sp.s.lastSync : 0)
+                    description: sp.s && sp.s.error ? sp.s.error : "Automática: ao abrir, poucos segundos depois de cada mudança e a cada 10 minutos."
+                    textItem.wrapMode: Text.Wrap
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: "Favoritos"
+                    checked: sp.s ? sp.s.syncBookmarks : false
+                    onToggled: sp.s.setSyncBookmarks(checked)
+                }
+                FormCard.FormSwitchDelegate {
+                    text: "Senhas"
+                    description: "Sincronizam quando as senhas estão desbloqueadas"
+                    checked: sp.s ? sp.s.syncPasswords : false
+                    onToggled: sp.s.setSyncPasswords(checked)
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormButtonDelegate {
+                    text: "Sincronizar agora"
+                    icon.name: "view-refresh"
+                    enabled: sp.s && !sp.s.busy
+                    onClicked: sp.s.syncNow()
+                }
+            }
+            FormCard.FormCard {
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                visible: sp.st === "ready" || sp.st === "needPass"
+                FormCard.FormButtonDelegate {
+                    text: "Desconectar esta conta"
+                    description: "Revoga o acesso do Konstela no Nextcloud. Favoritos e senhas continuam neste computador e o cofre continua na nuvem."
+                    icon.name: "system-log-out"
+                    onClicked: disconnectConfirm.open()
+                }
+            }
+            Kirigami.PromptDialog {
+                id: disconnectConfirm
+                title: "Desconectar do Nextcloud?"
+                subtitle: "A sincronização para neste computador. Nada é apagado."
+                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+                onAccepted: sp.s.disconnect()
+            }
+
+            FormCard.FormCard {
+                visible: sp.st === "error" || sp.st === "checking"
+                Layout.topMargin: Kirigami.Units.largeSpacing * 2
+                FormCard.FormTextDelegate {
+                    text: sp.st === "checking" ? "Abrindo a carteira…" : "A carteira do KDE (KWallet) não abriu"
+                    description: sp.s ? sp.s.error : ""
+                }
+            }
+        }
+    }
+
     Component {
         id: privacyPage
         FormCard.FormCardPage {

@@ -36,6 +36,9 @@ Kirigami.ApplicationWindow {
     property var cleaner: null              // definido por main.py
     property var defaultBrowser: null       // definido por main.py
     property var printer: null              // definido por main.py (impressão pelo portal)
+    property var sync: null                 // definido por main.py (Nextcloud)
+    property bool syncLoginHere: false      // esta janela pediu o login do Nextcloud
+    property bool syncWaiting: false
     // O navegador padrão pode ter mudado nas Configurações do Sistema enquanto a janela estava fora de foco
     onActiveChanged: if (active && defaultBrowser) defaultBrowser.refresh()
     property var plasma: null               // definido por main.py (integração com o Plasma)
@@ -633,7 +636,27 @@ Kirigami.ApplicationWindow {
         extensions: root.extensions
         plasma: root.plasma
         resources: root.resources
+        sync: root.sync
         appInfo: root.appInfo
+    }
+    Connections {
+        target: root.sync
+        // Login do Nextcloud: abre a página de autorização numa aba (só a janela ativa)
+        // Login autorizado: volta às configurações para a senha do cofre
+        function onStateChanged() {
+            if (root.syncWaiting && root.sync.state !== "login") {
+                root.syncWaiting = false
+                if (root.sync.state === "needPass") settingsView.open("sync")
+            }
+        }
+        function onOpenUrl(url) {
+            if (!root.syncLoginHere) return
+            root.syncLoginHere = false
+            root.syncWaiting = true
+            root.newTab(url, false, false)
+            root.raiseWindow()
+        }
+        function onMessage(text, isError) { if (root.active || root.syncLoginHere) root.showPassiveNotification(text, isError ? "long" : "short") }
     }
     // Atalho padrão do KDE para "Configurar…"
     Shortcut { sequence: "Ctrl+Shift+,"; onActivated: settingsView.open() }
@@ -994,6 +1017,48 @@ Kirigami.ApplicationWindow {
                             x: menuButton.width - width
                             // Clique no próprio botão não conta como "clique fora".
                             closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
+
+                            // Conta do Nextcloud conectada (foto, nome e e-mail); clique abre a sincronização
+                            QQC2.MenuItem {
+                                id: accountItem
+                                readonly property var prof: root.sync ? root.sync.profile : ({})
+                                readonly property bool connected: !!root.sync && (root.sync.state === "ready" || root.sync.state === "needPass")
+                                visible: !root.incognitoWindow
+                                height: visible ? implicitHeight : 0
+                                onTriggered: settingsView.open("sync")
+                                contentItem: RowLayout {
+                                    spacing: Kirigami.Units.smallSpacing * 2
+                                    Kirigami.Avatar {
+                                        Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                                        Layout.preferredHeight: Layout.preferredWidth
+                                        source: accountItem.connected ? (accountItem.prof.avatarUrl || "") : ""
+                                        name: accountItem.connected ? (accountItem.prof.name || accountItem.prof.user || "") : ""
+                                    }
+                                    ColumnLayout {
+                                        spacing: 0
+                                        Layout.fillWidth: true
+                                        QQC2.Label {
+                                            text: accountItem.connected ? (accountItem.prof.name || accountItem.prof.user || "Nextcloud") : "Sincronizar com o Nextcloud"
+                                            font.bold: accountItem.connected
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                        QQC2.Label {
+                                            text: !accountItem.connected ? "Favoritos e senhas, cifrados"
+                                                  : root.sync.state === "needPass" ? "Falta a senha do cofre"
+                                                  : root.sync.error ? "Erro na sincronização"
+                                                  : (accountItem.prof.email || accountItem.prof.server || "")
+                                            color: root.sync && root.sync.error && accountItem.connected ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                                            font: Kirigami.Theme.smallFont
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+                            }
+                            QQC2.MenuSeparator { visible: accountItem.visible; height: visible ? implicitHeight : 0 }
 
                             QQC2.MenuItem { text: "Nova aba"; icon.name: "tab-new"; onTriggered: root.newTab("") }
                             QQC2.MenuItem { text: "Nova aba anônima"; icon.name: "view-private"; onTriggered: root.newTab("", false, true) }

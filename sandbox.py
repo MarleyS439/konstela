@@ -251,6 +251,20 @@ def bwrap_args(proxy_sock, sync_fd, extra_env=None):
     return a
 
 
+def nextcloud_hint():
+    """Servidor e usuário do cliente Nextcloud deste computador (nunca senhas ou tokens), para o
+    Konstela preencher o login da sincronização: lá dentro o arquivo de configuração não é visível."""
+    try:
+        text = (xdg("XDG_CONFIG_HOME", ".config") / "Nextcloud" / "nextcloud.cfg").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    url = re.search(r"^0\\url=(https://[A-Za-z0-9.:/~_-]+)\s*$", text, re.M)
+    user = re.search(r"^0\\(?:dav_user|webflow_user)=([^\n\r]{1,200})$", text, re.M)
+    if not url:
+        return {}
+    return {"KONSTELA_NEXTCLOUD_HINT": url.group(1) + "\n" + (user.group(1).strip() if user else "")}
+
+
 def make_default():
     """Fora do isolamento: torna o Konstela o navegador padrão (xdg-settings, xdg-mime, KDE)."""
     import subprocess
@@ -335,7 +349,8 @@ def main():
     if not locked:
         print("Konstela: kernel sem Landlock com escopo; sockets abstratos do sistema ficam alcançáveis.",
               file=sys.stderr)
-    args = bwrap_args(proxy_sock, sync_fd, {"KONSTELA_LANDLOCK": "1"} if locked else {})
+    extra = dict({"KONSTELA_LANDLOCK": "1"} if locked else {}, **nextcloud_hint())
+    args = bwrap_args(proxy_sock, sync_fd, extra)
     os.set_inheritable(sync_fd, True)
     try:
         os.execvp("bwrap", args)

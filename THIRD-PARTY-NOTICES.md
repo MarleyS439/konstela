@@ -29,8 +29,15 @@ component in your distribution (usually under `/usr/share/licenses/`) and are al
 
 **Filter lists.** The ad and tracker blocker downloads these lists from their own projects while
 you use it; they are not included with Konstela and remain under their own terms:
-EasyList, EasyPrivacy and EasyList Portuguese (<https://easylist.to/>, GPL-3.0 or CC BY-SA 3.0)
-and Peter Lowe's list (<https://pgl.yoyo.org/adservers/>).
+EasyList, EasyPrivacy and EasyList Portuguese (<https://easylist.to/>, GPL-3.0 or CC BY-SA 3.0),
+Peter Lowe's list (<https://pgl.yoyo.org/adservers/>) and, if you turn them on, the AdGuard filters
+(<https://github.com/AdguardTeam/AdguardFilters>, GPL-3.0).
+
+**Online services you can choose.** AdGuard DNS (<https://adguard-dns.io/>) is used only if you
+select it as the secure DNS server. Nextcloud sync talks only to the server you sign in to, using
+Nextcloud's public APIs (Login Flow v2, OCS and WebDAV); the data is encrypted before it leaves your
+computer. AdGuard is a trademark of AdGuard Software Ltd and Nextcloud is a trademark of Nextcloud
+GmbH; Konstela is not affiliated with or endorsed by either.
 
 **Trademarks.** On Google's sign-in page Konstela identifies itself as Firefox so that the login
 works; Firefox is a trademark of the Mozilla Foundation, and Google is a trademark of Google LLC.

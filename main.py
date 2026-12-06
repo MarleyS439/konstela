@@ -19,6 +19,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -1030,7 +1032,8 @@ class Passwords(QObject):
                 error = str(exc) or exc.__class__.__name__
                 if "dbus" in exc.__class__.__module__:
                     kw = None
-            self._post.emit(lambda r=result, e=error: done(r, e))
+            # done entra como argumento padrão: a variável do laço muda com o próximo pedido
+            self._post.emit(lambda r=result, e=error, d=done: d(r, e))
 
     def _submit(self, op, done):
         self._q.put((op, done))
@@ -1288,6 +1291,13 @@ class Passwords(QObject):
             for e in entries:
                 kw.removeEntry(h, self.FOLDER, e["id"], APP_ID)
             kw.removeEntry(h, self.FOLDER, self.NEXT, APP_ID)
+            # Sincronização: a chave das senhas do cofre (PK) passa a ser cifrada pela nova senha
+            if NextcloudSync.PK_ENTRY in [str(k) for k in kw.entryList(h, self.FOLDER, APP_ID)]:
+                try:
+                    pk = self._open(cur, str(kw.readPassword(h, self.FOLDER, NextcloudSync.PK_ENTRY, APP_ID)), "sync-pk")
+                    kw.writePassword(h, self.FOLDER, NextcloudSync.PK_ENTRY, self._seal(key, pk, "sync-pk"), APP_ID)
+                except Exception:                         # noqa: BLE001 — sem ela, o cofre pede a senha de novo
+                    pass
             return m, key
 
         def done(res, err):
@@ -1478,6 +1488,657 @@ class Passwords(QObject):
     def requestUnlock(self):
         if self._key is None:
             self.unlockRequested.emit()
+
+
+# ------------------------------------------------------ sincronização com o Nextcloud
+def nextcloud_hint():
+    """Servidor e usuário do cliente Nextcloud do computador, para preencher o login (nunca senhas).
+    No isolamento o arquivo não é visível: o sandbox.py lê fora e passa por variável de ambiente."""
+    raw = os.environ.get("KONSTELA_NEXTCLOUD_HINT", "")
+    if raw:
+        server, _, user = raw.partition("\n")
+    else:
+        server = user = ""
+        try:
+            text = (Path.home() / ".config" / "Nextcloud" / "nextcloud.cfg").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        m = re.search(r"^0\\url=(.+)$", text, re.M)
+        u = re.search(r"^0\\(?:dav_user|webflow_user)=(.+)$", text, re.M)
+        server, user = (m.group(1).strip() if m else ""), (u.group(1).strip() if u else "")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[\w./~-]*)?", server):
+        return {}
+    return {"server": server.rstrip("/"), "user": user[:200]}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirecionamento levaria a senha de aplicativo (Authorization) para outro endereço."""
+    def redirect_request(self, *a, **k):
+        return None
+
+
+class NextcloudSync(QObject):
+    """Favoritos e senhas sincronizados pelo Nextcloud, cifrados de ponta a ponta.
+
+    Conexão: Login Flow v2 (a pessoa entra na página do próprio Nextcloud, numa aba, e autoriza;
+    o Konstela recebe uma senha de aplicativo, que fica no KWallet e pode ser revogada no
+    Nextcloud em Configurações → Segurança).
+
+    Cofre: um arquivo Konstela/vault.json na conta. O servidor só vê dados cifrados (AES-256-GCM):
+      - SK (aleatória) cifra o cofre inteiro; PK (aleatória) cifra cada senha, uma a uma.
+      - SK e PK vão no cabeçalho do arquivo, cifradas com scrypt(senha do cofre). Num computador
+        novo, basta essa senha uma vez.
+      - Neste computador, SK fica no KWallet (os favoritos sincronizam mesmo com as senhas
+        bloqueadas) e PK fica cifrada com a senha mestra (as senhas só sincronizam desbloqueadas).
+    Mescla: base = último estado sincronizado; muda quem mudou desde então (conflito: este
+    computador vence). Apagados viram lápides por 90 dias. Grava com If-Match (ETag): se outro
+    computador gravou no meio, lê de novo e refaz. Backup diário cifrado em Konstela/backups (7).
+    """
+
+    ACCOUNT = "konstela-sync-account"
+    SK_ENTRY = "konstela-sync-sk"
+    PK_ENTRY = "konstela-sync-pk"
+    FOLDER = "Konstela"
+    MAX_BODY = 32 * 1024 * 1024
+    TOMBSTONE_DAYS = 90
+    KEEP_BACKUPS = 7
+
+    stateChanged = Signal()
+    openUrl = Signal(str)            # abrir a página de login do Nextcloud numa aba
+    message = Signal(str, bool)      # texto, é erro
+    _post = Signal(object)
+
+    def __init__(self, store, passwords, data_dir: Path, cache_dir: Path):
+        super().__init__()
+        self._store, self._pw = store, passwords
+        self._file = data_dir / "sync.json"
+        self._avatar_file = cache_dir / "nextcloud-avatar.png"
+        try:
+            self._st = json.loads(self._file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._st = {}
+        self._st.setdefault("base", {"b": {}, "p": {}})
+        self._st.setdefault("bookmarks", True)
+        self._st.setdefault("passwords", True)
+        self._acct = None            # {server, user, appPassword}
+        self._sk = None
+        self._state = "checking"     # checking | off | login | needPass | ready | error
+        self._mode = ""              # needPass: create | open
+        self._remote_header = None
+        self._busy = False
+        self._again = False
+        self._cancel = threading.Event()
+        self._error = ""
+        self._post.connect(lambda fn: fn(), Qt.QueuedConnection)
+        self._soon = QTimer(self, singleShot=True, interval=5000)      # 5 s depois de uma mudança
+        self._soon.timeout.connect(self.syncNow)
+        self._every = QTimer(self, interval=10 * 60 * 1000)
+        self._every.timeout.connect(self.syncNow)
+        store.bookmarksChanged.connect(self._changed)
+        passwords.entriesChanged.connect(self._changed)
+        passwords.stateChanged.connect(self._pw_state)
+        self._was_unlocked = False
+        self._load_account()
+
+    # ---- utilidades
+    def _save_state(self):
+        write_private(self._file, json.dumps(self._st, ensure_ascii=False))
+
+    def _set(self, state, error=None):
+        self._state = state
+        if error is not None:
+            self._error = error
+        self.stateChanged.emit()
+
+    def _kw(self, op):
+        """Roda op(kw, handle) na thread do KWallet e espera (só de dentro da thread da sincronização)."""
+        done, box = threading.Event(), {}
+
+        def fin(r, e):
+            box["r"], box["e"] = r, e
+            done.set()
+        self._pw._submit(op, fin)
+        if not done.wait(330):
+            raise RuntimeError("O KWallet não respondeu.")
+        if box["e"]:
+            raise RuntimeError(box["e"])
+        return box["r"]
+
+    def _thread(self, fn, name):
+        threading.Thread(target=fn, daemon=True, name=name).start()
+
+    @staticmethod
+    def _norm_server(server):
+        s = (server or "").strip().rstrip("/")
+        if s and "://" not in s:
+            s = "https://" + s
+        s = re.sub(r"/(index\.php|apps|login|remote\.php).*$", "", s)
+        u = QUrl(s)
+        local = u.host() in ("127.0.0.1", "localhost", "::1")
+        if not u.isValid() or not u.host() or u.scheme() not in ("https", "http") or (u.scheme() == "http" and not local) \
+                or u.userName() or u.hasQuery() or u.hasFragment():
+            return ""
+        return s
+
+    def _http(self, method, url, data=None, headers=None, auth=True, timeout=30, acct=None):
+        h = {"User-Agent": f"Konstela/{APP_VERSION}", "OCS-APIRequest": "true", **(headers or {})}
+        acct = acct or self._acct
+        if auth and acct:
+            tok = base64.b64encode(f"{acct['user']}:{acct['appPassword']}".encode()).decode()
+            h["Authorization"] = "Basic " + tok
+        req = urllib.request.Request(url, data=data, method=method, headers=h)
+        opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                return r.status, r.headers, r.read(self.MAX_BODY)
+        except urllib.error.HTTPError as e:
+            try:
+                body = e.read(65536)
+            except Exception:                     # noqa: BLE001
+                body = b""
+            return e.code, e.headers, body
+
+    def _dav(self, path=""):
+        user = urllib.parse.quote(self._acct["user"], safe="")
+        return f"{self._acct['server']}/remote.php/dav/files/{user}/{self.FOLDER}" + path
+
+    @staticmethod
+    def _seal(key, data: bytes, aad: str) -> str:
+        return Passwords._seal(key, data, aad)
+
+    @staticmethod
+    def _open(key, blob: str, aad: str) -> bytes:
+        return Passwords._open(key, blob, aad)
+
+    def _mac(self, *parts):
+        import hmac
+        return hmac.new(self._sk, "\0".join(parts).encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+    # ---- conta
+    def _load_account(self):
+        def op(kw, h):
+            keys = {str(k) for k in kw.entryList(h, Passwords.FOLDER, APP_ID)}
+            acct = json.loads(str(kw.readPassword(h, Passwords.FOLDER, self.ACCOUNT, APP_ID))) if self.ACCOUNT in keys else None
+            sk = base64.b64decode(str(kw.readPassword(h, Passwords.FOLDER, self.SK_ENTRY, APP_ID))) if self.SK_ENTRY in keys else None
+            return acct, sk
+
+        def done(res, err):
+            if err:
+                self._set("error", err)
+                return
+            self._acct, self._sk = res
+            if not self._acct:
+                self._set("off")
+            elif not self._sk:
+                self._mode = "open"
+                self._set("needPass")
+                self._thread(self._probe_remote, "nextcloud-probe")
+            else:
+                self._set("ready")
+                self._every.start()
+                QTimer.singleShot(20000, self.syncNow)
+        self._pw._submit(op, done)
+
+    @Slot(str)
+    def connectServer(self, server):
+        server = self._norm_server(server)
+        if not server:
+            self.message.emit("Endereço inválido. Use o endereço do seu Nextcloud, com https://", True)
+            return
+        if self._state in ("login",) or self._busy:
+            return
+        self._cancel.clear()
+        self._set("login", "")
+
+        def work():
+            try:
+                code, _, body = self._http("POST", server + "/index.php/login/v2", b"", auth=False)
+                if code != 200:
+                    raise RuntimeError(f"O servidor não aceitou o login (HTTP {code}). É um Nextcloud?")
+                d = json.loads(body)
+                login, poll, token = d["login"], d["poll"]["endpoint"], d["poll"]["token"]
+                host = QUrl(server).host()
+                if QUrl(login).host() != host or QUrl(poll).host() != host or QUrl(poll).scheme() != QUrl(server).scheme():
+                    raise RuntimeError("O servidor respondeu com um endereço de outro site.")
+                self._post.emit(lambda: self.openUrl.emit(login))
+                deadline = time.time() + 20 * 60
+                while time.time() < deadline:
+                    if self._cancel.wait(2):
+                        self._post.emit(lambda: self._set("off", ""))
+                        return
+                    code, _, body = self._http("POST", poll, urllib.parse.urlencode({"token": token}).encode(),
+                                               {"Content-Type": "application/x-www-form-urlencoded"}, auth=False)
+                    if code == 200:
+                        r = json.loads(body)
+                        if QUrl(r.get("server", "")).host() != host:
+                            raise RuntimeError("O servidor respondeu com um endereço de outro site.")
+                        acct = {"server": server, "user": r["loginName"], "appPassword": r["appPassword"]}
+                        self._kw(lambda kw, h: kw.writePassword(h, Passwords.FOLDER, self.ACCOUNT, json.dumps(acct), APP_ID))
+                        self._acct = acct
+                        self._fetch_profile()
+                        self._probe_remote()
+                        return
+                    if code != 404:
+                        raise RuntimeError(f"Falha no login (HTTP {code}).")
+                raise RuntimeError("O login expirou. Tente de novo.")
+            except Exception as exc:                  # noqa: BLE001
+                msg = str(exc) or exc.__class__.__name__
+                self._post.emit(lambda: (self._set("off", msg), self.message.emit(msg, True)))
+        self._thread(work, "nextcloud-login")
+
+    @Slot()
+    def cancelLogin(self):
+        self._cancel.set()
+
+    def _probe_remote(self):
+        """Depois do login: o cofre já existe na conta (abrir) ou não (criar)?"""
+        try:
+            code, _, body = self._http("GET", self._dav("/vault.json"))
+            if code == 200:
+                self._remote_header = json.loads(body)["header"]
+                mode = "open"
+            elif code == 404:
+                self._remote_header, mode = None, "create"
+            else:
+                raise RuntimeError(f"Não foi possível ler a pasta Konstela no Nextcloud (HTTP {code}).")
+            self._post.emit(lambda: (setattr(self, "_mode", mode), self._set("needPass", "")))
+        except Exception as exc:                      # noqa: BLE001
+            msg = str(exc) or exc.__class__.__name__
+            self._post.emit(lambda: (setattr(self, "_mode", "open"), self._set("needPass", msg)))
+
+    def _fetch_profile(self):
+        try:
+            code, _, body = self._http("GET", self._acct["server"] + "/ocs/v1.php/cloud/user?format=json")
+            if code == 200:
+                d = json.loads(body)["ocs"]["data"]
+                prof = {"name": str(d.get("displayname") or d.get("display-name") or d.get("id") or "")[:200],
+                        "email": str(d.get("email") or "")[:200], "user": str(d.get("id") or self._acct["user"])[:200],
+                        "server": QUrl(self._acct["server"]).host(), "time": int(time.time())}
+                user = urllib.parse.quote(prof["user"], safe="")
+                code, _, img = self._http("GET", f"{self._acct['server']}/index.php/avatar/{user}/128")
+                if code == 200 and (img[:8] == b"\x89PNG\r\n\x1a\n" or img[:3] == b"\xff\xd8\xff"):
+                    self._avatar_file.parent.mkdir(parents=True, exist_ok=True)
+                    self._avatar_file.write_bytes(img)
+                    prof["avatar"] = int(time.time())
+                self._post.emit(lambda: (self._st.__setitem__("profile", prof), self._save_state(), self.stateChanged.emit()))
+        except Exception:                             # noqa: BLE001 — perfil é só enfeite
+            pass
+
+    @Slot(str)
+    def setPassphrase(self, passphrase):
+        """Cria o cofre (primeiro computador) ou abre o que já existe (computador novo)."""
+        if self._state != "needPass" or self._busy:
+            return
+        if len(passphrase) < 8:
+            self.message.emit("A senha do cofre precisa de pelo menos 8 caracteres.", True)
+            return
+
+        def go():
+            mkey = self._pw._key
+            mode, header = self._mode, self._remote_header
+            self._busy = True
+            self.stateChanged.emit()
+
+            def work():
+                try:
+                    if mode == "create":
+                        sk, pk, salt = secrets.token_bytes(32), secrets.token_bytes(32), secrets.token_bytes(16)
+                        kek = Passwords._derive(passphrase, salt, Passwords.SCRYPT)
+                        header_new = dict(Passwords.SCRYPT, v=1, kdf="scrypt", salt=base64.b64encode(salt).decode(),
+                                          keys=self._seal(kek, json.dumps({"sk": base64.b64encode(sk).decode(),
+                                                                           "pk": base64.b64encode(pk).decode()}).encode(),
+                                                          "konstela-vault-keys"))
+                        self._sk = sk
+                        doc = {"header": header_new, "data": self._seal(sk, json.dumps({"b": {}, "p": {}}).encode(), "konstela-vault")}
+                        self._http("MKCOL", self._dav())
+                        code, _, _ = self._http("PUT", self._dav("/vault.json"), json.dumps(doc).encode(),
+                                                {"If-None-Match": "*", "Content-Type": "application/json"})
+                        if code == 412:
+                            raise RuntimeError("Outro computador criou o cofre agora há pouco. Tente de novo com a senha dele.")
+                        if code not in (200, 201, 204):
+                            raise RuntimeError(f"Não foi possível gravar no Nextcloud (HTTP {code}).")
+                    else:
+                        if not header:
+                            raise RuntimeError("O cofre não foi encontrado no Nextcloud.")
+                        if not Passwords._params_ok(header):
+                            raise RuntimeError("O cabeçalho do cofre é inválido.")
+                        kek = Passwords._derive(passphrase, base64.b64decode(header["salt"]), header)
+                        try:
+                            keys = json.loads(self._open(kek, header["keys"], "konstela-vault-keys"))
+                        except Exception:             # noqa: BLE001
+                            raise RuntimeError("Senha do cofre incorreta.") from None
+                        sk, pk = base64.b64decode(keys["sk"]), base64.b64decode(keys["pk"])
+                        self._sk = sk
+
+                    def save(kw, h):
+                        kw.writePassword(h, Passwords.FOLDER, self.SK_ENTRY, base64.b64encode(sk).decode(), APP_ID)
+                        kw.writePassword(h, Passwords.FOLDER, self.PK_ENTRY, self._seal(mkey, pk, "sync-pk"), APP_ID)
+                    self._kw(save)
+                    self._post.emit(self._ready)
+                except Exception as exc:              # noqa: BLE001
+                    msg = str(exc) or exc.__class__.__name__
+                    self._post.emit(lambda: (setattr(self, "_busy", False), self._set("needPass", msg), self.message.emit(msg, True)))
+            self._thread(work, "nextcloud-vault")
+        self._pw._require(go)          # PK fica cifrada com a senha mestra: precisa estar desbloqueado
+
+    def _ready(self):
+        self._busy = False
+        self._st["base"] = {"b": {}, "p": {}}      # primeira mescla neste computador: une os dois lados
+        self._save_state()
+        self._set("ready", "")
+        self._every.start()
+        self.message.emit("Sincronização ligada", False)
+        self.syncNow()
+
+    @Slot()
+    def disconnect(self):
+        acct, self._acct = self._acct, None
+        self._cancel.set()
+        self._every.stop()
+        self._soon.stop()
+        self._sk = None
+
+        def op(kw, h):
+            for k in (self.ACCOUNT, self.SK_ENTRY, self.PK_ENTRY):
+                kw.removeEntry(h, Passwords.FOLDER, k, APP_ID)
+        self._pw._submit(op, lambda r, e: None)
+
+        if acct:                                 # revoga a senha de aplicativo no servidor
+            def revoke():
+                try:
+                    self._http("DELETE", acct["server"] + "/ocs/v2.php/core/apppassword", timeout=10, acct=acct)
+                except Exception:                 # noqa: BLE001
+                    pass
+            self._thread(revoke, "nextcloud-revoke")
+        self._st = {"base": {"b": {}, "p": {}}, "bookmarks": self._st["bookmarks"], "passwords": self._st["passwords"]}
+        self._save_state()
+        self._avatar_file.unlink(missing_ok=True)
+        self._set("off", "")
+
+    # ---- quando sincronizar
+    def _changed(self):
+        if self._state == "ready" and not self._applying:
+            self._soon.start()
+
+    _applying = False
+
+    def _pw_state(self):
+        now = self._pw._key is not None
+        if now and not self._was_unlocked and self._state == "ready" and self._st["passwords"]:
+            self._soon.start()                   # desbloqueou: hora de levar as senhas
+        self._was_unlocked = now
+
+    @Slot()
+    def syncNow(self):
+        if self._state != "ready":
+            return
+        if self._busy:
+            self._again = True
+            return
+        self._busy = True
+        self._again = False
+        self.stateChanged.emit()
+        snap = [dict(b) for b in self._store._bookmarks]
+        mkey = self._pw._key if self._st["passwords"] else None
+        opts = (self._st["bookmarks"], self._st["passwords"])
+        base = json.loads(json.dumps(self._st["base"]))
+        self._thread(lambda: self._sync_run(snap, mkey, opts, base), "nextcloud-sync")
+
+    # ---- a sincronização em si (thread própria)
+    def _merge(self, local, remote, base, now):
+        """local: {id: conteúdo}; remote: {id: {"c": conteúdo|None, "m": t, ...}}; base: {id: hash}.
+        Devolve (novo local, novo remoto, nova base, mudou o remoto)."""
+        def h(c):
+            return self._mac(json.dumps(c, sort_keys=True, ensure_ascii=False)) if c is not None else None
+        out_l, out_r, out_b, changed = {}, {}, {}, False
+        limit = now - self.TOMBSTONE_DAYS * 86400
+        for i in set(local) | set(remote) | set(base):
+            lc = local.get(i)
+            r = remote.get(i)
+            rc = r.get("c") if r else None
+            lh, rh, bh = h(lc), h(rc), base.get(i)
+            lchg, rchg = lh != bh, rh != bh
+            if lchg and lh != rh:                      # mudou aqui (num conflito, este computador vence)
+                win, m = lc, now
+            elif rchg:
+                win, m = rc, (r or {}).get("m", now)
+            else:
+                win, m = lc, (r or {}).get("m", now)
+            if win is None:
+                if r is not None or bh is not None:
+                    tm = m if (r and rc is None) else now
+                    if tm >= limit:
+                        out_r[i] = {"c": None, "m": tm}
+                    changed |= not (r and rc is None)
+                continue
+            out_l[i] = win
+            out_b[i] = h(win)
+            out_r[i] = {"c": win, "m": m, "_same": h(win) == rh}
+            changed |= h(win) != rh
+        return out_l, out_r, out_b, changed
+
+    def _sync_run(self, snap, mkey, opts, base, attempt=0):
+        try:
+            sync_b, sync_p = opts
+            if self._sk is None:
+                raise RuntimeError("Chave do cofre ausente neste computador.")
+            pk = None
+            if sync_p and mkey is not None:
+                sealed = self._kw(lambda kw, h: str(kw.readPassword(h, Passwords.FOLDER, self.PK_ENTRY, APP_ID)))
+                try:
+                    pk = self._open(mkey, sealed, "sync-pk")
+                except Exception:                     # noqa: BLE001
+                    pk = None                         # senha mestra trocada noutro lugar: só favoritos
+            self._http("MKCOL", self._dav())
+            code, hdrs, body = self._http("GET", self._dav("/vault.json"))
+            if code == 404:
+                raise RuntimeError("O cofre sumiu do Nextcloud. Desconecte e conecte de novo para recriá-lo.")
+            if code != 200:
+                raise RuntimeError(f"Não foi possível ler o cofre (HTTP {code}).")
+            etag = hdrs.get("ETag")
+            doc = json.loads(body)
+            try:
+                data = json.loads(self._open(self._sk, doc["data"], "konstela-vault"))
+            except Exception:                         # noqa: BLE001
+                raise RuntimeError("O cofre foi recriado em outro computador. Desconecte e conecte de novo.") from None
+            now = int(time.time())
+            new_data = {"b": data.get("b", {}), "p": data.get("p", {})}
+            new_base = {"b": base.get("b", {}), "p": base.get("p", {})}
+            changed = False
+            result = {}
+
+            if sync_b:
+                local = {}
+                for b in snap:
+                    if b.get("url"):
+                        local[self._mac("b", b["url"])] = {"url": b["url"], "title": b.get("title", ""), "icon": b.get("icon", "")}
+                remote = {i: {"c": None if v.get("del") else v.get("c"), "m": int(v.get("m", 0))}
+                          for i, v in data.get("b", {}).items() if isinstance(v, dict)}
+                out_l, out_r, out_b, ch = self._merge(local, remote, base.get("b", {}), now)
+                new_data["b"] = {i: ({"del": 1, "m": v["m"]} if v["c"] is None else {"c": v["c"], "m": v["m"]})
+                                 for i, v in out_r.items()}
+                new_base["b"] = out_b
+                changed |= ch
+                # Ordem: a deste computador, depois os que chegaram (mais antigos primeiro)
+                order = [self._mac("b", b["url"]) for b in snap if b.get("url")]
+                keep = [out_l[i] for i in order if i in out_l]
+                seen = set(order)
+                extra = sorted((i for i in out_l if i not in seen), key=lambda i: out_r[i]["m"])
+                result["bookmarks"] = keep + [out_l[i] for i in extra]
+                result["snap"] = snap
+
+            if pk is not None:
+                entries = self._kw(lambda kw, h: self._pw._read_all(kw, h, mkey))
+                local, kwid = {}, {}
+                for e in entries:
+                    i = self._mac("p", e["host"], e["user"])
+                    local[i] = {"o": e["host"], "u": e["user"], "p": e["password"]}
+                    kwid[i] = e["id"]
+                remote, blobs = {}, {}
+                for i, v in data.get("p", {}).items():
+                    if not isinstance(v, dict):
+                        continue
+                    if v.get("del"):
+                        remote[i] = {"c": None, "m": int(v.get("m", 0))}
+                        continue
+                    try:
+                        c = json.loads(self._open(pk, v["s"], i))
+                        remote[i] = {"c": {"o": c["o"], "u": c["u"], "p": c["p"]}, "m": int(v.get("m", 0))}
+                        blobs[i] = v["s"]
+                    except Exception:                 # noqa: BLE001 — item corrompido/adulterado: ignora
+                        continue
+                out_l, out_r, out_b, ch = self._merge(local, remote, base.get("p", {}), now)
+                new_p = {}
+                for i, v in out_r.items():
+                    if v["c"] is None:
+                        new_p[i] = {"del": 1, "m": v["m"]}
+                    else:
+                        s = blobs[i] if v.get("_same") and i in blobs else self._seal(pk, json.dumps(v["c"]).encode(), i)
+                        new_p[i] = {"s": s, "m": v["m"]}
+                new_data["p"] = new_p
+                new_base["p"] = out_b
+                changed |= ch
+
+                writes = [(kwid.get(i), c) for i, c in out_l.items() if local.get(i) != c]
+                deletes = [kwid[i] for i in local if i not in out_l]
+                if writes or deletes:
+                    def apply(kw, h):
+                        for eid, c in writes:
+                            self._pw._write(kw, h, mkey, eid or Passwords.PREFIX + secrets.token_hex(12), c["o"], c["u"], c["p"])
+                        for eid in deletes:
+                            kw.removeEntry(h, Passwords.FOLDER, eid, APP_ID)
+                    self._kw(apply)
+                    result["passwordsChanged"] = True
+
+            body_new = None
+            if changed:
+                doc_new = {"header": doc["header"], "data": self._seal(self._sk, json.dumps(new_data, ensure_ascii=False).encode(), "konstela-vault")}
+                body_new = json.dumps(doc_new).encode()
+                code, hdrs, _ = self._http("PUT", self._dav("/vault.json"), body_new,
+                                           {"Content-Type": "application/json", **({"If-Match": etag} if etag else {})})
+                if code == 412 and attempt < 3:       # outro computador gravou no meio: refaz
+                    return self._sync_run(snap, mkey, opts, base, attempt + 1)
+                if code not in (200, 201, 204):
+                    raise RuntimeError(f"Não foi possível gravar o cofre (HTTP {code}).")
+            self._backup(body_new or body)
+            if time.time() - self._st.get("profile", {}).get("time", 0) > 6 * 3600:
+                self._fetch_profile()
+            result["base"] = new_base
+            self._post.emit(lambda: self._sync_done(result, None))
+        except Exception as exc:                      # noqa: BLE001
+            msg = str(exc) or exc.__class__.__name__
+            self._post.emit(lambda: self._sync_done(None, msg))
+
+    def _backup(self, body):
+        """Uma cópia cifrada por dia em Konstela/backups; mantém as 7 mais novas."""
+        today = time.strftime("%Y-%m-%d")
+        if self._st.get("backup") == today:
+            return
+        try:
+            self._http("MKCOL", self._dav("/backups"))
+            code, _, _ = self._http("PUT", self._dav(f"/backups/vault-{today}.json"), body, {"Content-Type": "application/json"})
+            if code not in (200, 201, 204):
+                return
+            code, _, listing = self._http("PROPFIND", self._dav("/backups/"), b"", {"Depth": "1"})
+            names = sorted(set(re.findall(rb"vault-(\d{4}-\d{2}-\d{2})\.json", listing)))
+            for d in names[:-self.KEEP_BACKUPS]:
+                self._http("DELETE", self._dav(f"/backups/vault-{d.decode()}.json"))
+            self._post.emit(lambda: (self._st.__setitem__("backup", today), self._save_state()))
+        except Exception:                             # noqa: BLE001 — backup não pode derrubar a sincronização
+            pass
+
+    def _sync_done(self, result, error):
+        self._busy = False
+        if error:
+            self._error = error
+            self.stateChanged.emit()
+            self.message.emit("Sincronização: " + error, True)
+        else:
+            self._error = ""
+            if "bookmarks" in result:
+                cur = self._store._bookmarks
+                if [dict(b) for b in cur] == result["snap"]:
+                    if result["bookmarks"] != cur:
+                        self._applying = True
+                        try:
+                            self._store._bookmarks = result["bookmarks"]
+                            self._store._save("bookmarks.json", self._store._bookmarks)
+                            self._store.bookmarksChanged.emit()
+                            self._store.historyChanged.emit()
+                        finally:
+                            self._applying = False
+                else:                                 # mudou durante a sincronização: refaz logo
+                    self._again = True
+                    result["base"]["b"] = self._st["base"].get("b", {})
+            self._st["base"] = result["base"]
+            self._st["last"] = int(time.time())
+            self._save_state()
+            if result.get("passwordsChanged"):
+                self._applying = True
+                try:
+                    self._pw.refresh()
+                finally:
+                    self._applying = False
+            self.stateChanged.emit()
+        if self._again and self._state == "ready":
+            self._soon.start()
+
+    # ---- estado para o QML
+    @Property(str, notify=stateChanged)
+    def state(self):
+        return self._state
+
+    @Property(str, notify=stateChanged)
+    def mode(self):
+        return self._mode
+
+    @Property(bool, notify=stateChanged)
+    def busy(self):
+        return self._busy
+
+    @Property(str, notify=stateChanged)
+    def error(self):
+        return self._error
+
+    @Property("QVariantMap", notify=stateChanged)
+    def profile(self):
+        p = dict(self._st.get("profile", {}))
+        if p.get("avatar") and self._avatar_file.exists():
+            p["avatarUrl"] = QUrl.fromLocalFile(str(self._avatar_file)).toString() + f"?v={p['avatar']}"
+        if self._acct:
+            p.setdefault("user", self._acct["user"])
+            p.setdefault("server", QUrl(self._acct["server"]).host())
+        return p
+
+    @Property(int, notify=stateChanged)
+    def lastSync(self):
+        return int(self._st.get("last", 0))
+
+    @Property("QVariantMap", constant=True)
+    def hint(self):
+        return nextcloud_hint()
+
+    @Property(bool, notify=stateChanged)
+    def syncBookmarks(self):
+        return bool(self._st["bookmarks"])
+
+    @Slot(bool)
+    def setSyncBookmarks(self, on):
+        self._st["bookmarks"] = bool(on)
+        self._save_state()
+        self.stateChanged.emit()
+        self._changed()
+
+    @Property(bool, notify=stateChanged)
+    def syncPasswords(self):
+        return bool(self._st["passwords"])
+
+    @Slot(bool)
+    def setSyncPasswords(self, on):
+        self._st["passwords"] = bool(on)
+        self._save_state()
+        self.stateChanged.emit()
+        self._changed()
 
 
 # ------------------------------------------------------ bloqueador
@@ -4175,7 +4836,8 @@ def main():
                        "capture": capture, "securityLog": security_log, "plasma": plasma,
                        "resources": resources,
                        "appInfo": app_info(),
-                       "defaultBrowser": DefaultBrowser(), "printer": PortalPrinter(cache_dir)},
+                       "defaultBrowser": DefaultBrowser(), "printer": PortalPrinter(cache_dir),
+                       "sync": NextcloudSync(store, passwords, data_dir, cache_dir)},
                       data_dir, plasma)
 
     def received(req):
