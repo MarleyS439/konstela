@@ -22,6 +22,13 @@ QQC2.TextField {
     property var suggestions: []
     property int lastLength: 0
 
+    // Sugestões do buscador em uso (pedidas com uma pequena espera; nunca em abas anônimas)
+    property string remoteEngine: ""
+    property string remoteQuery: ""
+    property var remote: []            // sugestões recebidas para remoteQuery
+    property string remoteFor: ""
+    property string typed: ""          // o que você digitou (sem o pedaço completado pelo histórico)
+
     readonly property var engineInfo: store.engines, store.engine(searchEngine)
     readonly property string scheme: view ? view.url.toString().split(":")[0] : ""
     // Estado da conexão para o cadeado: "secure", "insecure" (HTTP) ou "overridden" (certificado aceito à força)
@@ -88,14 +95,18 @@ QQC2.TextField {
         navigateRequested(url, newTab)
     }
 
-    function updateSuggestions(query) {
-        const t = query.trim()
-        if (!t) {
-            suggestions = []
-            popup.close()
-            return
-        }
+    // Buscador e termo cujas sugestões interessam para o texto digitado ("" = nenhum)
+    function remoteTarget(t) {
+        if (searchMode) return { engine: searchEngine, query: t }
+        const kw = store.keywordEngine(t)
+        if (kw.engine) return { engine: kw.engine, query: kw.query }
+        if (store.looksLikeUrl(t)) return { engine: "", query: "" }
+        return { engine: store.defaultEngine, query: t }
+    }
+
+    function buildRows(t) {
         const rows = []
+        const target = remoteTarget(t)
         if (searchMode) {
             rows.push({ title: t, subtitle: "Pesquisar com " + engineInfo.name,
                         url: store.searchUrl(t, searchEngine), icon: "search" })
@@ -108,13 +119,63 @@ QQC2.TextField {
             else
                 rows.push({ title: t, subtitle: "Pesquisar com " + store.engine("").name,
                             url: store.searchUrl(t, ""), icon: "search" })
+        }
+        // Sugestões do buscador: as do termo exato ou, até chegarem, as do termo anterior que ainda servem
+        if (target.query && target.engine === remoteEngine) {
+            const q = target.query.toLowerCase()
+            const usable = remoteFor.toLowerCase() === q ? remote
+                         : remote.filter(s => s.toLowerCase().startsWith(q))
+            const name = store.engine(target.engine).name || ""
+            for (const s of usable.filter(s => s.toLowerCase() !== q).slice(0, 4))
+                rows.push({ title: s, subtitle: "Pesquisar com " + name, url: store.searchUrl(s, target.engine), icon: "search" })
+        }
+        if (!searchMode)
             for (const s of store.suggest(t))
                 rows.push({ title: s.title, subtitle: s.url, url: s.url, favicon: s.icon,
                             icon: s.bookmarked ? "starred-symbolic" : "view-history" })
-        }
+        return rows
+    }
+
+    function showRows(rows) {
         suggestions = rows
         list.currentIndex = -1
         if (rows.length > 0) popup.open(); else popup.close()
+    }
+
+    function updateSuggestions(query) {
+        const t = query.trim()
+        typed = t
+        if (!t) {
+            suggestions = []
+            popup.close()
+            remoteTimer.stop()
+            return
+        }
+        const target = remoteTarget(t)
+        if (target.engine !== remoteEngine) { remote = []; remoteFor = "" }
+        remoteEngine = target.engine
+        remoteQuery = target.query
+        if (target.query && store.searchSuggestions && !(tab && tab.incognito) && store.hasSuggestions(target.engine))
+            remoteTimer.restart()
+        else
+            remoteTimer.stop()
+        showRows(buildRows(t))
+    }
+
+    Timer {
+        id: remoteTimer
+        interval: 150
+        onTriggered: field.store.requestSuggestions(field.remoteEngine, field.remoteQuery)
+    }
+    Connections {
+        target: field.store
+        function onSuggestionsReady(engine, query, items) {
+            if (engine !== field.remoteEngine || query !== field.remoteQuery || !field.activeFocus) return
+            field.remote = items
+            field.remoteFor = query
+            // Não reorganiza a lista enquanto você escolhe com as setas
+            if (list.currentIndex < 0 && field.typed) field.showRows(field.buildRows(field.typed))
+        }
     }
 
     onTextEdited: {

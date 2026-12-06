@@ -30,7 +30,7 @@ from PySide6.QtDBus import QDBusMessage
 from PySide6.QtGui import QGuiApplication, QIcon, QImage
 from PySide6.QtNetwork import QSsl, QSslCertificate
 from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent, QQmlNetworkAccessManagerFactory
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkCookieJar, QNetworkReply, QNetworkRequest
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWebEngineCore import (
     QWebEnginePermission, QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor, qWebEngineChromiumVersion,
@@ -217,6 +217,29 @@ def strip_scheme(url: str) -> str:
 
 
 # ---------------------------------------------------------------- dados
+# Sugestões de pesquisa: endpoints públicos no formato OpenSearch (["termo", ["sugestão", …]]).
+# O Bing desativou o dele (responde vazio) e o GitHub não tem um.
+SUGGEST_URLS = {
+    "duckduckgo.com": "https://duckduckgo.com/ac/?type=list&q=%s",
+    "google.": "https://suggestqueries.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q=%s",
+    "search.brave.com": "https://search.brave.com/api/suggest?q=%s",
+    "youtube.com": "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&ie=utf-8&oe=utf-8&q=%s",
+    "wikipedia.org": "https://{host}/w/api.php?action=opensearch&format=json&limit=6&search=%s",
+    "wiki.archlinux.org": "https://wiki.archlinux.org/api.php?action=opensearch&format=json&limit=6&search=%s",
+    "aur.archlinux.org": "https://aur.archlinux.org/rpc/v5/suggest/%s",
+}
+
+
+class NoCookieJar(QNetworkCookieJar):
+    """Pedidos de sugestão vão sem cookies e não guardam nenhum: o buscador não liga a pesquisa a você."""
+
+    def cookiesForUrl(self, url):
+        return []
+
+    def setCookiesFromUrl(self, cookies, url):
+        return False
+
+
 class Store(QObject):
     """Favoritos, histórico, buscadores e preferências (JSON em ~/.local/share/konstela)."""
 
@@ -224,6 +247,7 @@ class Store(QObject):
     historyChanged = Signal()
     enginesChanged = Signal()
     prefsChanged = Signal()
+    suggestionsReady = Signal(str, str, "QStringList")   # buscador, termo, sugestões
 
     def __init__(self, data_dir: Path):
         super().__init__()
@@ -242,6 +266,10 @@ class Store(QObject):
         self._settings.setdefault("hiddenTopSites", [])
         self._settings.setdefault("clearOnExit", {"enabled": False, "history": True, "cookies": True,
                                                   "cache": True, "siteData": True})
+        self._settings.setdefault("searchSuggestions", True)
+        self._nam = None              # criado no primeiro pedido de sugestões
+        self._suggest_reply = None
+        self._suggest_cache = {}      # (buscador, termo) → sugestões; os mais antigos saem primeiro
 
     def _load(self, name, default):
         try:
@@ -561,6 +589,81 @@ class Store(QObject):
             if e["keyword"] and e["keyword"] == head and rest.strip():
                 return {"engine": e["id"], "name": e["name"], "query": rest.strip()}
         return {}
+
+    # ---- sugestões de pesquisa do buscador em uso
+    @Property(bool, notify=prefsChanged)
+    def searchSuggestions(self):
+        return self._settings["searchSuggestions"] is True
+
+    @Slot(bool)
+    def setSearchSuggestions(self, on):
+        self._settings["searchSuggestions"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    def _suggest_template(self, engine):
+        host = QUrl(engine.get("url", "").replace("%s", "x")).host().lower()
+        for key, url in SUGGEST_URLS.items():
+            if host == key or host.endswith("." + key) or (key.endswith(".") and (host.startswith(key) or ("." + key) in host)):
+                return url.replace("{host}", host)
+        return ""
+
+    @Slot(str, result=bool)
+    def hasSuggestions(self, engine_id):
+        e = self._engine(engine_id)
+        return bool(e and self._suggest_template(e))
+
+    @Slot(str, str)
+    def requestSuggestions(self, engine_id, text):
+        """Pede sugestões ao buscador; a resposta chega por suggestionsReady. Um pedido novo
+        cancela o anterior, e respostas recentes vêm do cache, sem ir à rede."""
+        q = text.strip()
+        if not self.searchSuggestions or not q or len(q) > 100 or self.looksLikeUrl(q):
+            return
+        e = self._engine(engine_id)
+        template = self._suggest_template(e) if e else ""
+        if not template:
+            return
+        key = (e["id"], q.lower())
+        if key in self._suggest_cache:
+            self.suggestionsReady.emit(engine_id, text, self._suggest_cache[key])
+            return
+        if self._suggest_reply is not None:
+            self._suggest_reply.abort()
+        if self._nam is None:
+            self._nam = QNetworkAccessManager(self)
+            self._nam.setCookieJar(NoCookieJar(self._nam))
+        req = QNetworkRequest(QUrl(template.replace("%s", QUrl.toPercentEncoding(q).data().decode())))
+        req.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, "Mozilla/5.0")
+        req.setRawHeader(b"Accept", b"application/json")
+        req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
+                         QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
+        req.setTransferTimeout(2500)
+        reply = self._nam.get(req)
+        self._suggest_reply = reply
+
+        def done():
+            if self._suggest_reply is reply:
+                self._suggest_reply = None
+            reply.deleteLater()
+            if reply.error() != QNetworkReply.NetworkError.NoError:
+                return
+            try:
+                data = json.loads(bytes(reply.read(65536)).decode("utf-8", "replace"))
+            except ValueError:
+                return
+            items = data[1] if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list) else data
+            out = []
+            for s in items if isinstance(items, list) else []:
+                if isinstance(s, str) and 0 < len(s.strip()) <= 200 and s.strip().lower() not in (x.lower() for x in out):
+                    out.append(s.strip())
+                if len(out) == 6:
+                    break
+            if len(self._suggest_cache) >= 200:
+                self._suggest_cache.pop(next(iter(self._suggest_cache)))
+            self._suggest_cache[key] = out
+            self.suggestionsReady.emit(engine_id, text, out)
+        reply.finished.connect(done)
 
     @Slot(str, result=bool)
     def isKeyword(self, word):

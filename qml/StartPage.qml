@@ -31,12 +31,57 @@ Rectangle {
     property string keywordEngine: ""
     readonly property var keywordInfo: page.store.engines, (keywordEngine ? page.store.engine(keywordEngine) : ({}))
 
+    // Sugestões do buscador em uso para o que está sendo digitado (nunca em abas anônimas)
+    property var remote: []
+    property int sel: -1            // sugestão escolhida com as setas (-1 = nenhuma)
+    property string remoteEngine: ""
+    property string remoteQuery: ""
+    readonly property string suggestEngine: keywordEngine || store.defaultEngine
+    function updateRemote() {
+        const q = search.text.trim()
+        remoteQuery = q
+        remoteEngine = suggestEngine
+        page.sel = -1
+        if (q && !incognito && store.searchSuggestions && (keywordEngine || !store.looksLikeUrl(q))
+                && store.hasSuggestions(suggestEngine)) {
+            const lq = q.toLowerCase()
+            remote = remote.filter(s => s.toLowerCase().startsWith(lq) && s.toLowerCase() !== lq)
+            remoteTimer.restart()
+        } else {
+            remote = []
+            remoteTimer.stop()
+        }
+    }
+    Timer {
+        id: remoteTimer
+        interval: 150
+        onTriggered: page.store.requestSuggestions(page.remoteEngine, page.remoteQuery)
+    }
+    Connections {
+        target: page.store
+        function onSuggestionsReady(engine, query, items) {
+            if (engine !== page.remoteEngine || query !== page.remoteQuery || !search.activeFocus) return
+            if (page.sel >= 0) return
+            page.remote = items.filter(s => s.toLowerCase() !== query.toLowerCase()).slice(0, 6)
+        }
+    }
+
     function submit() {
+        if (page.sel >= 0 && page.sel < remote.length) {
+            const s = remote[page.sel]
+            const engine = suggestEngine
+            search.text = ""
+            keywordEngine = ""
+            remote = []
+            page.openRequested(page.store.searchUrl(s, engine))
+            return
+        }
         const t = search.text.trim()
         if (!t) return
         const url = keywordEngine ? page.store.searchUrl(t, keywordEngine) : page.store.fixUrl(t)
         search.text = ""
         keywordEngine = ""
+        remote = []
         page.openRequested(url)
     }
 
@@ -79,6 +124,58 @@ Rectangle {
             // ---- busca
             Rectangle {
                 id: searchBox
+                z: 2
+
+                QQC2.Popup {
+                    id: sugPopup
+                    y: searchBox.height + Kirigami.Units.smallSpacing
+                    width: searchBox.width
+                    padding: Kirigami.Units.smallSpacing
+                    visible: page.remote.length > 0 && search.activeFocus
+                    closePolicy: QQC2.Popup.NoAutoClose
+                    focus: false
+                    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration } }
+                    exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration } }
+                    background: Kirigami.ShadowedRectangle {
+                        Kirigami.Theme.colorSet: Kirigami.Theme.View
+                        Kirigami.Theme.inherit: false
+                        color: Kirigami.Theme.backgroundColor
+                        radius: Kirigami.Units.cornerRadius * 2
+                        border.width: 1
+                        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.15)
+                        shadow.size: Kirigami.Units.gridUnit
+                        shadow.yOffset: 2
+                        shadow.color: Qt.rgba(0, 0, 0, 0.25)
+                    }
+                    contentItem: ListView {
+                        id: sugList
+                        implicitHeight: contentHeight
+                        model: page.remote
+                        interactive: false
+                        delegate: QQC2.ItemDelegate {
+                            required property string modelData
+                            required property int index
+                            width: ListView.view.width
+                            highlighted: index === page.sel
+                            onClicked: { page.sel = index; page.submit() }
+                            contentItem: RowLayout {
+                                spacing: Kirigami.Units.largeSpacing
+                                Kirigami.Icon {
+                                    source: "search"
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: implicitWidth
+                                    opacity: 0.6
+                                }
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: modelData
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+                }
                 Layout.alignment: Qt.AlignHCenter
                 Layout.topMargin: Kirigami.Units.gridUnit * 1.5
                 Layout.preferredWidth: Math.min(page.width - Kirigami.Units.gridUnit * 4, Kirigami.Units.gridUnit * 38)
@@ -206,7 +303,14 @@ Rectangle {
                             page.keywordEngine = e.id
                             text = m[2]
                         }
-                        Keys.onEscapePressed: { text = ""; page.keywordEngine = "" }
+                        onTextChanged: page.updateRemote()
+                        onActiveFocusChanged: if (!activeFocus) page.remote = []
+                        Keys.onEscapePressed: {
+                            if (page.remote.length > 0) page.remote = []
+                            else { text = ""; page.keywordEngine = "" }
+                        }
+                        Keys.onDownPressed: if (page.remote.length > 0) page.sel = Math.min(page.remote.length - 1, page.sel + 1)
+                        Keys.onUpPressed: if (page.remote.length > 0) page.sel = Math.max(-1, page.sel - 1)
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Backspace && text === "" && page.keywordEngine) {
                                 page.keywordEngine = ""

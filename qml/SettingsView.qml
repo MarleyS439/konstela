@@ -129,6 +129,13 @@ Item {
                     onActivated: (index) => view.store.setDefaultEngine(view.store.engines[index].id)
                 }
                 FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: "Sugestões de pesquisa"
+                    description: "Enquanto você digita, o texto vai para o buscador em uso, sem cookies, para sugerir pesquisas. Nunca em abas anônimas nem quando você digita um endereço."
+                    checked: view.store ? view.store.searchSuggestions : false
+                    onToggled: view.store.setSearchSuggestions(checked)
+                }
+                FormCard.FormDelegateSeparator {}
                 FormCard.FormButtonDelegate {
                     text: "Editar buscadores e atalhos…"
                     description: "Atalhos como “yt lofi” na barra de endereços"
