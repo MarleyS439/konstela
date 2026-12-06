@@ -1022,50 +1022,12 @@ Kirigami.ApplicationWindow {
             }
 
             // Progresso de carregamento
-            Item {
+            LoadingBar {
                 id: progressTrack
                 Layout.fillWidth: true
-                implicitHeight: 3
                 visible: !root.webFullScreen
-                readonly property bool loading: root.currentView !== null && root.currentView.loading
-                readonly property real progress: root.currentView ? root.currentView.loadProgress : 0
-                clip: true
-
-                Rectangle {
-                    id: progressBar
-                    height: parent.height
-                    radius: height / 2
-                    width: parent.width * Math.max(0.04, progressTrack.progress / 100)
-                    opacity: progressTrack.loading ? 1 : 0
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: Qt.alpha(Kirigami.Theme.highlightColor, 0.6) }
-                        GradientStop { position: 1; color: Kirigami.Theme.highlightColor }
-                    }
-                    Behavior on width { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
-                    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
-                }
-                // Brilho que corre pela barra enquanto a página ainda não respondeu
-                Rectangle {
-                    id: shimmer
-                    width: parent.width * 0.25
-                    height: parent.height
-                    visible: progressTrack.loading && progressTrack.progress < 30
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: "transparent" }
-                        GradientStop { position: 0.5; color: Qt.alpha(Kirigami.Theme.highlightColor, 0.8) }
-                        GradientStop { position: 1; color: "transparent" }
-                    }
-                    NumberAnimation on x {
-                        running: shimmer.visible
-                        loops: Animation.Infinite
-                        from: -progressTrack.width * 0.25
-                        to: progressTrack.width
-                        duration: 1100
-                        easing.type: Easing.InOutQuad
-                    }
-                }
+                loading: root.currentView !== null && root.currentView.loading
+                progress: root.currentView ? root.currentView.loadProgress : 0
             }
 
             // Pedidos de permissão (microfone, câmera, notificações…)
