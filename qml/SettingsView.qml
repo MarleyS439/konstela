@@ -34,8 +34,17 @@ Item {
         config.open(moduleId || "")
     }
 
-    // Mostra uma seção do painel lateral na janela principal
+    function close() {
+        const w = config.configViewItem
+        if (!w) return
+        if (typeof w.close === "function") w.close()           // janela própria (desktop)
+        else if (view.window.pageStack.layers.depth > 1) view.window.pageStack.layers.pop()
+    }
+
+    // Mostra uma seção do painel lateral na janela principal; a janela de configurações fecha
+    // para não ficar na frente do painel
     function showInSidebar(section) {
+        close()
         window.showSidebar(section)
         window.raiseWindow()
     }
@@ -382,7 +391,7 @@ Item {
                     text: "Gerenciador de tarefas"
                     description: "Quanto cada aba gasta de memória e processador (Shift+Esc)"
                     icon.name: "speedometer"
-                    onClicked: { view.window.raiseWindow(); view.window.openTaskManager() }
+                    onClicked: { view.close(); view.window.raiseWindow(); view.window.openTaskManager() }
                 }
             }
 
