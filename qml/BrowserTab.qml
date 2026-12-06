@@ -1,0 +1,692 @@
+import QtQuick
+import QtWebEngine
+import QtWebChannel
+import org.kde.kirigami as Kirigami
+import "Text.js" as T
+
+// Uma aba: o WebEngineView, a página inicial (aba vazia) e as telas de problema
+// (erro de rede, certificado inválido) por cima.
+Item {
+    id: tab
+
+    property alias view: web
+    property alias profile: web.profile
+    property var store
+    property var passwords
+    property var security
+    property var adblock
+    property bool incognito: false
+    property url initialUrl
+    readonly property bool isBlank: !pending && (web.url.toString() === "" || web.url.toString() === "about:blank")
+    // Aba restaurada que ainda não carregou: guarda endereço e título até você abri-la
+    property url lazyUrl
+    property string lazyTitle: ""
+    readonly property bool pending: lazyUrl.toString() !== ""
+    readonly property string pageUrl: pending ? lazyUrl.toString() : web.url.toString()
+    readonly property string pageTitle: pending ? lazyTitle : T.clean(web.title)
+    readonly property string host: isBlank ? "" : hostOf(web.url.toString())
+    // Senhas são guardadas por origem (esquema + host + porta), não só por host.
+    readonly property string origin: isBlank ? "" : originOf(web.url.toString())
+    // Certificado inválido aceito manualmente neste host (vale até fechar o navegador)
+    // Chave separada na aba anônima: uma exceção aceita lá não aparece nas janelas normais
+    readonly property string overrideKey: (incognito ? "private:" : "") + host
+    readonly property bool certOverridden: security !== null && (security.overridden, security.isOverridden(overrideKey))
+    property bool loginFormPresent: false
+    property var permissions: null        // Permissions (main.py)
+    property var securityLog: null        // SecurityLog (main.py)
+
+    // Identidade da aba para as permissões ("desta vez" vale só para esta aba)
+    property string tabId: ""
+
+    // ---- repouso (gerenciado por Main.qml): congelada = sem processador; descartada = fora da
+    // memória, recarrega ao voltar para ela
+    property real lastActive: Date.now()
+    property bool hasUnsavedInput: false
+    readonly property bool sleeping: pending || web.lifecycleState !== WebEngineView.LifecycleState.Active
+    readonly property bool discarded: pending || web.lifecycleState === WebEngineView.LifecycleState.Discarded
+    // Nunca dorme: tocando som ou vídeo, usando câmera/microfone/tela, carregando
+    readonly property bool canSleep: !isBlank && !pending && !capturing && !web.recentlyAudible && !web.loading
+                                     && !(hasMedia && media.playing === true)
+    function wake() {
+        lastActive = Date.now()
+        if (pending) {
+            web.url = lazyUrl
+            lazyUrl = ""
+            return
+        }
+        if (web.lifecycleState !== WebEngineView.LifecycleState.Active)
+            web.lifecycleState = WebEngineView.LifecycleState.Active
+    }
+    // Texto digitado e não enviado se perderia ao descartar: confere enquanto a aba está ativa
+    // (no mundo isolado do Konstela, que a página não enxerga)
+    function checkUnsavedInput() {
+        if (web.lifecycleState !== WebEngineView.LifecycleState.Active || isBlank) return
+        web.runJavaScript("[...document.querySelectorAll('input,textarea,select')].some(e => !e.disabled && e.type !== 'hidden'"
+            + " && (e.type === 'checkbox' || e.type === 'radio' ? e.checked !== e.defaultChecked"
+            + " : e.tagName === 'SELECT' ? [...e.options].some(o => o.selected !== o.defaultSelected)"
+            + " : e.value !== e.defaultValue)) || !!document.querySelector('[contenteditable]:not([contenteditable=false]):focus')",
+            WebEngineScript.ApplicationWorld, r => tab.hasUnsavedInput = r === true)
+    }
+    onOriginChanged: if (permissions) permissions.hold(tabId, origin, incognito)
+    Component.onDestruction: if (permissions) permissions.release(tabId)
+
+    // ---- captura (câmera, microfone, tela) liberada para o site desta aba
+    readonly property var captureState: permissions && origin ? (permissions.live, permissions.liveFor(origin, incognito)) : ({})
+    readonly property bool usingCamera: captureState.camera === true
+    readonly property bool usingMic: captureState.mic === true
+    readonly property bool usingScreen: captureState.screen === true
+    readonly property bool capturing: usingCamera || usingMic || usingScreen
+    function stopCapture() { if (permissions && origin) permissions.stop(origin, incognito) }
+    // Objetos dos pedidos concedidos nesta aba: revogar por eles encerra a captura na hora
+    property var heldGrants: []            // [{permission, origin, type}]
+    function keepGrant(permission, origin, type) {
+        heldGrants = heldGrants.concat([{ permission: permission, origin: origin, type: type }])
+    }
+    function dropGrants(origin, types) {
+        const keep = []
+        for (const g of heldGrants) {
+            if (g.origin === origin && types.indexOf(g.type) >= 0) g.permission.reset()
+            else keep.push(g)
+        }
+        heldGrants = keep
+    }
+
+    // ---- detecção de comportamento anômalo
+    // alert: página de segurança por cima do site; notice: faixa discreta (gravidade média)
+    property var alert: null
+    property var notice: null
+    signal securityLogRequested()
+    property var reported: ({})            // um aviso de cada tipo por página
+    property var permissionDenials: []     // horários das recusas desta página (contra insistência)
+
+    function anomaly(kind, info) {
+        info = info || {}
+        if (tab.reported[kind] && !info.repeat) return
+        const r = Object.assign({}, tab.reported); r[kind] = true; tab.reported = r
+        const site = info.host || tab.host || "este site"
+        const cat = {
+            "hidden-field": {
+                severity: "alta", title: "Tentativa de roubo de senha bloqueada",
+                summary: "Este site tentou receber sua senha salva num campo escondido.",
+                happened: "Você pediu para preencher o login, mas o campo de senha não estava visível de verdade: "
+                          + (info.reason || "motivo desconhecido") + ". Esse é o truque usado para a própria página ler a senha "
+                          + "sem você perceber (clickjacking).",
+                did: "Não preencheu nada. Sua senha continua guardada no KWallet e não chegou à página.",
+                advice: ["Não digite sua senha nesta página.",
+                         "Se chegou aqui por um link (e-mail, mensagem, anúncio), feche a aba e acesse o site digitando o endereço.",
+                         "Se o site for legítimo e isso se repetir, avise o responsável pelo site."] },
+            "forged-submit": {
+                severity: "média", title: "O site simulou envios de login",
+                summary: "A página disparou envios de formulário de login falsos, sem você clicar nem teclar.",
+                happened: "Scripts de " + site + " simularam o envio de um formulário com senha várias vezes. Sites legítimos não "
+                          + "fazem isso: é uma forma de fazer o navegador oferecer salvar senhas escolhidas pelo site.",
+                did: "Ignorou todos os envios simulados. Nenhuma oferta de salvar senha foi feita por causa deles.",
+                advice: ["Desconfie de pedidos para salvar senha nesta página.",
+                         "Confira no painel lateral (Senhas) se não há logins que você não reconhece."] },
+            "download-traversal": {
+                severity: "alta", title: "Download perigoso bloqueado",
+                summary: "O site tentou gravar um arquivo fora da sua pasta de Downloads.",
+                happened: "O download pedia o caminho “" + (info.raw || "") + "”, que sai da pasta de Downloads. "
+                          + "Um arquivo gravado em outro lugar (por exemplo, na pasta de inicialização automática) "
+                          + "pode ser executado sozinho na próxima vez que você entrar na sessão.",
+                did: "Cancelou o download. Nenhum arquivo foi criado.",
+                advice: ["Não baixe arquivos deste site.",
+                         "Se você confia no site, avise o responsável: o servidor está enviando nomes de arquivo inválidos."] },
+            "userinfo-url": {
+                severity: "alta", title: "Endereço disfarçado bloqueado",
+                summary: "Este endereço tenta se passar por outro site.",
+                happened: "Antes do “@” havia “" + (info.userinfo || "") + "”. Esse trecho é só um nome de usuário: "
+                          + "o site de verdade é “" + site + "”. É um truque clássico de phishing para parecer, por exemplo, o seu banco.",
+                did: "Não abriu a página.",
+                advice: ["Se você esperava outro site, não continue.",
+                         "Acesse sites importantes digitando o endereço ou pelos favoritos, nunca por links recebidos."] },
+            "local-art": {
+                severity: "média", title: "O site tentou mostrar um arquivo do seu computador",
+                summary: "A página indicou um arquivo local como capa da mídia.",
+                happened: "A capa informada era “" + (info.src || "") + "”. Mostrar arquivos locais na interface permitiria "
+                          + "ao site descobrir que arquivos existem no seu computador.",
+                did: "Ignorou a capa. Nenhum arquivo local foi lido.",
+                advice: ["Nenhuma ação necessária. Se isso se repetir neste site, desconfie dele."] },
+            "permission-spam": {
+                severity: "média", title: "Pedidos de permissão em excesso",
+                summary: "A página insistiu em pedir “" + (info.what || "um recurso") + "” depois de você recusar.",
+                happened: "Foram " + (info.count || 0) + " pedidos em pouco tempo. Pedidos repetidos servem para cansar você até clicar em Permitir.",
+                did: "Recusou automaticamente os próximos pedidos desta aba até ela recarregar.",
+                advice: ["Se você quer mesmo liberar, recarregue a página e responda o pedido."] },
+            "download-burst": {
+                severity: "média", title: "Downloads em excesso bloqueados",
+                summary: "A página tentou baixar muitos arquivos de uma vez.",
+                happened: site + " começou vários downloads seguidos sem você pedir cada um.",
+                did: "Cancelou os downloads além do terceiro em 15 segundos.",
+                advice: ["Confira a pasta de Downloads e apague o que você não reconhece."] },
+        }[kind]
+        if (!cat) return
+        const url = info.url || web.url.toString()
+        const stamp = tab.securityLog
+            ? tab.securityLog.report({ kind: kind, severity: cat.severity, title: cat.title, host: site, url: url,
+                                       summary: cat.summary, details: info.details || info.reason || "" }, tab.incognito)
+            : new Date().toLocaleString(Qt.locale(), "dd/MM/yyyy HH:mm:ss")
+        const a = Object.assign({ kind: kind, time: stamp, info: info, details: info.details || "",
+                                  facts: ["Site", site, "Endereço", kind === "userinfo-url" ? T.clean(url) : T.displayUrl(url), "Quando", stamp,
+                                          "Evento", kind, "Aba", tab.incognito ? "anônima (registro só na memória)" : "normal"] }, cat)
+        if (cat.severity === "alta") { tab.alert = a; tab.notice = null }
+        else tab.notice = a
+    }
+
+    property var netError: null      // {code, url, host, kind}
+    property var certError: null     // WebEngineCertificateError adiado
+    property var certInfo: ({})
+
+    signal newWindowRequested(var request)
+    signal permissionRequested(var permission)
+    signal fullScreenToggled(bool on)
+    signal closeRequested()
+    signal loginSubmitted(string host, string user, string password)
+    signal openInNewTabRequested(url target)
+    signal inspectRequested(bool fromMenu)
+    signal screenShareRequested(var request)
+
+    // "Inspecionar" do menu do botão direito: o Main abre as ferramentas e repete a ação
+    Connections {
+        target: web.action(WebEngineView.InspectElement)
+        // Só vem do menu de contexto: há um pedido de menu válido para o "Inspecionar" repetido
+        function onTriggered() { tab.inspectRequested(true) }
+    }
+    function viewSource() {
+        if (!isBlank) openInNewTabRequested("view-source:" + web.url.toString())
+    }
+
+    // Fade rápido ao trocar para esta aba
+    onVisibleChanged: if (visible) fadeIn.restart()
+    NumberAnimation {
+        id: fadeIn
+        target: tab
+        property: "opacity"
+        from: 0.4
+        to: 1
+        duration: Kirigami.Units.shortDuration
+        easing.type: Easing.OutQuad
+    }
+
+    // Host e origem pela autoridade inteira (o que vem antes do "@" é usuário/senha, não o site)
+    function hostOf(u) { return T.urlParts(u).host }
+    function originOf(u) { return T.urlParts(u).origin }
+
+    function load(target) {
+        netError = null
+        web.url = target
+        web.forceActiveFocus()
+    }
+
+    // ------------------------------------------------- mídia (áudio/vídeo da página)
+    property bool hasMedia: false
+    property var media: ({})       // {count, playing, title, artist, art, time, duration}
+
+    readonly property string mediaStateJs: "(function(){const m=[...document.querySelectorAll('video,audio')].filter(e=>e.currentSrc||e.src);"
+        + "const md=navigator.mediaSession&&navigator.mediaSession.metadata;"
+        + "const p=m.find(e=>!e.paused)||(window.__konstelaLast&&m.includes(window.__konstelaLast)?window.__konstelaLast:m.slice().sort((a,b)=>(b.duration||0)-(a.duration||0))[0]);"
+        + "return {count:m.length,playing:m.some(e=>!e.paused),title:md&&md.title?String(md.title):'',artist:md&&md.artist?String(md.artist):'',"
+        + "art:md&&md.artwork&&md.artwork.length?String(md.artwork[md.artwork.length-1].src):'',"
+        + "time:p?p.currentTime:0,duration:p&&isFinite(p.duration)?p.duration:0,video:!!(p&&p.tagName==='VIDEO')}})()"
+
+    function refreshMedia() {
+        if (isBlank) return
+        web.runJavaScript(mediaStateJs, r => {
+            if (!r) return
+            // Capa: só imagem embutida (data:image/…). Imagens da rede são bloqueadas pela interface
+            // e arquivos locais (file:, qrc:) denunciariam o que existe no seu computador.
+            if (r.art && !/^data:image\//i.test(r.art)) {
+                if (/^(file|qrc|filesystem|blob):/i.test(r.art)) tab.anomaly("local-art", { src: r.art.slice(0, 300) })
+                r.art = ""
+            }
+            tab.media = r
+            if (r.count === 0 && !web.recentlyAudible) tab.hasMedia = false
+            else if (r.playing) tab.hasMedia = true
+        })
+    }
+    function mediaToggle() {
+        web.runJavaScript("(function(){const m=[...document.querySelectorAll('video,audio')];const pl=m.filter(e=>!e.paused);"
+            + "if(pl.length){window.__konstelaLast=pl[0];pl.forEach(e=>e.pause());return false}"
+            + "const t=window.__konstelaLast&&m.includes(window.__konstelaLast)?window.__konstelaLast:m.slice().sort((a,b)=>(b.duration||0)-(a.duration||0))[0];"
+            + "if(t){t.play();return true}return null})()", r => refreshMedia())
+    }
+    function mediaSeek(seconds) {
+        web.runJavaScript("(function(){const m=[...document.querySelectorAll('video,audio')];"
+            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=Math.max(0,p.currentTime+(" + seconds + "))})()",
+            r => refreshMedia())
+    }
+    function mediaSeekTo(seconds) {
+        web.runJavaScript("(function(){const m=[...document.querySelectorAll('video,audio')];"
+            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=" + Number(seconds) + "})()",
+            r => refreshMedia())
+    }
+    function mediaPause() {
+        web.runJavaScript("document.querySelectorAll('video,audio').forEach(e=>{if(!e.paused){window.__konstelaLast=e;e.pause()}})",
+                          r => refreshMedia())
+    }
+    Connections {
+        target: web
+        function onRecentlyAudibleChanged() {
+            if (web.recentlyAudible) tab.hasMedia = true
+            tab.refreshMedia()
+        }
+    }
+
+    // ------------------------------------------------- erros de rede
+    // Códigos de erro do Chromium (net_error_list.h) → texto em português
+    function describeNetError(code, host) {
+        const h = "<b>" + T.escapeHtml(host) + "</b>"
+        switch (code) {
+        case -105: case -137:
+            return { icon: "network-wired-unavailable", kind: "dns", title: "Site não encontrado",
+                     text: "Não foi possível achar o endereço de " + h + ". Confira se digitou certo, ou pesquise pelo nome." }
+        case -106:
+            return { icon: "network-disconnect", kind: "offline", title: "Sem conexão com a internet",
+                     text: "Seu computador está desconectado. Verifique o Wi-Fi ou o cabo. A página vai recarregar sozinha quando a conexão voltar." }
+        case -21:
+            return { icon: "network-disconnect", kind: "offline", title: "A rede mudou",
+                     text: "A conexão de rede mudou enquanto a página carregava." }
+        case -102:
+            return { icon: "network-server", kind: "server", title: "Conexão recusada",
+                     text: h + " recusou a conexão. O site pode estar fora do ar, ou o endereço e a porta estão errados." }
+        case -7: case -118:
+            return { icon: "chronometer", kind: "server", title: "O site demorou demais para responder",
+                     text: h + " não respondeu a tempo. Pode estar sobrecarregado ou fora do ar." }
+        case -101: case -100: case -324:
+            return { icon: "network-server", kind: "server", title: "A conexão caiu",
+                     text: "A conexão com " + h + " foi interrompida antes de a página chegar." }
+        case -109:
+            return { icon: "network-wired-unavailable", kind: "server", title: "Endereço inalcançável",
+                     text: "Não há rota de rede até " + h + "." }
+        case -310:
+            return { icon: "view-refresh", kind: "server", title: "Redirecionamento em loop",
+                     text: h + " redirecionou vezes demais. Limpar os cookies do site costuma resolver." }
+        case -20: case -27:
+            return { icon: "security-high", kind: "blocked", title: "Página bloqueada",
+                     text: "O acesso a " + h + " foi bloqueado." }
+        default:
+            return { icon: "dialog-warning", kind: "other", title: "Não foi possível abrir a página",
+                     text: "Ocorreu um erro ao carregar " + h + "." }
+        }
+    }
+
+    // Sem internet: tenta de novo sozinho a cada 5 s
+    Timer {
+        interval: 5000
+        repeat: true
+        running: tab.netError !== null && tab.netError.kind === "offline" && tab.visible
+        onTriggered: web.reload()
+    }
+
+    // ---------------------------------------------------------- senhas
+    // Nada é preenchido sozinho: só pela chave da barra (ou Ctrl+Shift+L), um gesto na interface
+    // do navegador que a página não forja. Antes de pedir a senha ao KWallet, o campo da página
+    // passa por uma checagem rigorosa; campo escondido ou coberto = alerta de segurança.
+    property int pendingRequest: -1
+    property string pendingUser: ""
+
+    function requestFill(user) {
+        if (!origin) return
+        const want = user || ""
+        web.runJavaScript("window.__konstelaCheckFill ? window.__konstelaCheckFill() : ''", WebEngineScript.ApplicationWorld, r => {
+            let res = null
+            try { res = JSON.parse(r) } catch (e) { return }
+            if (!res.ok) {
+                if (res.reason) tab.anomaly("hidden-field", { reason: res.reason, repeat: true })
+                return
+            }
+            tab.pendingRequest = Math.floor(Math.random() * 1e9)
+            tab.pendingUser = want
+            tab.passwords.requestFor(tab.pendingRequest, tab.origin, true)
+        })
+    }
+
+    function fill(user, password) {
+        const script = "window.__konstelaFill ? window.__konstelaFill(" + JSON.stringify(user) + "," + JSON.stringify(password) + ") : ''"
+        web.runJavaScript(script, WebEngineScript.ApplicationWorld, r => {
+            let res = null
+            try { res = JSON.parse(r) } catch (e) { return }
+            if (!res.ok && res.reason) tab.anomaly("hidden-field", { reason: res.reason, repeat: true })
+        })
+    }
+
+    Connections {
+        target: tab.passwords
+        function onCredentialsReady(requestId, host, creds) {
+            if (requestId !== tab.pendingRequest) return
+            tab.pendingRequest = -1
+            if (host !== tab.origin || creds.length === 0) return
+            const c = creds.find(c => c.user === tab.pendingUser) || creds[0]
+            tab.fill(c.user, c.password)
+        }
+    }
+
+    Connections {
+        target: tab.security
+        ignoreUnknownSignals: true
+        function onCertificateReady(key, info) {
+            if (tab.certError && key === tab.hostOf(tab.certError.url.toString()) + ":" + tab.portOf(tab.certError.url.toString()))
+                tab.certInfo = info
+        }
+    }
+
+    function portOf(u) {
+        const p = T.urlParts(u)
+        return p.port || (p.scheme === "http" ? 80 : 443)
+    }
+
+    WebEngineView {
+        id: web
+        anchors.fill: parent
+        visible: !tab.isBlank && tab.netError === null && tab.certError === null && tab.alert === null
+
+        settings.fullScreenSupportEnabled: true
+        settings.pluginsEnabled: true                  // visor de PDF embutido (o Chrome real tem)
+        settings.pdfViewerEnabled: true
+        settings.playbackRequiresUserGesture: false
+        settings.screenCaptureEnabled: true
+        settings.dnsPrefetchEnabled: !tab.incognito             // anônima: sem resolver links à toa
+        settings.webRTCPublicInterfacesOnly: tab.incognito      // anônima: WebRTC não expõe o IP local
+        settings.javascriptCanOpenWindows: false        // pop-ups só com clique do usuário
+        settings.localContentCanAccessFileUrls: false   // um .html baixado não lê outros arquivos seus
+        settings.errorPageEnabled: false                // usamos a nossa tela de erro (ProblemPage)
+        settings.forceDarkMode: tab.store.forceDark
+
+        onUrlChanged: { tab.loginFormPresent = false; tab.externalUrl = "" }
+        onLoadingChanged: (info) => {
+            if (info.status === WebEngineLoadingInfo.LoadStartedStatus) {
+                // Página nova (ou recarregada): "permitir desta vez" acaba, avisos recomeçam
+                if (tab.permissions) tab.permissions.navigated(tab.tabId)
+                tab.reported = ({})
+                tab.notice = null
+                tab.permissionDenials = []
+                tab.netError = null
+                tab.hasMedia = false
+                tab.media = ({})
+            } else if (info.status === WebEngineLoadingInfo.LoadSucceededStatus) {
+                tab.netError = null
+                if (!tab.incognito)
+                    tab.store.addHistory(web.url.toString(), web.title, web.icon.toString())
+            } else if (info.status === WebEngineLoadingInfo.LoadFailedStatus) {
+                // -3 = cancelada (outra navegação, parar); HTTP 404/500 o próprio site mostra;
+                // certificado é tratado em onCertificateError.
+                if (info.errorCode === -3
+                        || info.errorDomain === WebEngineLoadingInfo.HttpErrorDomain
+                        || info.errorDomain === WebEngineLoadingInfo.HttpStatusCodeDomain
+                        || info.errorDomain === WebEngineLoadingInfo.CertificateErrorDomain)
+                    return
+                const host = tab.hostOf(info.url.toString()) || info.url.toString()
+                const d = tab.describeNetError(info.errorCode, host)
+                tab.netError = Object.assign({ code: info.errorCode, url: info.url.toString(), host: host,
+                                               errorString: info.errorString }, d)
+            }
+        }
+        onCertificateError: (error) => {
+            if (!error.isMainFrame) {          // recurso de outra origem com certificado ruim: só recusa
+                error.rejectCertificate()
+                return
+            }
+            error.defer()
+            tab.certError = error
+            // Certificado que o motor recebeu (nada de consulta separada pela rede)
+            tab.certInfo = tab.security ? tab.security.certFromError(error) : ({})
+        }
+        onIconChanged: if (!tab.incognito) tab.store.updateIcon(web.url.toString(), web.icon.toString())
+        onNewWindowRequested: (request) => tab.newWindowRequested(request)
+        onPermissionRequested: (permission) => tab.permissionRequested(permission)
+        onWindowCloseRequested: tab.closeRequested()
+        onFullScreenRequested: (request) => {
+            request.accept()
+            tab.fullScreenToggled(request.toggleOn)
+        }
+        // Protocolos externos (mailto:, ssh:, steam:…): nunca abrem sozinhos — a aba pergunta antes
+        onNavigationRequested: (request) => {
+            const u = request.url.toString()
+            const scheme = u.split(":")[0].toLowerCase()
+            // "https://banco.com:x@atacante.com/": o site real é atacante.com — bloqueia e explica
+            const parts = T.urlParts(u)
+            if ((scheme === "http" || scheme === "https") && parts.userinfo !== "") {
+                request.reject()
+                if (request.isMainFrame)
+                    tab.anomaly("userinfo-url", { url: u, userinfo: decodeURIComponent(parts.userinfo), host: parts.host,
+                                                  clean: T.displayUrl(u), repeat: true })
+                return
+            }
+            if (tab.webSchemes.indexOf(scheme) >= 0) return
+            request.reject()
+            if (tab.externalUrl === "")                 // um pedido por vez (sem enxurrada de avisos)
+                tab.externalUrl = request.url.toString()
+        }
+
+        // Compartilhar tela: a janela pergunta qual tela/janela (sem isto, ia a tela principal direto)
+        onDesktopMediaRequested: (request) => {
+            if (!tab.visible) { request.cancel(); return }      // aba em segundo plano não pede
+            tab.screenShareRequested(request)
+        }
+
+        // Canal com os scripts do navegador (mundo isolado; a página não o alcança)
+        webChannel: channel
+        webChannelWorld: WebEngineScript.ApplicationWorld
+    }
+
+    WebChannel {
+        id: channel
+        registeredObjects: [bridge]
+    }
+    QtObject {
+        id: bridge
+        WebChannel.id: "konstela"
+
+        // Filtro cosmético do bloqueador (uma vez por documento)
+        function cosmetic() {
+            const css = tab.adblock ? tab.adblock.cosmeticFor(tab.host) : ""
+            if (!css) return
+            web.runJavaScript("(function(c){if(document.getElementById('konstela-ab'))return;"
+                + "const a=()=>{if(document.getElementById('konstela-ab'))return;const s=document.createElement('style');s.id='konstela-ab';"
+                + "s.textContent=c;(document.head||document.documentElement).appendChild(s)};"
+                + "if(document.documentElement)a();else new MutationObserver((_, o)=>{if(document.documentElement){o.disconnect();a()}})"
+                + ".observe(document,{childList:true})})(" + JSON.stringify(css) + ")", WebEngineScript.ApplicationWorld)
+        }
+        // Surgiu um formulário de login (só acende a chave da barra; nada é preenchido sozinho)
+        function needFill() {
+            tab.loginFormPresent = true
+            if (!tab.passwords.loaded) tab.passwords.refresh()
+        }
+        // Comportamento suspeito visto pelo script do mundo isolado
+        function anomaly(kind, detail) {
+            if (kind === "forged-submit") tab.anomaly(kind, { details: String(detail).slice(0, 200) })
+        }
+        // Login enviado: oferecer salvar
+        function submit(user, password) {
+            if (tab.incognito || typeof password !== "string" || !password) return
+            tab.loginSubmitted(tab.origin, typeof user === "string" ? user : "", password)
+        }
+    }
+
+    function focusStart() { startPage.focusSearch() }
+
+    StartPage {
+        id: startPage
+        anchors.fill: parent
+        visible: tab.isBlank && tab.netError === null
+        store: tab.store
+        incognito: tab.incognito
+        onOpenRequested: (target) => tab.load(target)
+        onOpenInNewTabRequested: (target) => tab.openInNewTabRequested(target)
+    }
+
+    // ------------------------------------------------- tela: erro de rede
+    ProblemPage {
+        anchors.fill: parent
+        visible: tab.netError !== null && tab.certError === null
+        iconName: tab.netError ? tab.netError.icon : ""
+        accent: tab.netError && tab.netError.kind === "offline" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor
+        title: tab.netError ? tab.netError.title : ""
+        text: tab.netError ? tab.netError.text : ""
+        details: tab.netError ? tab.netError.errorString + " (" + tab.netError.code + ") · " + tab.netError.url : ""
+        actions: [
+            Kirigami.Action {
+                text: "Tentar de novo"
+                icon.name: "view-refresh"
+                onTriggered: tab.load(tab.netError.url)
+            },
+            Kirigami.Action {
+                text: "Pesquisar “" + (tab.netError ? tab.netError.host : "") + "”"
+                icon.name: "search"
+                visible: tab.netError !== null && tab.netError.kind === "dns"
+                onTriggered: tab.load(tab.store.searchUrl(tab.netError.host, ""))
+            }
+        ]
+    }
+
+    // ------------------------------------------- tela: certificado inválido
+    ProblemPage {
+        anchors.fill: parent
+        visible: tab.certError !== null
+        iconName: "security-low"
+        accent: Kirigami.Theme.negativeTextColor
+        title: "Sua conexão com este site não é privada"
+        text: tab.certError
+              ? "O certificado de <b>" + T.escapeHtml(tab.hostOf(tab.certError.url.toString())) + "</b> não é confiável: "
+                + T.escapeHtml(tab.certError.description) + "<br><br>Alguém pode estar tentando se passar pelo site para roubar seus dados "
+                + "(senhas, mensagens, cartões). Não continue, a menos que saiba exatamente por que isso está acontecendo."
+              : ""
+        facts: tab.certInfo.ok
+               ? ["Emitido para", tab.certInfo.subject, "Emitido por", tab.certInfo.issuer,
+                  "Válido de", tab.certInfo.validFrom + " até " + tab.certInfo.validTo]
+               : []
+        details: tab.certError ? "Tipo do erro: " + tab.certError.type + " · " + tab.certError.url : ""
+        actions: [
+            Kirigami.Action {
+                text: "Voltar para a segurança"
+                icon.name: "go-previous"
+                onTriggered: {
+                    const err = tab.certError
+                    tab.certError = null
+                    err.rejectCertificate()
+                    if (web.canGoBack) web.goBack()
+                    else web.url = "about:blank"
+                }
+            },
+            Kirigami.Action {
+                text: "Continuar mesmo assim (inseguro)"
+                icon.name: "dialog-warning"
+                visible: tab.certError !== null && tab.certError.overridable
+                onTriggered: {
+                    const err = tab.certError
+                    tab.certError = null
+                    if (tab.security) tab.security.markOverridden((tab.incognito ? "private:" : "") + tab.hostOf(err.url.toString()))
+                    err.acceptCertificate()
+                }
+            }
+        ]
+    }
+
+    // ------------------------------------------- tela: alerta de segurança
+    SecurityAlertPage {
+        anchors.fill: parent
+        z: 5
+        visible: tab.alert !== null
+        alert: tab.alert
+        actions: [
+            Kirigami.Action {
+                text: "Sair deste site"
+                icon.name: "go-home"
+                onTriggered: {
+                    tab.alert = null
+                    web.stop()
+                    web.url = "about:blank"
+                }
+            },
+            Kirigami.Action {
+                text: "Abrir “" + (tab.alert && tab.alert.info ? tab.alert.info.host : "") + "” sem o disfarce"
+                icon.name: "go-next"
+                visible: tab.alert !== null && tab.alert.kind === "userinfo-url"
+                onTriggered: {
+                    const clean = tab.alert.info.clean
+                    tab.alert = null
+                    tab.load(clean)
+                }
+            },
+            Kirigami.Action {
+                text: tab.alert && tab.alert.kind === "userinfo-url" ? "Voltar" : "Voltar à página"
+                icon.name: "go-previous"
+                onTriggered: tab.alert = null
+            },
+            Kirigami.Action {
+                text: "Registro de segurança"
+                icon.name: "view-list-details"
+                onTriggered: tab.securityLogRequested()
+            }
+        ]
+    }
+
+    // Faixa para eventos de gravidade média (não interrompe a página)
+    Kirigami.InlineMessage {
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Kirigami.Units.smallSpacing }
+        z: 9
+        visible: tab.notice !== null && tab.alert === null
+        type: Kirigami.MessageType.Warning
+        icon.name: "security-medium"
+        showCloseButton: false
+        text: tab.notice ? "<b>" + T.escapeHtml(tab.notice.title) + "</b> — " + T.escapeHtml(tab.notice.did) : ""
+        actions: [
+            Kirigami.Action {
+                text: "Detalhes"
+                icon.name: "documentinfo"
+                onTriggered: { tab.alert = tab.notice; tab.notice = null }
+            },
+            Kirigami.Action {
+                text: "Fechar"
+                icon.name: "dialog-close"
+                displayHint: Kirigami.DisplayHint.IconOnly
+                onTriggered: tab.notice = null
+            }
+        ]
+    }
+
+    // O perfil precisa estar definido antes da primeira navegação.
+    // ---------------------------------------------------- protocolos externos
+    readonly property var webSchemes: ["http", "https", "file", "data", "blob", "about", "view-source",
+                                       "devtools", "chrome", "qrc", "javascript", "filesystem", "ws", "wss"]
+    property string externalUrl: ""
+    Kirigami.InlineMessage {
+        id: externalPrompt
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.smallSpacing }
+        z: 10
+        visible: tab.externalUrl !== ""
+        type: Kirigami.MessageType.Warning
+        showCloseButton: false
+        text: "Este site quer abrir um aplicativo externo para <b>" + T.escapeHtml(tab.externalUrl.split(":")[0]) + ":</b> "
+              + T.escapeHtml(tab.externalUrl.length > 80 ? tab.externalUrl.slice(0, 80) + "…" : tab.externalUrl)
+        actions: [
+            Kirigami.Action {
+                text: "Abrir aplicativo"
+                icon.name: "document-open"
+                // Botão só fica ativo depois de um instante: um clique já em andamento não aceita sem querer
+                enabled: armExternal.armed
+                onTriggered: { tab.store.openExternally(tab.externalUrl); tab.externalUrl = "" }
+            },
+            Kirigami.Action {
+                text: "Cancelar"
+                icon.name: "dialog-cancel"
+                onTriggered: tab.externalUrl = ""
+            }
+        ]
+        Timer {
+            id: armExternal
+            property bool armed: false
+            interval: 750
+            running: externalPrompt.visible
+            onRunningChanged: if (running) armed = false
+            onTriggered: armed = true
+        }
+    }
+    onExternalUrlChanged: if (externalUrl === "") armExternal.armed = false
+
+    Component.onCompleted: {
+        tabId = Qt.md5(Date.now() + ":" + Math.random())
+        if (initialUrl.toString() !== "")
+            web.url = initialUrl
+    }
+}

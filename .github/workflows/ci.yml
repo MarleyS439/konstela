@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check (Arch Linux)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git python pyside6 qt6-webengine qt6-declarative \
+            kirigami kirigami-addons qqc2-desktop-style prison desktop-file-utils shellcheck
+
+      - uses: actions/checkout@v4
+
+      - name: Python syntax
+        run: python -I -c "import ast, sys; [ast.parse(open(f, encoding='utf-8').read(), f) for f in sys.argv[1:]]" main.py sandbox.py krunner/runner.py
+
+      - name: QML syntax
+        run: |
+          lint=$(command -v qmllint6 || command -v qmllint || ls /usr/lib/qt6/bin/qmllint)
+          # Only syntax errors fail the build: Kirigami and PySide6 types are resolved at run time
+          fail=0
+          for f in qml/*.qml; do
+            if "$lint" "$f" 2>&1 | grep -F "[syntax]"; then fail=1; fi
+          done
+          exit $fail
+
+      - name: Desktop files
+        run: |
+          sed 's|@DIR@|/usr/share/konstela|g' konstela.desktop > /tmp/konstela.desktop
+          desktop-file-validate /tmp/konstela.desktop
+
+      - name: Installer
+        run: shellcheck -S warning install.sh
+
+      - name: No secrets or personal paths
+        run: |
+          ! grep -rnIE --exclude-dir=.git '(gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY)' .
+          ! grep -rnI --exclude-dir=.git --exclude-dir=.github '/home/[a-z]' . | grep -v 'startswith("/home/")'

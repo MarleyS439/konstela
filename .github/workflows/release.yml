@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
+name: Release
+
+# Publishes the Arch package and the source archive when a vX.Y.Z tag is pushed.
+# To rebuild the files of an existing tag, run it manually
+# (Actions → Release → Run workflow) with the tag.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v1.0.0)'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  package:
+    name: Arch Linux package and source archive
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed base-devel git python
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Check that the version matches the tag
+        run: |
+          ver="${TAG#v}"
+          grep -qx "APP_VERSION = \"$ver\"" main.py || { echo "::error::main.py is not at version $ver"; exit 1; }
+          grep -qx "pkgver=$ver" packaging/PKGBUILD || { echo "::error::PKGBUILD is not at version $ver"; exit 1; }
+
+      - name: Build
+        run: |
+          ver="${TAG#v}"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          useradd -m builder
+          work=/tmp/pkg
+          mkdir -p "$work" dist
+          # Exactly the content of the tag: used by the package and by install.sh
+          git archive --format=tar.gz --prefix="konstela-$ver/" -o "dist/konstela-$ver-source.tar.gz" "$TAG"
+          cp "dist/konstela-$ver-source.tar.gz" "$work/konstela-$ver.tar.gz"
+          cp packaging/PKGBUILD "$work/"
+          sed -i "s|^source=.*|source=(\"konstela-$ver.tar.gz\")|" "$work/PKGBUILD"
+          chown -R builder "$work"
+          # Nothing is compiled: the dependencies are only needed at run time
+          su builder -c "cd $work && makepkg --noconfirm --nodeps"
+          cp "$work"/konstela-*.pkg.tar.zst dist/
+          cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: konstela-release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to the release
+    needs: package
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: konstela-release
+          path: dist
+
+      - name: Create or update the release
+        run: |
+          notes=".github/release-notes/$TAG.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          elif [ -f "$notes" ]; then
+            gh release create "$TAG" dist/* --verify-tag --title "Konstela ${TAG#v}" --notes-file "$notes"
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "Konstela ${TAG#v}" --generate-notes
+          fi

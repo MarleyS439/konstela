@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Local-only files
+integracoes/
+sandbox-mask
+
+# Packaging outputs (makepkg)
+packaging/src/
+packaging/pkg/
+packaging/*.tar.gz
+packaging/*.pkg.tar.*
+*.pkg.tar.zst
+dist/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~

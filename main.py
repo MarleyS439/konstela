@@ -1,0 +1,3806 @@
+#!/usr/bin/env python3
+"""Konstela — navegador web para o KDE Plasma (PySide6 + QtWebEngine + Kirigami)."""
+
+import html
+import json
+import hashlib
+import base64
+import os
+import queue
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+from PySide6.QtCore import (
+    Property, QMetaObject, QObject, QProcess, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
+)
+from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QTranslator
+import PySide6.QtWebChannel  # noqa: F401  (registra o qwebchannel.js nos recursos)
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtDBus import QDBusMessage
+from PySide6.QtGui import QGuiApplication, QIcon, QImage
+from PySide6.QtNetwork import QSsl, QSslCertificate
+from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent, QQmlNetworkAccessManagerFactory
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtWebEngineCore import (
+    QWebEnginePermission, QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor, qWebEngineChromiumVersion,
+)
+from PySide6.QtWebEngineQuick import QtWebEngineQuick
+from PySide6.QtWidgets import QApplication
+
+APP_VERSION = "1.0.0"
+APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
+APP_NAME = "Konstela"
+HISTORY_LIMIT = 2000
+BASE_DIR = Path(__file__).resolve().parent
+
+ADBLOCK_LISTS = {
+    "EasyList": "https://easylist.to/easylist/easylist.txt",
+    "EasyPrivacy": "https://easylist.to/easylist/easyprivacy.txt",
+    "EasyList Português": "https://easylist-downloads.adblockplus.org/easylistportuguese.txt",
+    "Peter Lowe": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblock&showintro=0&mimetype=plaintext",
+}
+ADBLOCK_FORMAT = 2              # muda quando o cache ganha campos novos (força baixar de novo)
+# Seletores “procedurais” do uBlock/ABP que o CSS não entende
+COSMETIC_UNSUPPORTED = (":-abp-", ":has-text", ":contains", ":xpath", ":matches-", ":upward",
+                        ":remove", ":style(", ":watch-attr", ":min-text", ":others", "+js(", "^")
+ADBLOCK_MAX_AGE = 7 * 86400
+
+# ---- Login do Google: ele recusa navegadores embutidos (QtWebEngine/CEF/Electron), mesmo com
+# identidade de Chrome, detectando pelo JavaScript. Só em accounts.google.com, o Konstela se
+# apresenta como Firefox (o mesmo truque do qutebrowser): cabeçalho, JavaScript e sem client hints.
+def firefox_major():
+    """Versão de Firefox a imitar. Versão velha faz o Google responder "navegador não seguro":
+    usa a do Firefox instalado e, sem ele, estima pelo calendário (uma versão a cada 4 semanas)."""
+    for ini in ("/usr/lib/firefox/application.ini", "/usr/lib64/firefox/application.ini",
+                "/opt/firefox/application.ini", "/usr/lib/firefox-esr/application.ini"):
+        try:
+            with open(ini, encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("Version="):
+                        major = int(line.split("=", 1)[1].split(".")[0])
+                        if 100 <= major < 1000:
+                            return major
+        except (OSError, ValueError):
+            continue
+    import datetime
+    days = (datetime.date.today() - datetime.date(2026, 12, 1)).days     # 161 já saiu em 01/12/2026
+    return 161 + max(0, days // 28)
+
+
+FIREFOX_MAJOR = firefox_major()
+FIREFOX_UA = f"Mozilla/5.0 (X11; Linux x86_64; rv:{FIREFOX_MAJOR}.0) Gecko/20100101 Firefox/{FIREFOX_MAJOR}.0"
+FIREFOX_ACCEPT = b"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+# Os client hints detalhados vêm desligados no perfil; estes três o Chromium manda sempre, e o Qt
+# não permite remover cabeçalho, só esvaziar.
+BASIC_CLIENT_HINTS = (b"sec-ch-ua", b"sec-ch-ua-mobile", b"sec-ch-ua-platform")
+UA_QUIRK_HOSTS = {"accounts.google.com"}
+
+
+def ua_quirk_script():
+    """Roda antes dos scripts da página, só nos domínios de UA_QUIRK_HOSTS (cabeçalho @include)."""
+    includes = "\n".join(f"// @include https://{h}/*" for h in sorted(UA_QUIRK_HOSTS))
+    return f"""// ==UserScript==
+{includes}
+// @run-at document-start
+// ==/UserScript==
+(function () {{
+    const ua = {json.dumps(FIREFOX_UA)};
+    const def = (obj, key, value) => {{
+        try {{ Object.defineProperty(obj, key, {{ get: () => value, configurable: true }}); }} catch (e) {{}}
+    }};
+    const N = Navigator.prototype;
+    def(N, "userAgent", ua);
+    def(N, "appVersion", "5.0 (X11)");
+    def(N, "platform", "Linux x86_64");
+    def(N, "oscpu", "Linux x86_64");
+    def(N, "vendor", "");
+    def(N, "productSub", "20100101");
+    def(N, "userAgentData", undefined);
+    try {{ delete window.chrome; }} catch (e) {{}}
+    def(window, "chrome", undefined);
+    // APIs que só o Chromium tem: o Firefox não expõe nada disto
+    for (const k of ["connection", "deviceMemory", "getBattery", "userActivation", "scheduling"]) def(N, k, undefined);
+    // O WebGL do Chromium se anuncia no texto da versão; o Firefox responde sem esse sufixo
+    const fixGL = (proto, ver, sl) => {{
+        if (!proto) return;
+        const orig = proto.getParameter;
+        Object.defineProperty(proto, "getParameter", {{ configurable: true, writable: true, value: function (p) {{
+            if (p === 0x1F02) return ver;            // VERSION
+            if (p === 0x8B8C) return sl;             // SHADING_LANGUAGE_VERSION
+            return orig.call(this, p);
+        }} }});
+    }};
+    fixGL(window.WebGLRenderingContext && WebGLRenderingContext.prototype, "WebGL 1.0", "WebGL GLSL ES 1.0");
+    fixGL(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype, "WebGL 2.0", "WebGL GLSL ES 3.00");
+}})();
+"""
+# Seletor cosmético tem que ser só seletor: chaves, ";" ou "@" viram CSS arbitrário injetado em
+# todo site (ex.: input[value^="a"]{background:url(…)} vaza o que se digita). "url(" e "\\"
+# barram truques de escape; "<" não tem lugar num seletor.
+COSMETIC_FORBIDDEN = ("{", "}", ";", "@", "\\", "url(", "/*", "*/", "<", "expression(")
+
+
+def cosmetic_selector_ok(sel):
+    s = sel.lower()
+    return len(sel) <= 512 and not any(x in s for x in COSMETIC_FORBIDDEN)
+
+DEFAULT_ENGINES = [
+    {"id": "ddg", "name": "DuckDuckGo", "keyword": "d", "url": "https://duckduckgo.com/?q=%s"},
+    {"id": "google", "name": "Google", "keyword": "g", "url": "https://www.google.com/search?q=%s"},
+    {"id": "bing", "name": "Bing", "keyword": "b", "url": "https://www.bing.com/search?q=%s"},
+    {"id": "brave", "name": "Brave Search", "keyword": "br", "url": "https://search.brave.com/search?q=%s"},
+    {"id": "youtube", "name": "YouTube", "keyword": "yt", "url": "https://www.youtube.com/results?search_query=%s"},
+    {"id": "wikipedia", "name": "Wikipédia", "keyword": "w", "url": "https://pt.wikipedia.org/w/index.php?search=%s"},
+    {"id": "github", "name": "GitHub", "keyword": "gh", "url": "https://github.com/search?q=%s"},
+    {"id": "archwiki", "name": "ArchWiki", "keyword": "aw", "url": "https://wiki.archlinux.org/index.php?search=%s"},
+    {"id": "aur", "name": "AUR", "keyword": "aur", "url": "https://aur.archlinux.org/packages?K=%s"},
+]
+
+
+def accept_language():
+    """Idiomas dos sites = os do Plasma (Configurações → Região e idioma), na mesma ordem, cada
+    um seguido do idioma base (pt-BR → pt) e inglês no fim: "pt-BR,pt;q=0.9,en;q=0.8"."""
+    langs = []
+    for tag in QLocale.system().uiLanguages():
+        # sem o código de escrita (pt-Latn-BR → pt-BR): os sites esperam idioma-região
+        parts = tag.replace("_", "-").split("-")
+        tag = "-".join([parts[0]] + [x for x in parts[1:] if not re.fullmatch(r"[A-Za-z]{4}", x)])
+        if not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", tag) or tag.lower() == "c":
+            continue
+        for t in (tag, tag.split("-")[0]):
+            if t.lower() not in (x.lower() for x in langs):
+                langs.append(t)
+    if not any(x.lower() == "en" for x in langs):
+        langs.append("en")
+    langs = langs[:6] or ["en"]
+    return ",".join(t if i == 0 else f"{t};q={max(0.1, 1 - i / 10):.1f}" for i, t in enumerate(langs))
+
+
+def runtime_folder():
+    """$XDG_RUNTIME_DIR/konstela (0700): a única parte da pasta de execução que o isolamento
+    compartilha. Socket da instância única e lista de abas para o KRunner."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or QStandardPaths.writableLocation(QStandardPaths.RuntimeLocation)
+    folder = Path(runtime) / APP_ID
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+    except OSError:
+        pass
+    return folder
+
+
+def instance_key(data_dir):
+    return hashlib.sha1(str(data_dir).encode()).hexdigest()[:12]
+
+
+def app_info():
+    """Versões e proteções ativas: páginas "Sobre" e "Segurança" das configurações."""
+    from PySide6.QtWebEngineCore import qWebEngineVersion
+    try:
+        from PySide6.QtWebEngineCore import qWebEngineChromiumSecurityPatchVersion as patch
+        patch = patch()
+    except ImportError:
+        patch = ""
+    return {"version": APP_VERSION, "qtWebEngine": qWebEngineVersion(), "chromium": qWebEngineChromiumVersion(),
+            "securityPatch": patch, "firefox": FIREFOX_MAJOR,
+            "sandboxed": os.environ.get("KONSTELA_SANDBOXED") == "1",
+            "landlock": os.environ.get("KONSTELA_LANDLOCK") == "1"}
+
+
+def write_private(path, text):
+    """Grava só para o dono (0600), de forma atômica e sem seguir link simbólico."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+def strip_scheme(url: str) -> str:
+    for p in ("https://", "http://"):
+        if url.startswith(p):
+            return url[len(p):]
+    return url
+
+
+# ---------------------------------------------------------------- dados
+class Store(QObject):
+    """Favoritos, histórico, buscadores e preferências (JSON em ~/.local/share/konstela)."""
+
+    bookmarksChanged = Signal()
+    historyChanged = Signal()
+    enginesChanged = Signal()
+    prefsChanged = Signal()
+
+    def __init__(self, data_dir: Path):
+        super().__init__()
+        self._dir = data_dir
+        self._dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self._dir, 0o700)                  # histórico e favoritos só para o seu usuário
+        self._bookmarks = self._load("bookmarks.json", [])
+        self._history = self._load("history.json", [])
+        self._settings = self._load("settings.json", {})
+        self._settings.setdefault("engines", [dict(e) for e in DEFAULT_ENGINES])
+        self._settings.setdefault("defaultEngine", "ddg")
+        self._settings.setdefault("neverSave", [])
+        self._settings.setdefault("adblockEnabled", True)
+        self._settings.setdefault("adblockAllow", [])
+        self._settings.setdefault("forceDark", False)
+        self._settings.setdefault("hiddenTopSites", [])
+        self._settings.setdefault("clearOnExit", {"enabled": False, "history": True, "cookies": True,
+                                                  "cache": True, "siteData": True})
+
+    def _load(self, name, default):
+        try:
+            return json.loads((self._dir / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return default
+
+    def _save(self, name, data):
+        # 0600 como permissions.json: histórico, favoritos e sessão só para o próprio usuário
+        write_private(self._dir / name, json.dumps(data, ensure_ascii=False, indent=1))
+
+    def _save_settings(self):
+        self._save("settings.json", self._settings)
+
+    # ---- favoritos
+    @Property("QVariantList", notify=bookmarksChanged)
+    def bookmarks(self):
+        return self._bookmarks
+
+    @Slot(str, result=bool)
+    def isBookmarked(self, url):
+        return any(b["url"] == url for b in self._bookmarks)
+
+    @Slot(str, str, str)
+    def toggleBookmark(self, url, title, icon):
+        if not url or url == "about:blank":
+            return
+        if self.isBookmarked(url):
+            self._bookmarks = [b for b in self._bookmarks if b["url"] != url]
+        else:
+            self._bookmarks = self._bookmarks + [{"url": url, "title": title or url, "icon": icon}]
+        self._save("bookmarks.json", self._bookmarks)
+        self.bookmarksChanged.emit()
+        self.historyChanged.emit()               # mais visitados excluem os fixados
+
+    @Slot(str)
+    def removeBookmark(self, url):
+        self._bookmarks = [b for b in self._bookmarks if b["url"] != url]
+        self._save("bookmarks.json", self._bookmarks)
+        self.bookmarksChanged.emit()
+
+    # ---- histórico
+    @Property("QVariantList", notify=historyChanged)
+    def history(self):
+        return self._history
+
+    @Slot(str, str, str)
+    def addHistory(self, url, title, icon):
+        if not url.startswith(("http://", "https://")):
+            return
+        old = next((h for h in self._history if h["url"] == url), None)
+        rest = [h for h in self._history if h["url"] != url]
+        entry = {
+            "url": url,
+            "title": title or url,
+            "icon": icon or (old or {}).get("icon", ""),
+            "time": int(time.time()),
+            "visits": (old or {}).get("visits", 0) + 1,
+        }
+        self._history = ([entry] + rest)[:HISTORY_LIMIT]
+        self._save("history.json", self._history)
+        self.historyChanged.emit()
+
+    @Slot(str, str)
+    def updateIcon(self, url, icon):
+        """O favicon chega depois do carregamento; atualiza histórico e favoritos."""
+        if not icon:
+            return
+        changed = False
+        for lst, name, sig in ((self._history, "history.json", self.historyChanged),
+                               (self._bookmarks, "bookmarks.json", self.bookmarksChanged)):
+            hit = False
+            for item in lst:
+                if item["url"] == url and item.get("icon") != icon:
+                    item["icon"] = icon
+                    hit = True
+            if hit:
+                self._save(name, lst)
+                sig.emit()
+                changed = True
+        return changed
+
+    @Property("QVariantList", notify=historyChanged)
+    def topSites(self):
+        """Sites mais visitados (um por domínio), sem os fixados e sem os escondidos."""
+        hidden = set(self._settings["hiddenTopSites"])
+        pinned = {strip_scheme(b["url"]).split("/")[0] for b in self._bookmarks}
+        seen, out = set(), []
+        for h in sorted(self._history, key=lambda h: (h.get("visits", 1), h.get("time", 0)), reverse=True):
+            host = strip_scheme(h["url"]).split("/")[0]
+            if host in seen or host in pinned or host in hidden:
+                continue
+            seen.add(host)
+            out.append({**h, "host": host[4:] if host.startswith("www.") else host})
+            if len(out) >= 12:
+                break
+        return out
+
+    @Slot(str)
+    def hideTopSite(self, url):
+        host = strip_scheme(url).split("/")[0]
+        if host not in self._settings["hiddenTopSites"]:
+            self._settings["hiddenTopSites"].append(host)
+            self._save_settings()
+            self.historyChanged.emit()
+
+    @Slot(str)
+    def removeHistory(self, url):
+        self._history = [h for h in self._history if h["url"] != url]
+        self._save("history.json", self._history)
+        self.historyChanged.emit()
+
+    @Slot()
+    def clearHistory(self):
+        self._history = []
+        self._save("history.json", self._history)
+        self.historyChanged.emit()
+
+    @Slot(float)
+    def clearHistorySince(self, since):
+        """Apaga o histórico visitado a partir de `since` (segundos epoch; 0 = tudo)."""
+        self._history = [h for h in self._history if since > 0 and h.get("time", 0) < since]
+        self._save("history.json", self._history)
+        self.historyChanged.emit()
+
+    @Property("QVariantMap", notify=prefsChanged)
+    def clearOnExit(self):
+        return self._settings["clearOnExit"]
+
+    @Slot("QVariantMap")
+    def setClearOnExit(self, opts):
+        self._settings["clearOnExit"] = {k: bool(opts.get(k, False))
+                                         for k in ("enabled", "history", "cookies", "cache", "siteData")}
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    def _ranked(self):
+        """Favoritos primeiro, depois histórico por número de visitas e recência."""
+        hist = sorted(self._history, key=lambda h: (h.get("visits", 1), h.get("time", 0)), reverse=True)
+        return self._bookmarks + hist
+
+    @Slot(str, result=str)
+    def complete(self, typed):
+        """Autocompletar em linha: devolve o texto completo (ex.: 'wha' → 'whatsapp.com')."""
+        p = typed.strip()
+        if not p or " " in p or "://" in p:
+            return ""
+        pl = p.lower()
+        for item in self._ranked():
+            rest = strip_scheme(item["url"])
+            forms = [rest[4:], rest] if rest.startswith("www.") else [rest]
+            for form in forms:
+                if form.lower().startswith(pl):
+                    host = form.split("/")[0]
+                    if len(pl) < len(host):
+                        return p + host[len(p):]
+                    full = form.rstrip("/")
+                    if len(pl) < len(full):
+                        return p + full[len(p):]
+        return ""
+
+    @Slot(str, result="QVariantList")
+    def suggest(self, text):
+        t = text.strip().lower()
+        if not t:
+            return []
+        seen, out = set(), []
+        for item in self._ranked():
+            if item["url"] in seen:
+                continue
+            if t in item["url"].lower() or t in item.get("title", "").lower():
+                seen.add(item["url"])
+                out.append({**item, "bookmarked": self.isBookmarked(item["url"])})
+            if len(out) >= 7:
+                break
+        return out
+
+    # ---- ícones dos buscadores (favicon do site, baixado uma vez e guardado no cache)
+    engineIconsChanged = Signal()
+    _iconFetched = Signal()
+
+    @Property(int, notify=engineIconsChanged)
+    def engineIconRevision(self):
+        return getattr(self, "_icon_rev", 0)
+
+    @Slot(str, result=str)
+    def engineIcon(self, engine_id):
+        e = self._engine(engine_id)
+        if not e:
+            return ""
+        host = (QUrl(e["url"].replace("%s", "x")).host() or "").lower()
+        if not host:
+            return ""
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "engine-icons"
+        path = folder / f"{host}.png"
+        if path.exists():
+            return QUrl.fromLocalFile(str(path)).toString()
+        if not hasattr(self, "_icon_tried"):
+            self._icon_tried = set()
+            self._iconFetched.connect(self._bump_icons, Qt.QueuedConnection)
+        if host in self._icon_tried:
+            return ""
+        self._icon_tried.add(host)
+
+        def fetch():
+            for url in (f"https://{host}/favicon.ico", f"https://{host}/favicon.png"):
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=8) as r:
+                        data = r.read(512 * 1024)
+                    img = QImage()
+                    if img.loadFromData(data) and not img.isNull():
+                        folder.mkdir(parents=True, exist_ok=True)
+                        img.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(str(path), "PNG")
+                        self._iconFetched.emit()
+                        return
+                except Exception:          # noqa: BLE001 — sem ícone: fica a letra
+                    continue
+
+        threading.Thread(target=fetch, daemon=True).start()
+        return ""
+
+    @Slot()
+    def _bump_icons(self):
+        self._icon_rev = getattr(self, "_icon_rev", 0) + 1
+        self.engineIconsChanged.emit()
+
+    # ---- buscadores
+    @Property("QVariantList", notify=enginesChanged)
+    def engines(self):
+        return self._settings["engines"]
+
+    @Property(str, notify=enginesChanged)
+    def defaultEngine(self):
+        ids = [e["id"] for e in self._settings["engines"]]
+        d = self._settings["defaultEngine"]
+        return d if d in ids else (ids[0] if ids else "")
+
+    def _engine(self, engine_id):
+        for e in self._settings["engines"]:
+            if e["id"] == engine_id:
+                return e
+        return next((e for e in self._settings["engines"] if e["id"] == self.defaultEngine), None)
+
+    @Slot(str, result="QVariantMap")
+    def engine(self, engine_id):
+        return self._engine(engine_id) or {}
+
+    @Slot(str)
+    def setDefaultEngine(self, engine_id):
+        self._settings["defaultEngine"] = engine_id
+        self._save_settings()
+        self.enginesChanged.emit()
+
+    def _validate(self, name, keyword, url, ignore_id=""):
+        if not name.strip():
+            return "Dê um nome ao buscador."
+        if "%s" not in url or not url.startswith(("http://", "https://")):
+            return "A URL precisa começar com http(s):// e conter %s no lugar do termo."
+        kw = keyword.strip()
+        if " " in kw:
+            return "A palavra-chave não pode ter espaços."
+        if kw and any(e["keyword"] == kw and e["id"] != ignore_id for e in self._settings["engines"]):
+            return f"A palavra-chave “{kw}” já está em uso."
+        return ""
+
+    @Slot(str, str, str, result=str)
+    def addEngine(self, name, keyword, url):
+        err = self._validate(name, keyword, url)
+        if err:
+            return err
+        self._settings["engines"].append({
+            "id": uuid.uuid4().hex[:8], "name": name.strip(),
+            "keyword": keyword.strip(), "url": url.strip()})
+        self._save_settings()
+        self.enginesChanged.emit()
+        return ""
+
+    @Slot(str, str, str, str, result=str)
+    def updateEngine(self, engine_id, name, keyword, url):
+        err = self._validate(name, keyword, url, engine_id)
+        if err:
+            return err
+        for e in self._settings["engines"]:
+            if e["id"] == engine_id:
+                e.update(name=name.strip(), keyword=keyword.strip(), url=url.strip())
+        self._save_settings()
+        self.enginesChanged.emit()
+        return ""
+
+    @Slot(str)
+    def removeEngine(self, engine_id):
+        if len(self._settings["engines"]) <= 1:
+            return
+        self._settings["engines"] = [e for e in self._settings["engines"] if e["id"] != engine_id]
+        self._save_settings()
+        self.enginesChanged.emit()
+
+    @Slot()
+    def resetEngines(self):
+        self._settings["engines"] = [dict(e) for e in DEFAULT_ENGINES]
+        self._settings["defaultEngine"] = "ddg"
+        self._save_settings()
+        self.enginesChanged.emit()
+
+    @Slot(str, str, result=str)
+    def searchUrl(self, text, engine_id):
+        e = self._engine(engine_id)
+        q = QUrl.toPercentEncoding(text.strip()).data().decode()
+        return e["url"].replace("%s", q) if e else "about:blank"
+
+    @Slot(str, result="QVariantMap")
+    def keywordEngine(self, text):
+        """'yt gatos' → buscador do YouTube e termo 'gatos'."""
+        head, _, rest = text.strip().partition(" ")
+        for e in self._settings["engines"]:
+            if e["keyword"] and e["keyword"] == head and rest.strip():
+                return {"engine": e["id"], "name": e["name"], "query": rest.strip()}
+        return {}
+
+    @Slot(str, result=bool)
+    def isKeyword(self, word):
+        return any(e["keyword"] and e["keyword"] == word for e in self._settings["engines"])
+
+    @Slot(str, result=bool)
+    def looksLikeUrl(self, text):
+        t = text.strip()
+        if not t or " " in t:
+            return False
+        return ("://" in t or t.startswith(("about:", "file:", "view-source:", "localhost"))
+                or ("." in t and not t.endswith(".")))
+
+    @Slot(str, result=str)
+    def fixUrl(self, text):
+        """Texto digitado → URL (endereço, palavra-chave de buscador ou busca padrão)."""
+        t = text.strip()
+        if not t:
+            return "about:blank"
+        kw = self.keywordEngine(t)
+        if kw:
+            return self.searchUrl(kw["query"], kw["engine"])
+        if self.looksLikeUrl(t):
+            return t if ("://" in t or t.startswith(("about:", "file:", "view-source:"))) else "https://" + t
+        return self.searchUrl(t, self.defaultEngine)
+
+    # ---- senhas: sites onde nunca salvar
+    @Slot(str, result=bool)
+    def isNeverSave(self, host):
+        return host in self._settings["neverSave"]
+
+    @Slot(str)
+    def addNeverSave(self, host):
+        if host and host not in self._settings["neverSave"]:
+            self._settings["neverSave"].append(host)
+            self._save_settings()
+
+    # ---- preferências: bloqueador e modo escuro
+    @Property(bool, notify=prefsChanged)
+    def adblockEnabled(self):
+        return self._settings["adblockEnabled"]
+
+    @Slot(bool)
+    def setAdblockEnabled(self, on):
+        self._settings["adblockEnabled"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    @Property("QVariantList", notify=prefsChanged)
+    def adblockAllow(self):
+        return self._settings["adblockAllow"]
+
+    @Slot(str, result=bool)
+    def isAdblockAllowed(self, host):
+        allow = self._settings["adblockAllow"]
+        parts = host.split(".")
+        return any(".".join(parts[i:]) in allow for i in range(len(parts)))
+
+    @Slot(str, bool)
+    def setAdblockAllowed(self, host, allowed):
+        allow = [h for h in self._settings["adblockAllow"] if h != host]
+        if allowed:
+            allow.append(host)
+        self._settings["adblockAllow"] = allow
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    @Property(bool, notify=prefsChanged)
+    def forceDark(self):
+        return self._settings["forceDark"]
+
+    @Slot(bool)
+    def setForceDark(self, on):
+        self._settings["forceDark"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    # ---- desempenho: abas paradas em repouso
+    RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 60, "avoidAv1": True}
+
+    @Property("QVariantMap", notify=prefsChanged)
+    def resourcePrefs(self):
+        saved = self._settings.get("resources") if isinstance(self._settings.get("resources"), dict) else {}
+        out = dict(self.RESOURCE_DEFAULTS)
+        for k in ("enabled", "avoidAv1"):
+            if isinstance(saved.get(k), bool):
+                out[k] = saved[k]
+        for k in ("freezeMinutes", "discardMinutes"):
+            v = saved.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 24 * 60:
+                out[k] = v
+        return out
+
+    @Slot(str, "QVariant")
+    def setResourcePref(self, key, value):
+        if key not in self.RESOURCE_DEFAULTS:
+            return
+        prefs = self.resourcePrefs
+        prefs[key] = bool(value) if key in ("enabled", "avoidAv1") else max(0.0, min(24 * 60.0, float(value)))
+        self._settings["resources"] = prefs
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    # ---- integração com o Plasma (todas ligadas por padrão)
+    PLASMA_DEFAULTS = {"panelDownloads": True, "taskbarProgress": True, "recentDownloads": True,
+                       "downloadOrigin": True, "activities": True, "krunnerTabs": True}
+
+    @Property("QVariantMap", notify=prefsChanged)
+    def plasmaPrefs(self):
+        saved = self._settings.get("plasma") if isinstance(self._settings.get("plasma"), dict) else {}
+        return {k: bool(saved.get(k, v)) for k, v in self.PLASMA_DEFAULTS.items()}
+
+    def plasmaPref(self, key):
+        return self.plasmaPrefs.get(key, False)
+
+    @Slot(str, bool)
+    def setPlasmaPref(self, key, on):
+        if key not in self.PLASMA_DEFAULTS:
+            return
+        prefs = self.plasmaPrefs
+        prefs[key] = bool(on)
+        self._settings["plasma"] = prefs
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    # ---- utilidades
+    @Slot(str)
+    def openFolder(self, path):
+        open_externally(QUrl.fromLocalFile(path).toString())
+
+    @Slot(str)
+    def openExternally(self, url):
+        """Abre um link de protocolo externo (mailto:, ssh:…) no aplicativo padrão do sistema."""
+        if QUrl(url).scheme().lower() in ("javascript", "data", "file", "qrc", "about", "chrome", "devtools", "view-source"):
+            return
+        open_externally(url)
+
+    @Slot(str)
+    def copyText(self, text):
+        QGuiApplication.clipboard().setText(text)
+
+    @Slot(str)
+    def copySecret(self, text):
+        """Copia uma senha: o Klipper não guarda no histórico e a área de transferência é limpa em 30 s."""
+        mime = QMimeData()
+        mime.setText(text)
+        mime.setData("x-kde-passwordManagerHint", b"secret")
+        clipboard = QGuiApplication.clipboard()
+        clipboard.setMimeData(mime)
+        self._secret = text
+
+        def clear():
+            if self._secret is not None and clipboard.text() == self._secret:
+                clipboard.clear()
+            self._secret = None
+        QTimer.singleShot(30_000, clear)
+        if not getattr(self, "_quit_hooked", False):
+            # Ao fechar o navegador, não deixa senha para trás (e evita que o Qt
+            # tente liberar na saída um QMimeData criado pelo Python).
+            QGuiApplication.instance().aboutToQuit.connect(clear)
+            self._quit_hooked = True
+
+    @Slot(result=str)
+    def downloadDir(self):
+        return QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+
+
+# --------------------------------------------------------------- senhas
+class Passwords(QObject):
+    """Senhas guardadas no KWallet (carteira de rede, pasta “Konstela”), cifradas pelo Konstela.
+
+    Cada login (origem, usuário e senha) vira um JSON cifrado com AES-256-GCM, numa entrada
+    de nome aleatório. A chave vem da senha mestra (scrypt) e só existe na memória enquanto
+    as senhas estão desbloqueadas. Quem ler a carteira — outro programa, um backup, o
+    KWalletManager — vê só dados embaralhados, sem nem saber de quais sites são.
+
+    As chamadas D-Bus e o scrypt (lento de propósito) rodam numa thread própria.
+    """
+
+    FOLDER = "Konstela"
+    META = "konstela-master"
+    NEXT = "konstela-master-next"            # troca de senha mestra em andamento (recuperação)
+    PREFIX = "k1-"
+    AUTO_LOCK_MS = 15 * 60 * 1000           # bloqueia após 15 min sem uso
+    SCRYPT = {"n": 2 ** 17, "r": 8, "p": 1}  # ~128 MiB, ~0,4 s por tentativa
+
+    entriesChanged = Signal()
+    stateChanged = Signal()
+    credentialsReady = Signal(int, str, "QVariantList")   # id do pedido, host, [{user, password}]
+    revealed = Signal(str, str, str, str)                 # host, user, senha, quem pediu
+    saved = Signal(str, str)                              # host, user
+    failed = Signal(str)
+    unlockRequested = Signal()                            # o QML deve pedir a senha mestra
+    unlockFailed = Signal(str)
+    _post = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        # Tag aleatória por sessão: os scripts da página não a conhecem (o nosso script roda
+        # num mundo isolado), então não conseguem forjar pedidos de preenchimento ou de salvar.
+        self._tag = f"konstela-pw-{secrets.token_hex(16)}:"
+        self._entries = []          # [{host, user, id}] — sem as senhas
+        self._loaded = False
+        self._state = "checking"    # checking | setup | locked | unlocked | error
+        self._busy = False
+        self._legacy = 0            # entradas antigas, em texto puro
+        self._meta = None
+        self._key = None            # chave AES (só na memória)
+        self._pending = []          # operações à espera do desbloqueio
+        self._q = queue.Queue()
+        self._post.connect(self._run_on_main, Qt.QueuedConnection)
+        self._idle = QTimer(self, singleShot=True, interval=self.AUTO_LOCK_MS)
+        self._idle.timeout.connect(self.lock)
+        threading.Thread(target=self._worker, daemon=True, name="kwallet").start()
+        self._check()
+
+    @Slot(object)
+    def _run_on_main(self, fn):
+        fn()
+
+    def _worker(self):
+        try:
+            import dbus
+        except ImportError:
+            dbus = None
+        kw = None
+        while True:
+            op, done = self._q.get()
+            result, error = None, None
+            try:
+                if dbus is None:
+                    raise RuntimeError("python-dbus não está instalado")
+                if kw is None:
+                    bus = dbus.SessionBus()
+                    kw = dbus.Interface(bus.get_object("org.kde.kwalletd6", "/modules/kwalletd6"),
+                                        "org.kde.KWallet")
+                handle = int(kw.open(kw.networkWallet(), dbus.Int64(0), APP_ID, timeout=300))
+                if handle < 0:
+                    raise RuntimeError("A carteira não foi aberta.")
+                if not kw.hasFolder(handle, self.FOLDER, APP_ID):
+                    kw.createFolder(handle, self.FOLDER, APP_ID)
+                result = op(kw, handle)
+            except Exception as exc:          # noqa: BLE001 — qualquer erro vira mensagem
+                error = str(exc) or exc.__class__.__name__
+                if "dbus" in exc.__class__.__module__:
+                    kw = None
+            self._post.emit(lambda r=result, e=error: done(r, e))
+
+    def _submit(self, op, done):
+        self._q.put((op, done))
+
+    # ---- criptografia
+    @staticmethod
+    def _params_ok(m):
+        """Parâmetros do scrypt vindos do KWallet: um meta adulterado não pode deixar a chave
+        fraca (n pequeno) nem travar o navegador (n enorme)."""
+        try:
+            n, r, p = int(m["n"]), int(m["r"]), int(m["p"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        return 2 ** 15 <= n <= 2 ** 20 and n & (n - 1) == 0 and r == 8 and 1 <= p <= 4 \
+            and len(base64.b64decode(m.get("salt", ""))) >= 16
+
+    @classmethod
+    def _derive(cls, password, salt, params):
+        if not cls._params_ok(dict(params, salt=base64.b64encode(salt).decode())):
+            raise RuntimeError("Os dados da senha mestra no KWallet são inválidos.")
+        return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=params["n"], r=params["r"],
+                              p=params["p"], maxmem=512 * 1024 * 1024, dklen=32)
+
+    @staticmethod
+    def _seal(key, data: bytes, aad: str) -> str:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        nonce = secrets.token_bytes(12)
+        return base64.b64encode(nonce + AESGCM(key).encrypt(nonce, data, aad.encode())).decode()
+
+    @staticmethod
+    def _open(key, blob: str, aad: str) -> bytes:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        raw = base64.b64decode(blob)
+        return AESGCM(key).decrypt(raw[:12], raw[12:], aad.encode())
+
+    def _read_all(self, kw, h, key):
+        """Decifra todas as entradas: [{id, host, user, password}]."""
+        out = []
+        for k in kw.entryList(h, self.FOLDER, APP_ID):
+            k = str(k)
+            if not k.startswith(self.PREFIX):
+                continue
+            try:
+                d = json.loads(self._open(key, str(kw.readPassword(h, self.FOLDER, k, APP_ID)), k))
+                out.append({"id": k, "host": d["o"], "user": d["u"], "password": d["p"]})
+            except Exception:              # noqa: BLE001 — entrada corrompida: ignora
+                continue
+        return out
+
+    def _write(self, kw, h, key, entry_id, host, user, password):
+        blob = self._seal(key, json.dumps({"o": host, "u": user, "p": password}).encode(), entry_id)
+        if int(kw.writePassword(h, self.FOLDER, entry_id, blob, APP_ID)) != 0:
+            raise RuntimeError("O KWallet recusou a gravação.")
+
+    # ---- estado
+    def _set_state(self, state):
+        self._state = state
+        self.stateChanged.emit()
+
+    def _touch(self):
+        if self._key is not None:
+            self._idle.start()
+
+    def _check(self):
+        """Descobre se já existe senha mestra e se há senhas antigas sem criptografia."""
+        def op(kw, h):
+            keys = [str(k) for k in kw.entryList(h, self.FOLDER, APP_ID)]
+            meta = None
+            if self.META in keys:
+                meta = json.loads(str(kw.readPassword(h, self.FOLDER, self.META, APP_ID)))
+            return meta, sum(1 for k in keys if "\t" in k)
+
+        def done(res, err):
+            if err:
+                self._set_state("error")
+                self.failed.emit(err)
+                return
+            self._meta, self._legacy = res
+            self._set_state("locked" if self._meta else "setup")
+
+        self._submit(op, done)
+
+    def _require(self, fn):
+        """Roda fn já desbloqueado; senão guarda e pede a senha mestra."""
+        if self._key is not None:
+            self._touch()
+            fn()
+            return
+        self._pending.append(fn)
+        if self._state in ("locked", "setup"):
+            self.unlockRequested.emit()
+        elif self._state == "error":
+            self._check()
+
+    def _run_pending(self):
+        pending, self._pending = self._pending, []
+        for fn in pending:
+            fn()
+
+    @Property(str, notify=stateChanged)
+    def state(self):
+        return self._state
+
+    @Property(bool, notify=stateChanged)
+    def unlocked(self):
+        return self._key is not None
+
+    @Property(bool, notify=stateChanged)
+    def busy(self):
+        return self._busy
+
+    @Property(int, notify=stateChanged)
+    def legacyCount(self):
+        return self._legacy
+
+    def _unlocked_with(self, key):
+        self._key = key
+        self._busy = False
+        self._set_state("unlocked")
+        self._touch()
+        self.refresh()
+        self._run_pending()
+
+    @Slot(str)
+    def createMaster(self, password):
+        """Cria a senha mestra e cifra as senhas antigas (texto puro) que existirem."""
+        if self._state != "setup" or len(password) < 8:
+            self.unlockFailed.emit("A senha mestra precisa de pelo menos 8 caracteres.")
+            return
+        self._busy = True
+        self.stateChanged.emit()
+
+        def op(kw, h):
+            salt = secrets.token_bytes(16)
+            key = self._derive(password, salt, self.SCRYPT)
+            meta = dict(self.SCRYPT, v=1, kdf="scrypt", salt=base64.b64encode(salt).decode(),
+                        check=self._seal(key, b"konstela-ok", "check"))
+            if int(kw.writePassword(h, self.FOLDER, self.META, json.dumps(meta), APP_ID)) != 0:
+                raise RuntimeError("O KWallet recusou a gravação.")
+            for k in [str(k) for k in kw.entryList(h, self.FOLDER, APP_ID)]:
+                if "\t" in k:                       # formato antigo: "origem\tusuário" → senha
+                    host, _, user = k.partition("\t")
+                    pw = str(kw.readPassword(h, self.FOLDER, k, APP_ID))
+                    self._write(kw, h, key, self.PREFIX + secrets.token_hex(12), host, user, pw)
+                    kw.removeEntry(h, self.FOLDER, k, APP_ID)
+            return meta, key
+
+        def done(res, err):
+            if err:
+                self._busy = False
+                self.stateChanged.emit()
+                self.unlockFailed.emit(err)
+                return
+            self._meta, key = res
+            self._legacy = 0
+            self._unlocked_with(key)
+
+        self._submit(op, done)
+
+    @Slot(str)
+    def unlock(self, password):
+        if self._state != "locked" or not self._meta:
+            return
+        self._busy = True
+        self.stateChanged.emit()
+        meta = self._meta
+
+        def op(kw, h):
+            key = self._derive(password, base64.b64decode(meta["salt"]), meta)
+            try:
+                ok = self._open(key, meta["check"], "check") == b"konstela-ok"
+            except Exception:              # noqa: BLE001 — tag inválida = senha errada
+                ok = False
+            if ok:
+                self._recover_change(kw, h, meta)
+            return key if ok else None
+
+        def done(key, err):
+            if err or key is None:
+                self._busy = False
+                self.stateChanged.emit()
+                self.unlockFailed.emit(err or "Senha mestra incorreta.")
+                return
+            self._unlocked_with(key)
+
+        self._submit(op, done)
+
+    @Slot()
+    def lock(self):
+        self._idle.stop()
+        self._key = None
+        self._pending = []
+        self._entries = []
+        self._loaded = False
+        if self._state == "unlocked":
+            self._set_state("locked")
+        self.entriesChanged.emit()
+
+    @Slot()
+    def cancelUnlock(self):
+        self._pending = []
+
+    def _recover_change(self, kw, h, meta):
+        """Uma troca de senha mestra foi interrompida: termina (se o meta já é o novo) ou desfaz."""
+        keys = [str(k) for k in kw.entryList(h, self.FOLDER, APP_ID)]
+        if self.NEXT not in keys:
+            return
+        try:
+            nxt = json.loads(str(kw.readPassword(h, self.FOLDER, self.NEXT, APP_ID)))
+        except ValueError:
+            nxt = {}
+        done = nxt.get("salt") and nxt.get("salt") == meta.get("salt")
+        for k in (nxt.get("old_ids", []) if done else nxt.get("new_ids", [])):
+            if isinstance(k, str) and k.startswith(self.PREFIX) and k in keys:
+                kw.removeEntry(h, self.FOLDER, k, APP_ID)
+        kw.removeEntry(h, self.FOLDER, self.NEXT, APP_ID)
+
+    @Slot(str, str)
+    def changeMaster(self, old, new):
+        if self._key is None or len(new) < 8:
+            self.unlockFailed.emit("A nova senha precisa de pelo menos 8 caracteres.")
+            return
+        meta = self._meta
+        self._busy = True
+        self.stateChanged.emit()
+
+        def op(kw, h):
+            cur = self._derive(old, base64.b64decode(meta["salt"]), meta)
+            if cur != self._key:
+                raise RuntimeError("Senha mestra atual incorreta.")
+            entries = self._read_all(kw, h, cur)
+            salt = secrets.token_bytes(16)
+            key = self._derive(new, salt, self.SCRYPT)
+            m = dict(self.SCRYPT, v=1, kdf="scrypt", salt=base64.b64encode(salt).decode(),
+                     check=self._seal(key, b"konstela-ok", "check"))
+            # Em duas fases: as entradas novas ficam AO LADO das antigas até o meta trocar.
+            # Se algo cair no meio, o próximo desbloqueio termina ou desfaz (_recover_change).
+            new_ids = [self.PREFIX + secrets.token_hex(12) for _ in entries]
+            plan = {"salt": m["salt"], "old_ids": [e["id"] for e in entries], "new_ids": new_ids}
+            if int(kw.writePassword(h, self.FOLDER, self.NEXT, json.dumps(plan), APP_ID)) != 0:
+                raise RuntimeError("O KWallet recusou a gravação.")
+            try:
+                for e, nid in zip(entries, new_ids):
+                    self._write(kw, h, key, nid, e["host"], e["user"], e["password"])
+                if int(kw.writePassword(h, self.FOLDER, self.META, json.dumps(m), APP_ID)) != 0:
+                    raise RuntimeError("O KWallet recusou a gravação da nova senha mestra.")
+            except Exception:
+                for nid in new_ids:                       # desfaz: a senha antiga continua valendo
+                    try:
+                        kw.removeEntry(h, self.FOLDER, nid, APP_ID)
+                    except Exception:                     # noqa: BLE001
+                        pass
+                kw.removeEntry(h, self.FOLDER, self.NEXT, APP_ID)
+                raise
+            for e in entries:
+                kw.removeEntry(h, self.FOLDER, e["id"], APP_ID)
+            kw.removeEntry(h, self.FOLDER, self.NEXT, APP_ID)
+            return m, key
+
+        def done(res, err):
+            self._busy = False
+            if err:
+                self.stateChanged.emit()
+                self.unlockFailed.emit(err)
+                return
+            self._meta, self._key = res
+            self.stateChanged.emit()
+            self.saved.emit("", "")
+
+        self._submit(op, done)
+
+    @Slot()
+    def resetAll(self):
+        """Esqueceu a senha mestra: apaga tudo da pasta e recomeça."""
+        def op(kw, h):
+            for k in kw.entryList(h, self.FOLDER, APP_ID):
+                kw.removeEntry(h, self.FOLDER, str(k), APP_ID)
+
+        def done(_, err):
+            if err:
+                self.failed.emit(err)
+            self.lock()
+            self._meta, self._legacy, self._busy = None, 0, False
+            self._set_state("setup")
+
+        self._submit(op, done)
+
+    # ---- script injetado nas páginas
+    @Property(str, constant=True)
+    def tag(self):
+        return self._tag
+
+    @Slot(str, result=str)
+    def scrollbarScript(self, highlight):
+        source = (BASE_DIR / "js" / "scrollbars.js").read_text(encoding="utf-8")
+        return source.replace("HIGHLIGHT", highlight if highlight.startswith("#") else "#3daee9")
+
+    @Slot(result=str)
+    def uaQuirkScript(self):
+        return ua_quirk_script()
+
+    @Slot(result=str)
+    def noAv1Script(self):
+        return (BASE_DIR / "js" / "no-av1.js").read_text(encoding="utf-8")
+
+    @Slot(result=str)
+    def bridgeScript(self):
+        """qwebchannel.js + conexão com o objeto "konstela" da aba (mundo isolado, quadro principal)."""
+        f = QFile(":/qtwebchannel/qwebchannel.js")
+        f.open(QIODevice.ReadOnly)
+        lib = bytes(f.readAll()).decode("utf-8")
+        return lib + """
+;(function () {
+    if (window.__konstelaBridge) return;
+    window.__konstelaBridge = new Promise(function (resolve) {
+        try { new QWebChannel(qt.webChannelTransport, function (ch) { resolve(ch.objects.konstela || null); }); }
+        catch (e) { resolve(null); }
+    });
+    // Filtro cosmético do bloqueador: um pedido por documento, só daqui (a página não forja)
+    window.__konstelaBridge.then(function (b) { if (b && b.cosmetic) b.cosmetic(); });
+})();
+"""
+
+    @Slot(result=str)
+    def script(self):
+        source = (BASE_DIR / "js" / "passwords.js").read_text(encoding="utf-8")
+        return source.replace('"konstela-pw:"', json.dumps(self._tag))
+
+    # ---- estado para o QML
+    @Property("QVariantList", notify=entriesChanged)
+    def entries(self):
+        return [{"host": e["host"], "user": e["user"]} for e in self._entries]
+
+    @Property(bool, notify=entriesChanged)
+    def loaded(self):
+        return self._loaded
+
+    @Slot(str, result=bool)
+    def hasFor(self, host):
+        return any(e["host"] == host for e in self._entries)
+
+    @Slot(str, result="QVariantList")
+    def usersFor(self, host):
+        return [e["user"] for e in self._entries if e["host"] == host]
+
+    def _id_for(self, host, user):
+        return next((e["id"] for e in self._entries if e["host"] == host and e["user"] == user), None)
+
+    # ---- operações
+    @Slot()
+    def refresh(self):
+        """Lista os logins. Bloqueado, não pede nada (as páginas chamam isto sozinhas)."""
+        if self._key is None:
+            return
+        key = self._key
+
+        def op(kw, h):
+            return [{"id": e["id"], "host": e["host"], "user": e["user"]} for e in self._read_all(kw, h, key)]
+
+        def done(entries, err):
+            if err:
+                self.failed.emit(err)
+                return
+            self._entries = sorted(entries or [], key=lambda e: (e["host"], e["user"]))
+            self._loaded = True
+            self.entriesChanged.emit()
+
+        self._submit(op, done)
+
+    @Slot(int, str)
+    def request(self, request_id, host):
+        self.requestFor(request_id, host, True)
+
+    @Slot(int, str, bool)
+    def requestFor(self, request_id, host, by_user):
+        """Lê as credenciais de um site; responde por credentialsReady. Só um pedido feito pela
+        pessoa renova o bloqueio automático (páginas abrindo sozinhas não mantêm desbloqueado)."""
+        ids = {e["id"] for e in self._entries if e["host"] == host}
+        if self._key is None or not ids:
+            self.credentialsReady.emit(request_id, host, [])
+            return
+        if by_user:
+            self._touch()
+        key = self._key
+
+        def op(kw, h):
+            return [{"user": e["user"], "password": e["password"]}
+                    for e in self._read_all(kw, h, key) if e["id"] in ids and e["host"] == host]
+
+        def done(creds, err):
+            if err:
+                self.failed.emit(err)
+            self.credentialsReady.emit(request_id, host, creds or [])
+
+        self._submit(op, done)
+
+    @Slot(str, str, str)
+    def save(self, host, user, password):
+        def go():
+            key = self._key
+
+            def op(kw, h):
+                # Procura na carteira (não na lista em memória, que pode ainda não ter chegado)
+                same = [e["id"] for e in self._read_all(kw, h, key) if e["host"] == host and e["user"] == user]
+                self._write(kw, h, key, same[0] if same else self.PREFIX + secrets.token_hex(12), host, user, password)
+
+            def done(_, err):
+                if err:
+                    self.failed.emit(err)
+                    return
+                self.saved.emit(host, user)
+                self.refresh()
+
+            self._submit(op, done)
+
+        self._require(go)
+
+    @Slot(str, str)
+    def remove(self, host, user):
+        entry_id = self._id_for(host, user)
+        if not entry_id:
+            return
+
+        def op(kw, h):
+            return int(kw.removeEntry(h, self.FOLDER, entry_id, APP_ID))
+
+        self._submit(op, lambda rc, err: self.failed.emit(err) if err else self.refresh())
+
+    @Slot(str, str, str)
+    def reveal(self, host, user, requester):
+        entry_id = self._id_for(host, user)
+        if not entry_id or self._key is None:
+            return
+        self._touch()
+        key = self._key
+
+        def op(kw, h):
+            d = json.loads(self._open(key, str(kw.readPassword(h, self.FOLDER, entry_id, APP_ID)), entry_id))
+            return d["p"]
+
+        # Só o painel que pediu mostra a senha (as outras janelas recebem o sinal e ignoram)
+        self._submit(op, lambda pw, err: self.failed.emit(err) if err else self.revealed.emit(host, user, pw, requester))
+
+    @Slot()
+    def requestUnlock(self):
+        if self._key is None:
+            self.unlockRequested.emit()
+
+
+# ------------------------------------------------------ bloqueador
+class AdBlocker(QWebEngineUrlRequestInterceptor):
+    """Bloqueador de anúncios e rastreadores (EasyList, EasyPrivacy, EasyList Português, Peter Lowe).
+
+    - Rede: bloqueia servidores de anúncio/rastreio de terceiros (regras “||dominio^”) e
+      caminhos de anúncio, inclusive no próprio site (regras “||dominio/caminho”).
+    - Cosmético: esconde as caixas de anúncio que sobram na página (regras “##seletor”),
+      genéricas e por site, respeitando as exceções (“#@#”) das listas.
+    """
+
+    statsChanged = Signal()
+    _listsReady = Signal(object, str)
+
+    def __init__(self, store: Store, cache_dir: Path):
+        super().__init__()
+        self._store = store
+        self._file = cache_dir / "adblock.json"
+        self._block, self._allow = set(), set()
+        self._paths, self._paths3p, self._path_re = {}, {}, {}
+        self._generic, self._generic_except = [], {}
+        self._cosmetic, self._cosmetic_except = {}, {}
+        self._css_cache = {}
+        self._counts, self._total, self._updated = {}, 0, 0
+        self._status = "Carregando listas…"
+        self._updating = False
+        self._emit = QTimer(self)
+        self._emit.setSingleShot(True)
+        self._emit.setInterval(300)
+        self._emit.timeout.connect(self.statsChanged)
+        self._listsReady.connect(self._apply, Qt.QueuedConnection)
+        fresh = self._load_cache()
+        if not self._block or not fresh or time.time() - self._updated > ADBLOCK_MAX_AGE:
+            self.update()
+
+    # ---- listas
+    def _set_data(self, d):
+        self._block, self._allow = set(d["block"]), set(d["allow"])
+        self._paths = d.get("paths", {})
+        self._paths3p = d.get("paths3p", {})
+        self._path_re = {}
+        self._generic = d.get("generic", [])
+        self._generic_except = {k: set(v) for k, v in d.get("genericExcept", {}).items()}
+        self._cosmetic = d.get("cosmetic", {})
+        self._cosmetic_except = d.get("cosmeticExcept", {})
+        self._css_cache = {}
+
+    def _load_cache(self):
+        try:
+            data = json.loads(self._file.read_text(encoding="utf-8"))
+            self._set_data(data)
+            self._updated = data["updated"]
+            self._status = self._describe()
+            return data.get("format") == ADBLOCK_FORMAT
+        except (OSError, ValueError, KeyError):
+            return False
+
+    def _describe(self):
+        when = time.strftime("%d/%m/%Y", time.localtime(self._updated)) if self._updated else "nunca"
+        n_paths = sum(len(v) for v in self._paths.values()) + sum(len(v) for v in self._paths3p.values())
+        n_cos = len(self._generic) + sum(len(v) for v in self._cosmetic.values())
+        return (f"{len(self._block):,} domínios · {n_paths:,} caminhos · {n_cos:,} regras visuais"
+                f" · listas de {when}").replace(",", ".")
+
+    @staticmethod
+    def parse(text):
+        skip_opts = ("domain=", "~third-party", "first-party", "1p", "badfilter", "redirect",
+                     "removeparam", "csp", "header", "permissions", "denyallow", "to=", "from=",
+                     "document", "popup", "match-case", "replace", "urltransform", "elemhide",
+                     "generichide", "specifichide", "rewrite")
+        d = {"block": set(), "allow": set(), "paths": {}, "paths3p": {}, "generic": set(), "genericExcept": {},
+             "cosmetic": {}, "cosmeticExcept": {}}
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line[0] in "![":
+                continue
+            # ---- cosméticas: "dominios##seletor" e exceções "dominios#@#seletor"
+            if "##" in line or "#@#" in line:
+                exc = "#@#" in line
+                doms, _, sel = line.partition("#@#" if exc else "##")
+                sel = sel.strip()
+                if not sel or any(x in sel for x in COSMETIC_UNSUPPORTED) or "#?#" in line or "#$#" in line \
+                        or not cosmetic_selector_ok(sel):
+                    continue
+                inc = [x.lower() for x in doms.split(",") if x and not x.startswith("~")]
+                excl = [x[1:].lower() for x in doms.split(",") if x.startswith("~")]
+                if exc:
+                    for dm in inc:
+                        d["cosmeticExcept"].setdefault(dm, set()).add(sel)
+                elif inc:
+                    for dm in inc:
+                        d["cosmetic"].setdefault(dm, set()).add(sel)
+                else:
+                    d["generic"].add(sel)
+                    if excl:
+                        d["genericExcept"].setdefault(sel, set()).update(excl)
+                continue
+            if "#" in line:
+                continue
+            exception = line.startswith("@@")
+            if exception:
+                line = line[2:]
+            if not line.startswith("||"):
+                continue
+            rule, _, opts = line[2:].partition("$")
+            if opts and any(o.strip().startswith(skip_opts) for o in opts.split(",")):
+                continue
+            # ---- caminho: "||dominio/caminho" (só bloqueio; exceções de caminho são ignoradas)
+            host, sep, path = rule.partition("/")
+            if sep and not exception:
+                host = host.lower().rstrip("^")
+                if host and "." in host and not any(c in host for c in "*^|:?=&~"):
+                    third = any(o.strip() in ("third-party", "3p") for o in opts.split(","))
+                    d["paths3p" if third else "paths"].setdefault(host, set()).add("/" + path.rstrip("|"))
+                continue
+            if rule.endswith("^|"):
+                rule = rule[:-2]
+            elif rule.endswith("^"):
+                rule = rule[:-1]
+            if not rule or "." not in rule or any(c in rule for c in "/*^|:?=&~"):
+                continue
+            d["allow" if exception else "block"].add(rule.lower())
+        return d
+
+    @Slot()
+    def update(self):
+        if self._updating:
+            return
+        self._updating = True
+        self._status = "Atualizando listas…"
+        self.statsChanged.emit()
+
+        def work():
+            total, errors = None, []
+            for name, url in ADBLOCK_LISTS.items():
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "Konstela"})
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        d = self.parse(r.read().decode("utf-8", "replace"))
+                except Exception as exc:          # noqa: BLE001
+                    errors.append(f"{name}: {exc}")
+                    continue
+                if total is None:
+                    total = d
+                    continue
+                for k in ("block", "allow", "generic"):
+                    total[k] |= d[k]
+                for k in ("paths", "paths3p", "genericExcept", "cosmetic", "cosmeticExcept"):
+                    for key, val in d[k].items():
+                        total[k].setdefault(key, set()).update(val)
+            if total:
+                total = {k: (sorted(v) if isinstance(v, set) else {a: sorted(b) for a, b in v.items()})
+                         for k, v in total.items()}
+            self._listsReady.emit(total, "; ".join(errors))
+
+        threading.Thread(target=work, daemon=True, name="adblock-update").start()
+
+    @Slot(object, str)
+    def _apply(self, data, error):
+        self._updating = False
+        if data and data["block"]:
+            self._set_data(data)
+            self._updated = int(time.time())
+            self._file.parent.mkdir(parents=True, exist_ok=True)
+            write_private(self._file, json.dumps(dict(data, updated=self._updated, format=ADBLOCK_FORMAT)))
+        self._status = self._describe() + (f" · erro: {error}" if error else "")
+        self.statsChanged.emit()
+
+    # ---- bloqueio
+    @staticmethod
+    def _suffixes(host):
+        parts = host.split(".")
+        return [".".join(parts[i:]) for i in range(len(parts) - 1)]
+
+    def _hit(self, host, table):
+        return any(h in table for h in self._suffixes(host))
+
+    # Casamento de curinga SEM backtracking: cada pedaço entre "*" vira uma regex sem
+    # quantificadores, procurada da esquerda para a direita (custo linear no tamanho do caminho).
+    # Uma regex única com ".*" alternados explodia com caminhos longos (ReDoS: qualquer página
+    # travava o navegador pedindo uma URL feita para isso).
+    PATH_MAX = 2048
+    _SEP = r"(?:[/?&=:]|$)"
+
+    def _path_patterns(self, host, table):
+        key = (id(table), host)
+        pats = self._path_re.get(key)
+        if pats is None:
+            pats = []
+            for pat in table.get(host, ()):
+                parts = [re.compile(re.escape(seg).replace(r"\^", self._SEP)) if seg else None
+                         for seg in pat.split("*")]
+                pats.append(parts)
+            self._path_re[key] = pats
+        return pats
+
+    @staticmethod
+    def _wild_match(parts, path):
+        """parts[0] ancorado no início; os demais em sequência, cada um na 1ª ocorrência."""
+        first = parts[0]
+        if first is None:
+            pos = 0
+        else:
+            m = first.match(path)
+            if not m:
+                return False
+            pos = m.end()
+        for rx in parts[1:]:
+            if rx is None:
+                continue
+            m = rx.search(path, pos)
+            if not m:
+                return False
+            pos = m.end()
+        return True
+
+    def _path_hit(self, host, path, third_party):
+        path = path[:self.PATH_MAX]
+        for table in ((self._paths, self._paths3p) if third_party else (self._paths,)):
+            for h in self._suffixes(host):
+                if h in table:
+                    for parts in self._path_patterns(h, table):
+                        if self._wild_match(parts, path):
+                            return True
+        return False
+
+    def interceptRequest(self, info):
+        url = info.requestUrl()
+        host = url.host().lower()
+        if host in UA_QUIRK_HOSTS:                  # login do Google: identidade de Firefox
+            info.setHttpHeader(b"User-Agent", FIREFOX_UA.encode())
+            for h in BASIC_CLIENT_HINTS:
+                info.setHttpHeader(h, b"")
+            if info.resourceType() in (QWebEngineUrlRequestInfo.ResourceTypeMainFrame,
+                                       QWebEngineUrlRequestInfo.ResourceTypeSubFrame):
+                info.setHttpHeader(b"Accept", FIREFOX_ACCEPT)
+        if not self._store.adblockEnabled or not self._block:
+            return
+        if info.resourceType() == QWebEngineUrlRequestInfo.ResourceTypeMainFrame:
+            self._counts[host] = 0                   # nova página: zera o contador do site
+            self._emit.start()
+            return
+        site = info.firstPartyUrl().host().lower()
+        if site and self._store.isAdblockAllowed(site):
+            return
+        if self._hit(host, self._allow):
+            return
+        third_party = host != site
+        path = url.path(QUrl.FullyEncoded) + ("?" + url.query(QUrl.FullyEncoded) if url.hasQuery() else "")
+        if (third_party and self._hit(host, self._block)) or self._path_hit(host, path, third_party):
+            info.block(True)
+            self._counts[site] = self._counts.get(site, 0) + 1
+            self._total += 1
+            self._emit.start()
+
+    def forget_private(self):
+        """Fim da sessão anônima: contadores e CSS por site guardam quais sites foram abertos."""
+        self._counts.clear()
+        self._css_cache.clear()
+        self._emit.start()
+
+    # ---- cosmético: CSS que esconde as caixas de anúncio de um site
+    @Slot(str, result=str)
+    def cosmeticFor(self, host):
+        host = (host or "").lower()
+        if not host or not self._store.adblockEnabled or self._store.isAdblockAllowed(host):
+            return ""
+        css = self._css_cache.get(host)
+        if css is not None:
+            return css
+        sufs = self._suffixes(host) + ([host] if "." not in host else [])
+        excepted = set()
+        for h in sufs:
+            excepted.update(self._cosmetic_except.get(h, ()))
+        sels = [x for x in self._generic
+                if x not in excepted and not (x in self._generic_except
+                                             and any(h in self._generic_except[x] for h in sufs))]
+        for h in sufs:
+            sels.extend(x for x in self._cosmetic.get(h, ()) if x not in excepted)
+        sels = [x for x in sels if cosmetic_selector_ok(x)]      # também barra caches antigos
+        # Blocos pequenos: um seletor inválido só anula o próprio bloco, não a folha toda
+        css = "\n".join(",".join(sels[i:i + 50]) + "{display:none!important}"
+                        for i in range(0, len(sels), 50))
+        if len(self._css_cache) > 64:
+            self._css_cache.clear()
+        self._css_cache[host] = css
+        return css
+
+    # ---- estado para o QML
+    @Property(str, notify=statsChanged)
+    def status(self):
+        return self._status
+
+    @Property(bool, notify=statsChanged)
+    def updating(self):
+        return self._updating
+
+    @Property(int, notify=statsChanged)
+    def totalBlocked(self):
+        return self._total
+
+    @Slot(str, result=int)
+    def blockedFor(self, host):
+        return self._counts.get(host, 0)
+
+
+# ------------------------------------------------------- extensões
+class Extensions(QObject):
+    """Suporte experimental do QtWebEngine (6.10+) a extensões do Chrome (Manifest V3)."""
+
+    changed = Signal()
+    message = Signal(str)
+
+    def __init__(self, profile):
+        super().__init__()
+        self._m = profile.extensionManager() if hasattr(profile, "extensionManager") else None
+        if self._m is not None:
+            self._m.installFinished.connect(lambda info: self._done(info, "instalada"))
+            self._m.loadFinished.connect(lambda info: self._done(info, "carregada"))
+            self._m.uninstallFinished.connect(lambda info: self._done(info, "removida"))
+            self._m.unloadFinished.connect(lambda info: self._done(info, "descarregada"))
+            # Garante que as extensões instaladas estejam ativas ao abrir o navegador.
+            for info in self._m.extensions():
+                if info.isInstalled() and not info.isLoaded():
+                    self._m.loadExtension(info.path())
+
+    def _done(self, info, what):
+        err = info.error()
+        self.message.emit(f"Erro na extensão: {err}" if err else f"Extensão “{info.name()}” {what}")
+        self.changed.emit()
+
+    def _find(self, ext_id):
+        if self._m is None:
+            return None
+        return next((i for i in self._m.extensions() if i.id() == ext_id), None)
+
+    @Property(bool, constant=True)
+    def available(self):
+        return self._m is not None
+
+    @Property(str, constant=True)
+    def installPath(self):
+        return self._m.installPath() if self._m is not None else ""
+
+    @Property("QVariantList", notify=changed)
+    def items(self):
+        if self._m is None:
+            return []
+        return [{
+            "id": i.id(), "name": i.name(), "description": i.description(),
+            "enabled": i.isEnabled(), "loaded": i.isLoaded(), "installed": i.isInstalled(),
+            "error": i.error(), "popupUrl": i.actionPopupUrl().toString(), "path": i.path(),
+        } for i in self._m.extensions()]
+
+    @staticmethod
+    def _local(path_or_url):
+        return QUrl(path_or_url).toLocalFile() if path_or_url.startswith("file:") else path_or_url
+
+    @Slot(str)
+    def install(self, path_or_url):
+        """Instala de uma pasta descompactada ou de um arquivo .zip/.crx."""
+        if self._m is not None:
+            self._m.installExtension(self._local(path_or_url))
+
+    @Slot(str, bool)
+    def setEnabled(self, ext_id, on):
+        info = self._find(ext_id)
+        if info is not None:
+            self._m.setExtensionEnabled(info, on)
+            self.changed.emit()
+
+    @Slot(str)
+    def remove(self, ext_id):
+        info = self._find(ext_id)
+        if info is None:
+            return
+        if info.isInstalled():
+            self._m.uninstallExtension(info)
+        else:
+            self._m.unloadExtension(info)
+
+
+# --------------------------------------------------- aba anônima
+class Privacy(QObject):
+    """Sessões anônimas descartáveis.
+
+    Cada sessão anônima usa um perfil em memória novo. Quando a última aba anônima
+    fecha, o QML destrói esse perfil (levando cookies, localStorage, IndexedDB,
+    cache, service workers e permissões da sessão) e cria outro limpo; aqui só
+    configuramos o perfil novo e apagamos o que o próprio Konstela gravou.
+    """
+
+    def __init__(self, adblock, notifier):
+        super().__init__()
+        self._adblock = adblock
+        self._notifier = notifier
+        self.permissions = None
+        self.security_log = None
+
+    @Slot(QObject)
+    def setupProfile(self, profile):
+        # Garantia: o perfil anônimo tem de ser descartável (só memória). Se não for, é melhor
+        # fechar do que gravar uma sessão anônima no disco.
+        if not profile.isOffTheRecord():
+            print("Konstela: o perfil anônimo não é off-the-record; encerrando por segurança.", file=sys.stderr)
+            QGuiApplication.exit(3)
+            return
+        configure_profile(profile)
+        profile.setUrlRequestInterceptor(self._adblock)
+        profile.presentNotification.connect(self._notifier.present_private)
+        if self.permissions is not None:
+            self.permissions.setIncognitoProfile(profile)
+
+    @Slot(QObject)
+    def endSession(self, profile):
+        if profile is not None:
+            profile.cookieStore().deleteAllCookies()
+            profile.clearHttpCache()
+        self._notifier.forget_private()
+        self._adblock.forget_private()
+        if self.security_log is not None:
+            self.security_log.forget_private()
+
+
+# ------------------------------------------------------ programas externos
+def open_externally(uri):
+    """Fora do isolamento: xdg-open. Dentro: portal OpenURI do Plasma (o aplicativo abre FORA
+    da caixa de areia do navegador, como deve ser)."""
+    if not os.environ.get("KONSTELA_SANDBOXED"):
+        QProcess.startDetached("xdg-open", [uri])
+        return
+    from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+    msg = QDBusMessage.createMethodCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                        "org.freedesktop.portal.OpenURI", "OpenURI")
+    msg.setArguments(["", uri, {}])
+    QDBusConnection.sessionBus().call(msg, QDBus.CallMode.NoBlock)
+
+
+# ------------------------------------------------------ downloads
+_NAME_SNEAKY = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
+def safe_download_name(name):
+    raw = str(name or "")
+    parts = [p for p in re.split(r"[/\\]", raw) if p not in ("", ".")]
+    traversal = ".." in parts or raw.startswith(("/", "\\", "~")) or len(parts) > 1
+    base = parts[-1] if parts else ""
+    if base == "..":
+        base = ""
+    base = _NAME_SNEAKY.sub("", base).strip().lstrip(".").strip()   # sem arquivo oculto nem disfarce
+    base = base[:200] or "download"
+    return {"name": base, "traversal": traversal, "changed": base != raw}
+
+
+# ------------------------------------------------------ certificados
+class Security(QObject):
+    """Busca os dados do certificado de um site (emissor, validade) para o painel do cadeado.
+
+    A verificação de verdade é feita pelo Chromium ao carregar a página; aqui é só uma
+    consulta separada para mostrar os detalhes, já que o QtWebEngine não expõe o
+    certificado da página carregada.
+    """
+
+    certificateReady = Signal(str, "QVariantMap")     # "host:porta", dados
+    overriddenChanged = Signal()
+    _done = Signal(str, object)
+
+    def __init__(self):
+        super().__init__()
+        self._cache = {}
+        self._overridden = set()          # só na memória: some ao fechar o navegador
+        self._done.connect(self._finish, Qt.QueuedConnection)
+
+    @Property("QVariantList", notify=overriddenChanged)
+    def overridden(self):
+        return sorted(self._overridden)
+
+    @Slot(str, result=bool)
+    def isOverridden(self, host):
+        return host in self._overridden
+
+    @Slot(str, result="QVariantMap")
+    def safeFileName(self, name):
+        """Nome de arquivo baixado → só o nome, sem caminho. {name, traversal, changed}.
+        traversal = o site tentou gravar fora da pasta de Downloads (../, caminho absoluto)."""
+        return safe_download_name(name)
+
+    @Slot(str, str, str, result="QVariantMap")
+    def vetDownload(self, directory, name, expected):
+        """Confere o destino final de um download. O motor separa "../x" em pasta (Downloads/..)
+        e nome (x), então é preciso olhar o caminho inteiro, não só o nome.
+        Devolve {ok, name, raw}: ok=False → o destino sai da pasta de Downloads."""
+        safe = safe_download_name(name)
+        raw = os.path.join(directory or "", name or "")
+        try:
+            base = os.path.realpath(expected)
+            target = os.path.realpath(raw)
+            inside = os.path.commonpath([base, target]) == base and os.path.dirname(target) == base
+        except (ValueError, OSError):
+            inside = False
+        return {"ok": inside and not safe["traversal"], "name": safe["name"], "raw": raw}
+
+    @Slot(str)
+    def markOverridden(self, host):
+        self._overridden.add(host)
+        self.overriddenChanged.emit()
+
+    @Slot()
+    def forgetPrivate(self):
+        """Fim da sessão anônima: esquece as exceções de certificado aceitas nela e os
+        certificados consultados (o cache mistura sites das duas sessões)."""
+        self._overridden = {h for h in self._overridden if not h.startswith("private:")}
+        self._cache.clear()
+        self.overriddenChanged.emit()
+
+    @Slot(str, object)
+    def _finish(self, key, info):
+        self._cache[key] = info
+        self.certificateReady.emit(key, info)
+
+    @staticmethod
+    def _fetch(host, port, verify):
+        ctx = ssl.create_default_context()
+        if not verify:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((host, port), timeout=8) as sock, \
+                ctx.wrap_socket(sock, server_hostname=host) as tls:
+            return tls.getpeercert(binary_form=True), tls.version() or ""
+
+    @staticmethod
+    def _describe(cert, protocol="", verified=False, error=""):
+        first = lambda vals: vals[0] if vals else ""
+        return {
+            "ok": True,
+            "subject": first(cert.subjectInfo(QSslCertificate.SubjectInfo.CommonName)),
+            "issuer": first(cert.issuerInfo(QSslCertificate.SubjectInfo.Organization))
+                      or first(cert.issuerInfo(QSslCertificate.SubjectInfo.CommonName)),
+            "validFrom": cert.effectiveDate().toString("dd/MM/yyyy"),
+            "validTo": cert.expiryDate().toString("dd/MM/yyyy"),
+            "protocol": protocol,
+            "verified": verified,
+            "error": error,
+        }
+
+    @Slot("QVariant", result="QVariantMap")
+    def certFromError(self, error):
+        """Dados do certificado que o PRÓPRIO motor recebeu (cadeia do erro). Uma consulta
+        separada poderia ver outro certificado: um atacante no meio do caminho mostra o
+        verdadeiro a ela e o falso ao navegador, e a tela de aviso pareceria alarme falso."""
+        try:
+            chain = error.certificateChain()
+            if chain:
+                return self._describe(chain[0], error=error.description())
+        except Exception:                 # noqa: BLE001 — sem cadeia: a tela mostra só o erro
+            pass
+        return {}
+
+    @Slot(str, int)
+    def inspect(self, host, port):
+        # Só nomes de host de verdade (nada de "usuário@host", barras ou espaços)
+        if not re.fullmatch(r"[A-Za-z0-9.\-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\]", host or "") or not 0 < int(port) < 65536:
+            return
+        key = f"{host}:{port}"
+        if key in self._cache:
+            self.certificateReady.emit(key, self._cache[key])
+            return
+
+        def work():
+            try:
+                verified, error = True, ""
+                try:
+                    der, protocol = self._fetch(host, port, verify=True)
+                except ssl.SSLCertVerificationError as exc:
+                    # Sem verificação só para conseguir ler e mostrar o certificado recusado.
+                    verified, error = False, exc.verify_message or str(exc)
+                    der, protocol = self._fetch(host, port, verify=False)
+                cert = QSslCertificate(der, QSsl.EncodingFormat.Der)
+                first = lambda vals: vals[0] if vals else ""
+                info = {
+                    "ok": True,
+                    "subject": first(cert.subjectInfo(QSslCertificate.SubjectInfo.CommonName)),
+                    "issuer": first(cert.issuerInfo(QSslCertificate.SubjectInfo.Organization))
+                              or first(cert.issuerInfo(QSslCertificate.SubjectInfo.CommonName)),
+                    "validFrom": cert.effectiveDate().toString("dd/MM/yyyy"),
+                    "validTo": cert.expiryDate().toString("dd/MM/yyyy"),
+                    "protocol": protocol,
+                    "verified": verified,
+                    "error": error,
+                }
+            except Exception as exc:              # noqa: BLE001
+                info = {"ok": False, "error": str(exc)}
+            self._done.emit(key, info)
+
+        threading.Thread(target=work, daemon=True, name="cert-inspect").start()
+
+
+# ------------------------------------------------------ permissões
+PERMISSION_LABELS = {
+    QWebEnginePermission.PermissionType.MediaAudioCapture: ("Microfone", "audio-input-microphone"),
+    QWebEnginePermission.PermissionType.MediaVideoCapture: ("Câmera", "camera-web"),
+    QWebEnginePermission.PermissionType.MediaAudioVideoCapture: ("Câmera e microfone", "camera-web"),
+    QWebEnginePermission.PermissionType.DesktopVideoCapture: ("Compartilhar tela", "video-display"),
+    QWebEnginePermission.PermissionType.DesktopAudioVideoCapture: ("Compartilhar tela e áudio", "video-display"),
+    QWebEnginePermission.PermissionType.Notifications: ("Notificações", "preferences-desktop-notification"),
+    QWebEnginePermission.PermissionType.Geolocation: ("Localização", "mark-location"),
+    QWebEnginePermission.PermissionType.ClipboardReadWrite: ("Área de transferência", "edit-paste"),
+    QWebEnginePermission.PermissionType.MouseLock: ("Capturar o mouse", "input-mouse"),
+    QWebEnginePermission.PermissionType.LocalFontsAccess: ("Fontes instaladas", "preferences-desktop-font"),
+}
+MEDIA_TYPES = {
+    QWebEnginePermission.PermissionType.MediaAudioCapture,
+    QWebEnginePermission.PermissionType.MediaVideoCapture,
+    QWebEnginePermission.PermissionType.MediaAudioVideoCapture,
+    QWebEnginePermission.PermissionType.DesktopVideoCapture,
+    QWebEnginePermission.PermissionType.DesktopAudioVideoCapture,
+}
+
+
+PERMISSION_KEYS = {t: t.name for t in PERMISSION_LABELS}
+CAMERA_TYPES = {QWebEnginePermission.PermissionType.MediaVideoCapture,
+                QWebEnginePermission.PermissionType.MediaAudioVideoCapture}
+MIC_TYPES = {QWebEnginePermission.PermissionType.MediaAudioCapture,
+             QWebEnginePermission.PermissionType.MediaAudioVideoCapture}
+SCREEN_TYPES = {QWebEnginePermission.PermissionType.DesktopVideoCapture,
+                QWebEnginePermission.PermissionType.DesktopAudioVideoCapture}
+
+
+def _ptype(value):
+    try:
+        return QWebEnginePermission.PermissionType(int(value))
+    except (ValueError, TypeError):
+        return None
+
+
+class Permissions(QObject):
+    """Permissões dos sites, com as decisões guardadas pelo PRÓPRIO Konstela (não pelo motor).
+
+    • Decisões: "sempre permitir" e "bloquear" ficam em permissions.json (perfil normal) ou só na
+      memória (sessão anônima). "Desta vez" vale até a aba recarregar, sair do site ou fechar.
+    • O motor guarda as concessões só na memória e só enquanto há uma aba do site aberta. Câmera,
+      microfone e tela NUNCA são liberados de antemão: todo uso passa por um pedido que o
+      Konstela vê — é isso que mantém o indicador de captura sempre correto.
+    • Revogar (indicador → "Desligar") encerra a captura na hora: o motor derruba as faixas ativas.
+    """
+
+    changed = Signal()
+    liveChanged = Signal()
+    # Câmera/microfone/tela são permissões "transitórias" no QtWebEngine: o perfil não as
+    # enxerga (queryPermission devolve inválida). Só o objeto do pedido, guardado pela aba,
+    # consegue revogá-las — então as janelas recebem este sinal e revogam nas abas delas.
+    dropRequested = Signal(bool, str, "QVariantList")      # anônima, origem, [tipos]
+
+    def __init__(self, profile, data_dir: Path):
+        super().__init__()
+        self._profile = profile
+        self._incognito = None
+        self._file = data_dir / "permissions.json"
+        self._rules = self._load()               # {origem: {TipoPermissao: "grant"|"deny"}}
+        self._private_rules = {}
+        self._tabs = {}                          # id da aba → (anônima, origem)
+        self._live = {}                          # (anônima, origem) → {TipoPermissao: "once"|"always"}
+        self._once_tab = {}                      # (anônima, origem, tipo) → id da aba que pediu "desta vez"
+        self._migrate_and_switch()
+
+    # ---- arquivo
+    def _load(self):
+        try:
+            data = json.loads(self._file.read_text())
+        except (OSError, ValueError):
+            return {}
+        out = {}
+        if isinstance(data, dict):
+            for origin, rules in data.items():
+                if isinstance(origin, str) and isinstance(rules, dict):
+                    ok = {k: v for k, v in rules.items()
+                          if k in PERMISSION_KEYS.values() and v in ("grant", "deny")}
+                    if ok:
+                        out[origin] = ok
+        return out
+
+    def _save(self):
+        tmp = self._file.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(self._rules, f, indent=1, sort_keys=True)
+        os.replace(tmp, self._file)
+
+    def _migrate_and_switch(self):
+        """Traz as respostas que o motor tinha gravado no disco e passa o motor a guardar só na
+        memória. Concessões antigas de câmera/microfone/tela NÃO são trazidas: voltam a perguntar."""
+        changed = False
+        try:
+            for p in self._profile.listAllPermissions():
+                if not p.isValid():
+                    continue
+                t, origin = p.permissionType(), p.origin().toString().rstrip("/")
+                key = PERMISSION_KEYS.get(t)
+                if key and p.state() == QWebEnginePermission.State.Denied:
+                    self._rules.setdefault(origin, {})[key] = "deny"
+                    changed = True
+                elif key and p.state() == QWebEnginePermission.State.Granted and t not in MEDIA_TYPES:
+                    self._rules.setdefault(origin, {})[key] = "grant"
+                    changed = True
+                p.reset()
+        except Exception as exc:         # migração é melhor-esforço
+            print("Konstela: migração de permissões:", exc, file=sys.stderr)
+        if changed:
+            self._save()
+        self._profile.setPersistentPermissionsPolicy(type(self._profile).PersistentPermissionsPolicy.StoreInMemory)
+        # Respostas guardadas que podem valer de antemão: bloqueios e notificações/etc. (nunca captura)
+        for origin, rules in self._rules.items():
+            for key, decision in rules.items():
+                t = getattr(QWebEnginePermission.PermissionType, key, None)
+                if t is None or (decision == "grant" and t in MEDIA_TYPES):
+                    continue
+                q = self._profile.queryPermission(QUrl(origin), t)
+                if q.isValid():
+                    q.grant() if decision == "grant" else q.deny()
+
+    def setIncognitoProfile(self, profile):
+        self._incognito = profile
+        self._private_rules = {}
+        self._live = {k: v for k, v in self._live.items() if not k[0]}
+        self._tabs = {k: v for k, v in self._tabs.items() if not v[0]}
+        self._once_tab = {k: v for k, v in self._once_tab.items() if not k[0]}
+        self.liveChanged.emit()
+        self.changed.emit()
+
+    def _rules_for(self, private):
+        return self._private_rules if private else self._rules
+
+    # ---- decisões
+    @Slot(str, int, bool, result=str)
+    def decision(self, origin, ptype, private):
+        t = _ptype(ptype)
+        key = PERMISSION_KEYS.get(t)
+        return self._rules_for(private).get(origin.rstrip("/"), {}).get(key, "") if key else ""
+
+    @Slot(str, int, bool, str, str)
+    def granted(self, origin, ptype, private, mode, tab_id):
+        """A interface concedeu um pedido. mode: "once" ou "always"."""
+        t = _ptype(ptype)
+        key = PERMISSION_KEYS.get(t)
+        if not key:
+            return
+        origin = origin.rstrip("/")
+        if mode == "always":
+            self._rules_for(private).setdefault(origin, {})[key] = "grant"
+            if not private:
+                self._save()
+            self.changed.emit()
+        else:
+            self._once_tab[(private, origin, t)] = tab_id
+        self._live.setdefault((private, origin), {})[t] = mode
+        self.liveChanged.emit()
+
+    @Slot(str, int, bool)
+    def denied(self, origin, ptype, private):
+        key = PERMISSION_KEYS.get(_ptype(ptype))
+        if not key:
+            return
+        self._rules_for(private).setdefault(origin.rstrip("/"), {})[key] = "deny"
+        if not private:
+            self._save()
+        self.changed.emit()
+
+    # ---- concessões vivas no motor
+    def _reset(self, private, origin, t):
+        profile = self._incognito if private else self._profile
+        if profile is not None:
+            q = profile.queryPermission(QUrl(origin), t)
+            if q.isValid():
+                q.reset()
+
+    def _drop_live(self, private, origin, types=None):
+        live = self._live.get((private, origin), {})
+        dropped = []
+        for t in list(live):
+            if types is None or t in types:
+                if t not in MEDIA_TYPES:
+                    self._reset(private, origin, t)
+                dropped.append(int(t.value))
+                live.pop(t, None)
+                self._once_tab.pop((private, origin, t), None)
+        if not live:
+            self._live.pop((private, origin), None)
+        # As abas revogam pelos objetos de pedido que guardaram (inclusive tipos ainda não
+        # registrados aqui, por garantia): é isso que encerra câmera e microfone na hora.
+        want = [int(t.value) for t in (types if types is not None else MEDIA_TYPES)]
+        self.dropRequested.emit(private, origin, sorted(set(dropped + want)))
+        self.liveChanged.emit()
+
+    @Slot(str, str, bool)
+    def hold(self, tab_id, origin, private):
+        """A aba passou a mostrar este site (origem vazia = página em branco/interna)."""
+        old = self._tabs.get(tab_id)
+        self._tabs[tab_id] = (private, origin.rstrip("/"))
+        if old and old != self._tabs[tab_id]:
+            self._release_origin(tab_id, *old)
+
+    @Slot(str)
+    def navigated(self, tab_id):
+        """A aba começou a carregar uma página (inclusive recarregar): "desta vez" acabou."""
+        for (private, origin, t), owner in list(self._once_tab.items()):
+            if owner == tab_id:
+                self._drop_live(private, origin, {t})
+
+    @Slot(str)
+    def release(self, tab_id):
+        old = self._tabs.pop(tab_id, None)
+        if old:
+            self._release_origin(tab_id, *old)
+
+    def _release_origin(self, tab_id, private, origin):
+        for (p, o, t), owner in list(self._once_tab.items()):
+            if owner == tab_id:
+                self._drop_live(p, o, {t})
+        # Nenhuma aba do site aberta: o motor esquece tudo o que tinha concedido a ele
+        if not any(v == (private, origin) for v in self._tabs.values()) and (private, origin) in self._live:
+            self._drop_live(private, origin)
+
+    @Slot(str, bool)
+    def blockMedia(self, origin, private):
+        """Bloqueia câmera, microfone e tela para o site (regra salva)."""
+        origin = origin.rstrip("/")
+        rules = self._rules_for(private).setdefault(origin, {})
+        for t in MEDIA_TYPES:
+            rules[PERMISSION_KEYS[t]] = "deny"
+            profile = self._incognito if private else self._profile
+            if profile is not None:
+                q = profile.queryPermission(QUrl(origin), t)
+                if q.isValid():
+                    q.deny()
+        if not private:
+            self._save()
+        self.changed.emit()
+
+    @Slot(str, int, bool)
+    def resetEngine(self, origin, ptype, private):
+        """Esquece no motor uma resposta "só agora" (o site pode voltar a perguntar)."""
+        t = _ptype(ptype)
+        if t is not None:
+            self._reset(private, origin.rstrip("/"), t)
+
+    @Slot(str, bool)
+    def stop(self, origin, private):
+        """Indicador → "Desligar": encerra câmera, microfone e tela do site agora."""
+        self._drop_live(private, origin.rstrip("/"), MEDIA_TYPES)
+
+    @Property("QVariantList", notify=liveChanged)
+    def live(self):
+        out = []
+        for (private, origin), types in self._live.items():
+            out.append({"origin": origin, "private": private,
+                        "camera": any(t in CAMERA_TYPES for t in types),
+                        "mic": any(t in MIC_TYPES for t in types),
+                        "screen": any(t in SCREEN_TYPES for t in types),
+                        "always": any(m == "always" for m in types.values())})
+        return out
+
+    @Slot(str, bool, result="QVariantMap")
+    def liveFor(self, origin, private):
+        for item in self.live:
+            if item["origin"] == origin.rstrip("/") and item["private"] == private:
+                return item
+        return {}
+
+    # ---- lista para a interface (painel do cadeado e barra lateral)
+    @Property("QVariantList", notify=changed)
+    def items(self):
+        out = []
+        for private, rules in ((False, self._rules), (True, self._private_rules)):
+            for origin, kinds in rules.items():
+                for key, decision in kinds.items():
+                    t = getattr(QWebEnginePermission.PermissionType, key, None)
+                    if t is None:
+                        continue
+                    label, icon = PERMISSION_LABELS.get(t, ("Outro recurso", "dialog-question"))
+                    out.append({"origin": origin, "type": int(t.value), "label": label, "icon": icon,
+                                "granted": decision == "grant", "media": t in MEDIA_TYPES, "private": private})
+        return sorted(out, key=lambda x: (x["origin"], x["label"]))
+
+    @Slot()
+    def refresh(self):
+        self.changed.emit()
+
+    @Slot(str, int, str)
+    def set(self, origin, ptype, action):
+        """action: "grant", "deny" ou "reset" (esquecer: o site volta a perguntar)."""
+        t = _ptype(ptype)
+        key = PERMISSION_KEYS.get(t)
+        if not key:
+            return
+        origin = origin.rstrip("/")
+        for private in (False, True):
+            rules = self._rules_for(private)
+            if origin not in rules or key not in rules[origin]:
+                continue
+            if action == "reset":
+                rules[origin].pop(key)
+                if not rules[origin]:
+                    rules.pop(origin)
+            elif action in ("grant", "deny"):
+                rules[origin][key] = action
+            # Qualquer mudança derruba a concessão viva (deixar de permitir corta a câmera na hora)
+            if action != "grant":
+                self._drop_live(private, origin, {t})
+            profile = self._incognito if private else self._profile
+            if profile is not None and not (action == "grant" and t in MEDIA_TYPES):
+                q = profile.queryPermission(QUrl(origin), t)
+                if q.isValid():
+                    {"grant": q.grant, "deny": q.deny, "reset": q.reset}[action]()
+        self._save()
+        self.changed.emit()
+
+    def forgetAll(self):
+        """Apagar dados → permissões: esquece todas as respostas (e corta o que estiver ligado)."""
+        for (private, origin) in list(self._live):
+            self._drop_live(private, origin)
+        for private in (False, True):
+            for origin, kinds in self._rules_for(private).items():
+                for key in kinds:
+                    t = getattr(QWebEnginePermission.PermissionType, key, None)
+                    profile = self._incognito if private else self._profile
+                    if t is not None and profile is not None:
+                        q = profile.queryPermission(QUrl(origin), t)
+                        if q.isValid():
+                            q.reset()
+        self._rules, self._private_rules = {}, {}
+        self._save()
+        self.changed.emit()
+
+    @Slot()
+    def revokeAllMedia(self):
+        """Esquece câmera, microfone e captura de tela de todos os sites (e corta o que estiver ligado)."""
+        for private in (False, True):
+            rules = self._rules_for(private)
+            for origin in list(rules):
+                for key in list(rules[origin]):
+                    t = getattr(QWebEnginePermission.PermissionType, key, None)
+                    if t in MEDIA_TYPES:
+                        rules[origin].pop(key)
+                if not rules[origin]:
+                    rules.pop(origin)
+        for (private, origin) in list(self._live):
+            self._drop_live(private, origin, MEDIA_TYPES)
+        self._save()
+        self.changed.emit()
+
+
+class CaptureMonitor(QObject):
+    """Confere no SISTEMA (não na página) se câmera e microfone estão de fato em uso pelos
+    processos do motor web: /dev/video* abertos e fluxos de captura no PipeWire/PulseAudio.
+    Só roda enquanto algum site tem captura liberada."""
+
+    changed = Signal()
+
+    def __init__(self, permissions):
+        super().__init__()
+        self._permissions = permissions
+        self._camera = False
+        self._mic = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(1500)
+        self._timer.timeout.connect(self._poll)
+        permissions.liveChanged.connect(self._update_running)
+
+    def _update_running(self):
+        want = any(i["camera"] or i["mic"] for i in self._permissions.live)
+        if want and not self._timer.isActive():
+            self._timer.start()
+            QTimer.singleShot(400, self._poll)
+        elif not want and self._timer.isActive():
+            self._timer.stop()
+            self._set(False, False)
+
+    @staticmethod
+    def _descendants():
+        pids, todo = set(), [os.getpid()]
+        while todo:
+            pid = todo.pop()
+            pids.add(pid)
+            try:
+                for task in os.listdir(f"/proc/{pid}/task"):
+                    with open(f"/proc/{pid}/task/{task}/children") as f:
+                        todo.extend(int(c) for c in f.read().split() if int(c) not in pids)
+            except OSError:
+                pass
+        return pids
+
+    def _poll(self):
+        pids = self._descendants()
+        camera = False
+        for pid in pids:
+            try:
+                for fd in os.listdir(f"/proc/{pid}/fd"):
+                    if os.readlink(f"/proc/{pid}/fd/{fd}").startswith("/dev/video"):
+                        camera = True
+                        break
+            except OSError:
+                continue
+            if camera:
+                break
+        mic = False
+        try:
+            out = subprocess.run(["pactl", "-f", "json", "list", "source-outputs"], capture_output=True,
+                                 text=True, timeout=1).stdout
+            for so in json.loads(out or "[]"):
+                props = so.get("properties", {})
+                try:
+                    pid = int(props.get("application.process.id", "0"))
+                except ValueError:
+                    pid = 0
+                if pid in pids:
+                    mic = True
+                    break
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        self._set(camera, mic)
+
+    def _set(self, camera, mic):
+        if (camera, mic) != (self._camera, self._mic):
+            self._camera, self._mic = camera, mic
+            self.changed.emit()
+
+    @Property(bool, notify=changed)
+    def cameraActive(self):
+        return self._camera
+
+    @Property(bool, notify=changed)
+    def micActive(self):
+        return self._mic
+
+
+# ------------------------------------------------------ registro de segurança
+class SecurityLog(QObject):
+    """Eventos de segurança detectados (campo de senha escondido, download para fora da pasta…).
+    Os da sessão anônima ficam só na memória e somem quando ela termina."""
+
+    changed = Signal()
+    MAX = 300
+
+    def __init__(self, data_dir: Path):
+        super().__init__()
+        self._file = data_dir / "security-log.json"
+        self._private = []
+        try:
+            data = json.loads(self._file.read_text())
+            self._events = [e for e in data if isinstance(e, dict)][-self.MAX:] if isinstance(data, list) else []
+        except (OSError, ValueError):
+            self._events = []
+
+    def _save(self):
+        tmp = self._file.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(self._events[-self.MAX:], f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self._file)
+
+    @Slot("QVariantMap", bool, result=str)
+    def report(self, event, private):
+        """event: {kind, severity, title, host, url, summary, details}. Devolve o horário."""
+        stamp = time.strftime("%d/%m/%Y %H:%M:%S")
+        clean = {k: str(event.get(k, ""))[:2000] for k in ("kind", "severity", "title", "host", "url", "summary", "details")}
+        clean["time"] = stamp
+        clean["private"] = bool(private)
+        if private:
+            self._private.append(clean)
+            self._private = self._private[-self.MAX:]
+        else:
+            self._events.append(clean)
+            self._events = self._events[-self.MAX:]
+            self._save()
+        self.changed.emit()
+        print(f"Konstela [segurança] {clean['severity']} {clean['kind']} {clean['host']}: {clean['title']}", file=sys.stderr)
+        return stamp
+
+    @Property("QVariantList", notify=changed)
+    def events(self):
+        return list(reversed(self._events + self._private))
+
+    @Slot()
+    def clear(self):
+        self._events = []
+        self._private = []
+        self._save()
+        self.changed.emit()
+
+    def forget_private(self):
+        self._private = []
+        self.changed.emit()
+
+
+# ------------------------------------------------------- notificações
+class Notifier(QObject):
+    """Notificações dos sites (ex.: WhatsApp) no Plasma via notify-send."""
+
+    activated = Signal(str)     # origem do site, para focar a aba certa
+
+    def __init__(self, cache_dir: Path):
+        super().__init__()
+        self._cache = cache_dir
+        self._cache.mkdir(parents=True, exist_ok=True)
+        self._live = {}
+        self._private_dir = None
+        self._private_files = set()
+
+    MAX_LIVE = 10              # notificações abertas ao mesmo tempo (todas)
+    MAX_PER_SITE = 3           # por site: um site não inunda a tela nem abre processos sem fim
+
+    def _private_folder(self):
+        """Pasta só nossa em tmpfs (XDG_RUNTIME_DIR). Sem ela, uma pasta temporária criada com
+        nome aleatório e permissão 0700: nunca um caminho fixo em /tmp que outro usuário crie antes."""
+        if self._private_dir is not None:
+            return self._private_dir
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        folder = None
+        if runtime and Path(runtime).is_dir():
+            folder = Path(runtime) / "konstela-private"
+            try:
+                folder.mkdir(mode=0o700, exist_ok=True)
+                st = folder.stat()
+                if st.st_uid != os.getuid() or (st.st_mode & 0o077):
+                    folder = None
+            except OSError:
+                folder = None
+        if folder is None:
+            import tempfile
+            folder = Path(tempfile.mkdtemp(prefix="konstela-private-"))
+        self._private_dir = folder
+        return folder
+
+    def present_private(self, notification):
+        """Notificação de aba anônima: ícone só na memória (tmpfs) e fora do histórico do Plasma."""
+        self.present(notification, private=True)
+
+    def forget_private(self):
+        for path in list(self._private_files):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        self._private_files.clear()
+
+    def present(self, notification, private=False):
+        origin = notification.origin().toString()
+        same = sum(1 for _, n in self._live.values() if n.origin().toString() == origin)
+        if len(self._live) >= self.MAX_LIVE or same >= self.MAX_PER_SITE:
+            notification.close()                  # excesso: descarta em silêncio
+            return
+        icon_arg = APP_ID
+        img = notification.icon()
+        if not img.isNull():
+            if private:
+                folder = self._private_folder()
+                path = folder / f"notif-{secrets.token_hex(8)}.png"
+            else:
+                # Um ícone por site (nome estável): não se acumula a cada execução
+                folder = self._cache
+                digest = hashlib.sha1(notification.origin().host().encode()).hexdigest()[:16]
+                path = folder / f"notif-{digest}.png"
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if img.save(str(path)):
+                icon_arg = str(path)
+                if private:
+                    self._private_files.add(path)
+
+        proc = QProcess(self)
+        key = id(proc)
+        self._live[key] = (proc, notification)
+        notification.show()
+
+        def finished(*_):
+            _, notif = self._live.pop(key, (None, None))
+            out = bytes(proc.readAllStandardOutput()).decode().strip()
+            if notif is not None:
+                if out == "default":
+                    notif.click()
+                    self.activated.emit(notif.origin().toString())
+                else:
+                    notif.close()
+            proc.deleteLater()
+
+        proc.finished.connect(finished)
+        proc.start("notify-send", [
+            "--app-name", APP_NAME,
+            "--icon", icon_arg,
+            "--action=default=Abrir",
+            "--wait",
+            *(["--transient"] if private else []),   # anônima: não fica no histórico de notificações
+            "--",                                   # o que vem depois é texto, nunca opção
+            html.escape(notification.title() or notification.origin().host(), quote=False),
+            html.escape(notification.message(), quote=False),
+        ])
+
+
+# --------------------------------------------------------------- perfil
+def configure_profile(profile):
+    """Ajustes que o QML não cobre: identidade de Chrome, idioma, downloads."""
+    # Sem client hints (Sec-CH-UA…): menos dados para rastreamento em todo site e nenhum cabeçalho
+    # de Chromium no login do Google, onde o Konstela se apresenta como Firefox.
+    try:
+        profile.clientHints().setAllClientHintsEnabled(False)
+    except AttributeError:
+        pass
+    chromium = qWebEngineChromiumVersion()          # ex.: "140.0.7339.264"
+    major = chromium.split(".")[0]
+    # O WhatsApp Web e outros sites bloqueiam navegadores que se identificam como QtWebEngine.
+    profile.setHttpUserAgent(
+        f"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36")
+    hints = profile.clientHints()
+    hints.setFullVersionList({"Google Chrome": chromium, "Chromium": chromium, "Not=A?Brand": "24.0.0.0"})
+    hints.setFullVersion(chromium)
+    profile.setHttpAcceptLanguage(accept_language())
+    profile.setDownloadPath(QStandardPaths.writableLocation(QStandardPaths.DownloadLocation))
+
+
+def migrate_old_data(data_dir: Path):
+    """Traz favoritos, histórico e o perfil (logins) da versão “navegador-kde”."""
+    generic = Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation))
+    old = generic / "navegador-kde" / "navegador-kde"
+    if data_dir.exists() or not old.exists():
+        return
+    data_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(old), str(data_dir))
+    old_profile = data_dir / "QtWebEngine" / "navegador-kde"
+    if old_profile.exists():
+        old_profile.rename(data_dir / "QtWebEngine" / APP_ID)
+    shutil.rmtree(old.parent, ignore_errors=True)
+    cache = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation))
+    shutil.rmtree(cache / "navegador-kde", ignore_errors=True)
+
+
+# ------------------------------------------------------ apagar dados
+# Pastas do perfil do Chromium com dados dos sites (localStorage, IndexedDB, service workers…)
+SITE_DATA_DIRS = ("Local Storage", "Session Storage", "IndexedDB", "Service Worker", "databases",
+                  "File System", "blob_storage", "WebStorage", "shared_proto_db", "Shared Dictionary",
+                  "SharedStorage", "Storage", "GPUCache", "DawnWebGPUCache", "DawnGraphiteCache")
+COOKIE_FILES = ("Cookies", "Cookies-journal", "Trust Tokens", "Trust Tokens-journal",
+                "Network Persistent State", "TransportSecurity", "Reporting and NEL",
+                "Reporting and NEL-journal")
+# Histórico interno do Chromium (o do Konstela é o history.json): sem apagar estes, as URLs
+# visitadas continuariam no disco depois de "apagar histórico".
+HISTORY_FILES = ("History", "History-journal", "Favicons", "Favicons-journal", "Visited Links",
+                 "Top Sites", "Top Sites-journal", "Shortcuts", "Shortcuts-journal",
+                 "Network Action Predictor", "Network Action Predictor-journal")
+
+
+def wipe_profile_files(storage: Path, cache: Path, cookies=False, site_data=False, http_cache=False,
+                       history=False):
+    """Apaga arquivos do perfil com o motor parado (na saída ou antes de ele iniciar)."""
+    if history:
+        for name in HISTORY_FILES:
+            try:
+                (storage / name).unlink()
+            except OSError:
+                pass
+    if site_data:
+        for name in SITE_DATA_DIRS:
+            shutil.rmtree(storage / name, ignore_errors=True)
+    if cookies:
+        for name in COOKIE_FILES:
+            try:
+                (storage / name).unlink()
+            except OSError:
+                pass
+    if http_cache:
+        shutil.rmtree(cache, ignore_errors=True)
+
+
+class DataCleaner(QObject):
+    """Apagar dados de navegação: agora (com período) ou sempre ao fechar o navegador."""
+
+    done = Signal(str)
+
+    def __init__(self, store, profile, passwords, permissions, data_dir: Path):
+        super().__init__()
+        self._store, self._profile = store, profile
+        self._passwords, self._permissions = passwords, permissions
+        self._pending = data_dir / "wipe-pending.json"
+
+    def storage(self):
+        return Path(self._profile.persistentStoragePath())
+
+    def cache(self):
+        return Path(self._profile.cachePath())
+
+    @Slot("QVariantMap", result=bool)
+    def clear(self, o):
+        """o = {hours (0 = tudo), history, cookies, cache, siteData, permissions, passwords}."""
+        hours = float(o.get("hours", 0) or 0)
+        since = time.time() - hours * 3600 if hours > 0 else 0
+        done = []
+        if o.get("history"):
+            self._store.clearHistorySince(since)
+            done.append("histórico")
+        if o.get("cookies"):
+            self._profile.cookieStore().deleteAllCookies()
+            done.append("cookies")
+        if o.get("cache"):
+            self._profile.clearHttpCache()
+            done.append("cache")
+        if o.get("permissions"):
+            self._permissions.forgetAll()
+            done.append("permissões")
+        if o.get("passwords"):
+            self._passwords.resetAll()
+            done.append("senhas")
+        restart = False
+        if o.get("history"):
+            # O histórico interno do Chromium fica aberto pelo motor: some ao reiniciar
+            self._mark_pending({"history": True})
+            restart = True
+        if o.get("siteData"):
+            # O Chromium mantém esses arquivos abertos: apaga ao reiniciar o navegador.
+            self._mark_pending({"siteData": True, "cookies": bool(o.get("cookies"))})
+            restart = True
+            done.append("dados dos sites (ao reiniciar)")
+        self.done.emit(("Apagado: " + ", ".join(done)) if done else "Nada selecionado")
+        return restart
+
+    def _mark_pending(self, opts):
+        cur = {}
+        try:
+            cur = json.loads(self._pending.read_text())
+        except (OSError, ValueError):
+            pass
+        cur.update({k: v or cur.get(k, False) for k, v in opts.items()})
+        write_private(self._pending, json.dumps(cur))
+
+    restart_requested = False
+
+    @Slot()
+    def restart(self):
+        # Reinicia no MESMO processo (os.execv no fim do main): dentro do isolamento, um processo
+        # filho morreria junto com este.
+        DataCleaner.restart_requested = True
+        QGuiApplication.quit()
+
+    # ---- ao fechar
+    def on_quit(self):
+        """Chamado no aboutToQuit: histórico agora; arquivos depois que o motor parar."""
+        c = self._store.clearOnExit
+        if not c.get("enabled"):
+            return
+        if c.get("history"):
+            self._store.clearHistorySince(0)
+        if c.get("cookies"):
+            self._profile.cookieStore().deleteAllCookies()
+        self._mark_pending({"cookies": c.get("cookies"), "siteData": c.get("siteData"), "cache": c.get("cache"),
+                            "history": c.get("history")})
+
+    @staticmethod
+    def wipe_pending(data_dir: Path, keep=False):
+        """Antes de o motor iniciar (e logo após ele parar): apaga o que ficou marcado."""
+        f = data_dir / "wipe-pending.json"
+        try:
+            opts = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return
+        storage = data_dir / "QtWebEngine" / APP_ID
+        cache = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / "QtWebEngine" / APP_ID
+        wipe_profile_files(storage, cache, cookies=opts.get("cookies", False),
+                           site_data=opts.get("siteData", False), http_cache=opts.get("cache", False),
+                           history=opts.get("history", False))
+        if opts.get("history"):            # ícones das notificações também revelam os sites
+            for icon in Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)).glob("notif-*.png"):
+                icon.unlink(missing_ok=True)
+        if not keep:
+            f.unlink(missing_ok=True)
+
+
+# ----------------------------------------------------------------- janelas
+# ------------------------------------------------------ memória
+class ResourceMonitor(QObject):
+    """Mede a memória e diz quando ela está apertada. Considera o sistema (MemAvailable) e,
+    se o Konstela roda num cgroup com limite (ex.: systemd-run -p MemoryMax=…), o limite dele.
+    pressure: 0 = folgada; 1 = apertada (descarta uma aba parada por vez); 2 = crítica (todas)."""
+
+    changed = Signal()
+    freeRequested = Signal()
+
+    LOW, CRITICAL, MARGIN = 0.20, 0.10, 0.05        # fração livre; MARGIN evita liga/desliga
+    # PSI (pressure stall information): % do tempo em que programas ficaram parados esperando
+    # memória nos últimos 10 s. Acusa o aperto de verdade (o sistema já sofrendo para achar
+    # memória), cedo e sem confundir com cache de disco.
+    PSI_SOME, PSI_FULL, PSI_FULL_CRITICAL = 10.0, 2.0, 10.0
+
+    def __init__(self):
+        super().__init__()
+        self._pressure = 0
+        self._ratio = 1.0
+        self._avail = self._total = self._mine = 0
+        self._ticks = 0
+        self._timer = QTimer(self, interval=5000)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start()
+        self._poll()
+
+    @staticmethod
+    def _meminfo():
+        info = {}
+        try:
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    k, _, v = line.partition(":")
+                    info[k] = int(v.split()[0]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
+        return info.get("MemTotal", 0), info.get("MemAvailable", 0)
+
+    @staticmethod
+    def _cgroup():
+        """(limite, uso) do cgroup do Konstela, se houver limite."""
+        try:
+            with open("/proc/self/cgroup") as f:
+                path = next((l.split("::", 1)[1].strip() for l in f if l.startswith("0::")), None)
+            if path is None:
+                return None
+            base = Path("/sys/fs/cgroup") / path.lstrip("/")
+            limit = (base / "memory.max").read_text().strip()
+            if limit == "max":
+                return None
+            return int(limit), int((base / "memory.current").read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _psi(path):
+        """(some avg10, full avg10) de um arquivo de pressão, ou None."""
+        try:
+            out = {}
+            with open(path) as f:
+                for line in f:
+                    kind, *fields = line.split()
+                    out[kind] = float(dict(x.split("=") for x in fields)["avg10"])
+            return out.get("some", 0.0), out.get("full", 0.0)
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def _cgroup_dir(self):
+        try:
+            with open("/proc/self/cgroup") as f:
+                path = next((l.split("::", 1)[1].strip() for l in f if l.startswith("0::")), None)
+            return Path("/sys/fs/cgroup") / path.lstrip("/") if path else None
+        except OSError:
+            return None
+
+    def _poll(self):
+        total, avail = self._meminfo()
+        ratio = avail / total if total else 1.0
+        cg = self._cgroup()
+        if cg:
+            limit, used = cg
+            ratio = min(ratio, max(0, limit - used) / limit)
+            avail, total = min(avail, max(0, limit - used)), min(total, limit) if total else limit
+        level = 2 if ratio < self.CRITICAL else 1 if ratio < self.LOW else 0
+        # Pressão medida pelo kernel: do sistema e, com limite próprio, do cgroup do Konstela
+        psi = [self._psi("/proc/pressure/memory")]
+        if cg and (d := self._cgroup_dir()):
+            psi.append(self._psi(d / "memory.pressure"))
+        some = max((p[0] for p in psi if p), default=0.0)
+        full = max((p[1] for p in psi if p), default=0.0)
+        self._psi_some = some
+        if ratio < 0.5:                     # com metade da memória livre, espera é de outra coisa
+            if full >= self.PSI_FULL_CRITICAL:
+                level = 2
+            elif some >= self.PSI_SOME or full >= self.PSI_FULL:
+                level = max(level, 1)
+        if level < self._pressure:          # só alivia com folga
+            if ratio < (self.CRITICAL if self._pressure == 2 else self.LOW) + self.MARGIN:
+                level = self._pressure
+        self._ticks += 1
+        if self._ticks % 3 == 1:            # uso do próprio Konstela: a cada 15 s
+            self._mine = self._konstela_rss()
+        # Memória começando a apertar: confere a cada 2 s (com folga, a cada 5 s)
+        self._timer.setInterval(2000 if ratio < self.LOW + self.MARGIN or some > 1 else 5000)
+        if (level, avail // 2**20, total // 2**20) != (self._pressure, self._avail // 2**20, self._total // 2**20):
+            self._pressure, self._avail, self._total, self._ratio = level, avail, total, ratio
+            self.changed.emit()
+
+    @staticmethod
+    def _konstela_rss():
+        """Memória do Konstela e de todos os processos do motor. PSS (o compartilhado é dividido
+        entre os processos, como no Monitor do Sistema); sem acesso a ele, a residente (RSS)."""
+        page = os.sysconf("SC_PAGE_SIZE")
+        total = 0
+        for pid in CaptureMonitor._descendants():
+            try:
+                with open(f"/proc/{pid}/smaps_rollup") as f:
+                    total += next(int(l.split()[1]) * 1024 for l in f if l.startswith("Pss:"))
+                continue
+            except (OSError, ValueError, IndexError, StopIteration):
+                pass
+            try:
+                with open(f"/proc/{pid}/statm") as f:
+                    total += int(f.read().split()[1]) * page
+            except (OSError, ValueError, IndexError):
+                pass
+        return total
+
+    @Property(int, notify=changed)
+    def pressure(self):
+        return self._pressure
+
+    @Property(int, notify=changed)
+    def availableMB(self):
+        return self._avail // 2**20
+
+    @Property(int, notify=changed)
+    def totalMB(self):
+        return self._total // 2**20
+
+    @Property(int, notify=changed)
+    def konstelaMB(self):
+        return self._mine // 2**20
+
+    @Slot()
+    def refresh(self):
+        self._mine = self._konstela_rss()
+        self._ticks = 1
+        self.changed.emit()
+
+    @Slot()
+    def freeNow(self):
+        self.freeRequested.emit()
+
+    # ---- gerenciador de tarefas
+    @staticmethod
+    def _proc_mem(pid):
+        try:
+            with open(f"/proc/{pid}/smaps_rollup") as f:
+                return next(int(l.split()[1]) * 1024 for l in f if l.startswith("Pss:"))
+        except (OSError, ValueError, IndexError, StopIteration):
+            pass
+        try:
+            with open(f"/proc/{pid}/statm") as f:
+                return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            return 0
+
+    @staticmethod
+    def _proc_ticks(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                fields = f.read().rsplit(")", 1)[1].split()
+            return int(fields[11]) + int(fields[12])           # utime + stime
+        except (OSError, ValueError, IndexError):
+            return None
+
+    @Slot("QVariantList", result="QVariantMap")
+    def processStats(self, pids):
+        """Memória (MB) e processador (% de um núcleo desde a última consulta) de cada processo
+        de aba pedido, mais o resto do Konstela (interface, GPU, rede...). Só processos do
+        próprio Konstela."""
+        mine = CaptureMonitor._descendants()
+        wanted = {int(p) for p in pids if isinstance(p, (int, float)) and int(p) in mine}
+        now = time.monotonic()
+        hz = os.sysconf("SC_CLK_TCK")
+        prev = getattr(self, "_cpu_prev", {})
+        cur, procs, other = {}, {}, {"mb": 0, "cpu": 0.0}
+        for pid in mine:
+            ticks = self._proc_ticks(pid)
+            if ticks is None:
+                continue
+            cur[pid] = (ticks, now)
+            cpu = 0.0
+            if pid in prev and now > prev[pid][1]:
+                cpu = max(0.0, (ticks - prev[pid][0]) / hz / (now - prev[pid][1]) * 100)
+            mb = self._proc_mem(pid) // 2**20
+            if pid in wanted:
+                procs[str(pid)] = {"mb": mb, "cpu": round(cpu, 1)}
+            else:
+                other["mb"] += mb
+                other["cpu"] += cpu
+        self._cpu_prev = cur
+        other["cpu"] = round(other["cpu"], 1)
+        return {"procs": procs, "other": other}
+
+
+# ------------------------------------------------------ integração com o Plasma
+class Plasma(QObject):
+    """Onde o Konstela aparece no Plasma, só por D-Bus (o isolamento libera apenas estes métodos):
+    • downloads no painel do Plasma (JobViewServer), com pausar/cancelar e "Abrir"/"Mostrar na pasta";
+    • progresso e contador no ícone da barra de tarefas (sinal Unity LauncherEntry);
+    • downloads concluídos em "Recentes" (ActivityManager) e com "Baixado de" no Dolphin (xattr);
+    • KDE Connect: enviar a página a um aparelho;
+    • atividade atual do Plasma (para a sessão lembrar a atividade de cada janela).
+    Download anônimo: aparece no painel sem nome nem endereço e sem ficar no histórico do Plasma;
+    não vai para "Recentes" nem ganha "Baixado de"."""
+
+    devicesChanged = Signal()
+    activityChanged = Signal(str)
+    panelChanged = Signal()
+
+    APP_URI = f"application://{APP_ID}.desktop"
+    LAUNCHER_PATH = f"/com/canonical/unity/launcherentry/{APP_ID}"
+    JOB_SERVICE = "org.kde.JobViewServer"
+    KDECONNECT = "org.kde.kdeconnect"
+    AM = "org.kde.ActivityManager"
+    DEVICE_ID = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+    # Estados do QWebEngineDownloadRequest
+    REQUESTED, IN_PROGRESS, COMPLETED, CANCELLED, INTERRUPTED = range(5)
+
+    def __init__(self, store):
+        super().__init__()
+        from PySide6.QtDBus import QDBusConnection
+        self._store = store
+        self._bus = QDBusConnection.sessionBus()
+        self._jobs = {}                  # id(download) → dados do job
+        self._by_path = {}               # caminho D-Bus do job → id(download)
+        self._panel_ok = False           # o Plasma respondeu ao primeiro pedido de job
+        self._devices = []
+        self._launcher_last = None
+        self._poll = QTimer(self, interval=500)
+        self._poll.timeout.connect(self._tick)
+        self._activity = ""
+        if self._bus.isConnected():
+            self._bus.connect(self.AM, "/ActivityManager/Activities", "org.kde.ActivityManager.Activities",
+                              "CurrentActivityChanged", self, SLOT("_activity_changed(QString)"))
+            reply = self._call(self.AM, "/ActivityManager/Activities", "org.kde.ActivityManager.Activities",
+                               "CurrentActivity", [], timeout=500)
+            if reply and isinstance(reply[0], str):
+                self._activity = reply[0]
+
+    # ---- D-Bus
+    def _message(self, service, path, iface, method, args):
+        from PySide6.QtDBus import QDBusMessage
+        msg = QDBusMessage.createMethodCall(service, path, iface, method)
+        msg.setArguments(list(args))
+        return msg
+
+    def _call(self, service, path, iface, method, args, timeout=1500):
+        """Chamada com espera curta. Devolve os argumentos da resposta, ou None se falhou."""
+        from PySide6.QtDBus import QDBus, QDBusMessage
+        if not self._bus.isConnected():
+            return None
+        reply = self._bus.call(self._message(service, path, iface, method, args), QDBus.CallMode.Block, timeout)
+        return reply.arguments() if reply.type() == QDBusMessage.MessageType.ReplyMessage else None
+
+    def _send_typed(self, service, path, iface, method, signature, args):
+        """Como _send, com tipos D-Bus explícitos (o QtDBus do PySide6 não sabe mandar inteiro sem
+        sinal, "u", que terminate e RegisterResourceEvent exigem)."""
+        try:
+            import gi
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+            if getattr(self, "_gio", None) is None:
+                self._gio = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            # dicionário a{sv}: valores dados como (tipo, valor)
+            args = [{k: GLib.Variant(*v) for k, v in a.items()} if isinstance(a, dict) else a for a in args]
+            self._gio.call(service, path, iface, method, GLib.Variant(signature, tuple(args)), None,
+                           Gio.DBusCallFlags.NO_AUTO_START, 3000, None, None, None)
+        except Exception:
+            pass
+
+    def _send(self, service, path, iface, method, args):
+        """Sem esperar resposta (o Konstela nunca trava por causa do Plasma)."""
+        from PySide6.QtDBus import QDBus
+        if self._bus.isConnected():
+            self._bus.call(self._message(service, path, iface, method, args), QDBus.CallMode.NoBlock)
+
+    # ---- atividades
+    @Slot(str)
+    def _activity_changed(self, activity):
+        if activity != self._activity:
+            self._activity = activity
+            self.activityChanged.emit(activity)
+
+    @property
+    def activity(self):
+        return self._activity if self._store.plasmaPref("activities") else ""
+
+    # ---- downloads
+    @Property(bool, notify=panelChanged)
+    def panelDownloads(self):
+        """O Plasma está mostrando os downloads (então o Konstela não repete o aviso de concluído)."""
+        return self._panel_ok and self._store.plasmaPref("panelDownloads")
+
+    @Slot(QObject, bool)
+    def track(self, download, private):
+        key = id(download)
+        if key in self._jobs or download is None:
+            return
+        url = QUrl(str(download.property("url").toString() if hasattr(download.property("url"), "toString")
+                       else download.property("url")))
+        job = {"download": download, "private": bool(private), "path": None, "host": url.host(),
+               "url": url, "last": None, "bytes": 0, "time": time.monotonic(), "speed": 0.0,
+               "paused": False, "done": False}
+        self._jobs[key] = job
+        download.destroyed.connect(lambda *_a, k=key: self._forget(k))
+        if self._store.plasmaPref("panelDownloads") and self._bus.isConnected():
+            from PySide6.QtDBus import QDBusPendingCallWatcher
+            hints = {"transient": True} if private else {}
+            call = self._bus.asyncCall(self._message(self.JOB_SERVICE, "/JobViewServer", "org.kde.JobViewServerV2",
+                                                     "requestView", [APP_ID, 3, hints]))       # 3 = cancelar + pausar
+            watcher = QDBusPendingCallWatcher(call, self)
+            watcher.finished.connect(lambda w, k=key: self._job_created(k, w))
+        self._poll.start()
+        self._tick()
+
+    def _job_created(self, key, watcher):
+        watcher.deleteLater()
+        job = self._jobs.get(key)
+        if watcher.isError():
+            return
+        args = watcher.reply().arguments()
+        path = args[0].path() if args and hasattr(args[0], "path") else (str(args[0]) if args else "")
+        if not path.startswith("/JobViewServer/"):
+            return
+        if not self._panel_ok:
+            self._panel_ok = True
+            self.panelChanged.emit()
+        if job is None:                       # o download sumiu antes de o Plasma responder
+            self._send_typed(self.JOB_SERVICE, path, "org.kde.JobViewV3", "terminate", "(usa{sv})", [1, "", {}])
+            return
+        job["path"] = path
+        self._by_path[path] = key
+        for sig in ("cancelRequested", "suspendRequested", "resumeRequested"):
+            self._bus.connect(self.JOB_SERVICE, path, "org.kde.JobViewV3", sig, self, SLOT(f"_on_{sig}(QDBusMessage)"))
+        job["last"] = None                    # força o envio do estado completo
+        self._tick()
+
+    def _job_for(self, msg):
+        job = self._jobs.get(self._by_path.get(msg.path()))
+        return job["download"] if job and not job["done"] else None
+
+    @Slot(QDBusMessage)
+    def _on_cancelRequested(self, msg):
+        d = self._job_for(msg)
+        if d is not None:
+            QMetaObject.invokeMethod(d, "cancel")
+
+    @Slot(QDBusMessage)
+    def _on_suspendRequested(self, msg):
+        d = self._job_for(msg)
+        if d is not None:
+            QMetaObject.invokeMethod(d, "pause")
+
+    @Slot(QDBusMessage)
+    def _on_resumeRequested(self, msg):
+        d = self._job_for(msg)
+        if d is not None:
+            QMetaObject.invokeMethod(d, "resume")
+
+    def _forget(self, key):
+        job = self._jobs.pop(key, None)
+        if job and job["path"]:
+            self._by_path.pop(job["path"], None)
+            if not job["done"]:
+                self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "terminate", "(usa{sv})", [1, "", {}])
+
+    def _tick(self):
+        now = time.monotonic()
+        for key, job in list(self._jobs.items()):
+            if job["done"]:
+                continue
+            d = job["download"]
+            try:
+                st = d.property("state")
+                state = int(st.value if hasattr(st, "value") else st)       # enum do PySide6 não aceita int()
+                received = int(d.property("receivedBytes") or 0)
+                total = int(d.property("totalBytes") or 0)
+                paused = bool(d.property("isPaused"))
+                name = str(d.property("downloadFileName") or "")
+                folder = str(d.property("downloadDirectory") or "")
+            except (RuntimeError, TypeError, ValueError):
+                self._forget(key)
+                continue
+            dt = now - job["time"]
+            if dt >= 0.4:
+                inst = max(0, received - job["bytes"]) / dt
+                job["speed"] = inst if job["speed"] == 0 else job["speed"] * 0.7 + inst * 0.3
+                job["bytes"], job["time"] = received, now
+            job.update(received=received, total=total, paused=paused, state=state)
+            if state in (self.COMPLETED, self.CANCELLED, self.INTERRUPTED):
+                job["done"] = True
+                self._finish(job, state, os.path.join(folder, name) if name else "")
+                continue
+            if job["path"]:
+                data = {"title": "Download anônimo" if job["private"] else "Baixando",
+                        "infoMessage": "Pausado" if paused else "Baixando",
+                        "processedBytes": received, "suspended": paused,
+                        "speed": 0 if paused else int(job["speed"])}
+                if not job["private"]:
+                    data.update(descriptionLabel1="Arquivo", descriptionValue1=T_plain(name),
+                                descriptionLabel2="De", descriptionValue2=job["host"] or "—")
+                if total > 0:
+                    data.update(totalBytes=total, percent=min(100, int(received * 100 / total)))
+                sig = (data.get("percent"), paused, received // (256 * 1024), name)
+                if sig != job["last"]:
+                    job["last"] = sig
+                    self._send(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "update", [data])
+        self._update_launcher()
+        if not any(not j["done"] for j in self._jobs.values()):
+            self._poll.stop()
+
+    def _finish(self, job, state, path):
+        if job["path"]:
+            if state == self.COMPLETED:
+                # mesma conexão do terminate: o Plasma recebe o "Abrir" antes do fim
+                data = {"processedBytes": ("t", job["received"]), "percent": ("u", 100), "speed": ("t", 0)}
+                if job["total"] > 0:
+                    data["totalBytes"] = ("t", job["total"])
+                if not job["private"] and path:
+                    data["destUrl"] = ("s", QUrl.fromLocalFile(path).toString())   # "Abrir" e "Mostrar na pasta"
+                self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "update", "(a{sv})", [data])
+                self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "terminate", "(usa{sv})", [0, "", {}])
+            elif state == self.CANCELLED:
+                self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "terminate", "(usa{sv})", [1, "", {}])  # 1 = cancelado
+            else:
+                self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "terminate", "(usa{sv})", [100, "O download foi interrompido.", {}])
+        if state == self.COMPLETED and not job["private"] and path and os.path.isfile(path):
+            self._mark_origin(path, job["url"])
+            if self._store.plasmaPref("recentDownloads"):
+                # Aparece em "Recentes" do Plasma e no clique direito do ícone na barra de tarefas
+                self._send_typed(self.AM, "/ActivityManager/Resources", "org.kde.ActivityManager.Resources",
+                                 "RegisterResourceEvent", "(susu)", [APP_ID, 0, QUrl.fromLocalFile(path).toString(), 0])
+
+    def _mark_origin(self, path, url):
+        """"Baixado de" no painel de informações do Dolphin (mesmo atributo que Chrome e Firefox usam)."""
+        if not self._store.plasmaPref("downloadOrigin") or url.scheme().lower() not in ("http", "https"):
+            return
+        # nunca grava usuário/senha que viessem no endereço
+        clean = QUrl(url)
+        clean.setUserInfo(None)               # None remove de vez ("" deixaria um "@" sobrando)
+        text = clean.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        if len(text) > 2048:
+            return
+        try:
+            os.setxattr(path, "user.xdg.origin.url", text.encode(), follow_symlinks=False)
+        except (OSError, AttributeError):
+            pass
+
+    def _update_launcher(self):
+        active = [j for j in self._jobs.values() if not j["done"]]
+        known = [j for j in active if j.get("total", 0) > 0]
+        progress = (sum(j["received"] for j in known) / sum(j["total"] for j in known)) if known else 0.0
+        on = bool(active) and self._store.plasmaPref("taskbarProgress")
+        props = {"count": len(active), "count-visible": on and len(active) > 0,
+                 "progress": round(min(1.0, progress), 2), "progress-visible": on and bool(known)}
+        if props != self._launcher_last:
+            self._launcher_last = props
+            self._emit_launcher(props)
+
+    def _emit_launcher(self, props):
+        from PySide6.QtDBus import QDBusMessage
+        if self._bus.isConnected():
+            msg = QDBusMessage.createSignal(self.LAUNCHER_PATH, "com.canonical.Unity.LauncherEntry", "Update")
+            msg.setArguments([self.APP_URI, props])
+            self._bus.send(msg)
+
+    def clear_launcher(self):
+        self._emit_launcher({"count": 0, "count-visible": False, "progress": 0.0, "progress-visible": False})
+
+    # ---- KDE Connect
+    @Property("QVariantList", notify=devicesChanged)
+    def devices(self):
+        return self._devices
+
+    @Slot()
+    def refreshDevices(self):
+        """Aparelhos pareados e alcançáveis agora: [{id, name, type}]."""
+        found = []
+        ids = self._call(self.KDECONNECT, "/modules/kdeconnect", "org.kde.kdeconnect.daemon", "devices",
+                         [True, True], timeout=800)
+        for dev in (ids[0] if ids and isinstance(ids[0], list) else [])[:10]:
+            if not isinstance(dev, str) or not self.DEVICE_ID.match(dev):
+                continue
+            info = {"id": dev, "name": "", "type": ""}
+            for prop in ("name", "type"):
+                r = self._call(self.KDECONNECT, f"/modules/kdeconnect/devices/{dev}",
+                               "org.freedesktop.DBus.Properties", "Get", ["org.kde.kdeconnect.device", prop], timeout=800)
+                v = r[0].variant() if r and hasattr(r[0], "variant") else (r[0] if r else "")
+                info[prop] = T_plain(str(v))[:80] if v else ""
+            found.append(info)
+        if found != self._devices:
+            self._devices = found
+            self.devicesChanged.emit()
+
+    @Slot(str, str, result=bool)
+    def shareToDevice(self, device, url):
+        if not self.DEVICE_ID.match(device or "") or QUrl(url).scheme().lower() not in ("http", "https") \
+                or len(url) > 8192:
+            return False
+        r = self._call(self.KDECONNECT, f"/modules/kdeconnect/devices/{device}/share",
+                       "org.kde.kdeconnect.device.share", "shareUrl", [url], timeout=3000)
+        return r is not None
+
+
+def T_plain(text):
+    """Texto para mostrar fora do navegador: sem caracteres de controle nem de disfarce."""
+    return _NAME_SNEAKY.sub("", str(text or "")).strip()
+
+
+class Windows(QObject):
+    """Cria e guarda as janelas do navegador. Todas compartilham os perfis (Profiles.qml)."""
+
+    restoreChanged = Signal()
+
+    def __init__(self, engine, shared: dict, extra: dict, data_dir: Path = None, plasma=None):
+        super().__init__()
+        self._engine = engine
+        self._plasma = plasma
+        # ---- sessão: abas abertas (só as normais) para oferecer restaurar na próxima vez.
+        # Cada janela lembra a atividade do Plasma em que nasceu: só as da atividade atual são
+        # oferecidas; as outras ficam guardadas e reabrem quando você for para a atividade delas.
+        self._session_file = (data_dir or Path(".")) / "session.json"
+        self._snap = {}                  # janela → {"urls": [...], "current": n, "activity": "…"}
+        self._activity_of = {}           # janela → atividade
+        try:
+            data = json.loads(self._session_file.read_text(encoding="utf-8"))
+            saved = [w for w in data.get("windows", []) if isinstance(w, dict) and w.get("urls")]
+        except (OSError, ValueError):
+            saved = []
+        here = self._current_activity()
+        self._restore = [w for w in saved if not here or w.get("activity", "") in ("", here)]
+        self._other = [w for w in saved if w not in self._restore]       # de outras atividades
+        if plasma is not None:
+            plasma.activityChanged.connect(self._activity_changed)
+        self._save_timer = QTimer(self, singleShot=True, interval=1000)
+        self._save_timer.timeout.connect(self._save_session)
+        # ---- abas abertas para o KRunner (arquivo só do usuário, na pasta de execução, sem anônimas)
+        self._tabs = {}
+        self._tabs_file = runtime_folder() / f"tabs-{instance_key(data_dir)}.json"
+        self._tabs_written = None
+        self._tabs_timer = QTimer(self, singleShot=True, interval=800)
+        self._tabs_timer.timeout.connect(self._write_tabs)
+        self._shared = shared           # propriedades iniciais comuns
+        self._extra = extra             # definidas depois de criar (extensões, privacidade…)
+        self._url = QUrl.fromLocalFile(str(BASE_DIR / "qml" / "Main.qml"))
+        self._windows = []
+
+    @Slot("QVariantList", bool, float, float, float, float)
+    def open(self, urls, incognito, x=-1, y=-1, width=0, height=0):
+        props = dict(self._shared, windows=self, startUrls=list(urls), startIncognito=bool(incognito))
+        # engine.load (e não QQmlComponent): com ele o QtWebEngine renderiza a janela corretamente
+        before = set(self._engine.rootObjects())
+        self._engine.setInitialProperties(props)
+        self._engine.load(self._url)
+        new = [o for o in self._engine.rootObjects() if o not in before]
+        if not new:
+            return None
+        win = new[0]
+        for k, v in self._extra.items():
+            win.setProperty(k, v)
+        if width > 0 and height > 0:
+            win.setProperty("width", int(width))
+            win.setProperty("height", int(height))
+        if x >= 0 and y >= 0:            # janela nasce onde a aba foi solta
+            win.setProperty("x", int(x - 80))
+            win.setProperty("y", int(y - 20))
+        if not self._windows and self._restore:
+            win.setProperty("offerRestore", True)
+        self._activity_of[win] = self._current_activity()
+        self._windows.append(win)
+        win.setProperty("visible", True)
+        QMetaObject.invokeMethod(win, "start")
+        return win
+
+    @Slot(QObject)
+    def closed(self, win):
+        if win in self._windows:
+            # Fechar uma janela entre várias: ela sai da sessão. A última fica (é o que restaurar).
+            if len(self._windows) > 1:
+                self._snap.pop(win, None)
+            self._save_session()
+            self._snap.pop(win, None)
+            self._activity_of.pop(win, None)
+            self._tabs.pop(win, None)
+            self._tabs_timer.start()
+            self._windows.remove(win)
+            win.deleteLater()
+
+    def first(self):
+        return self._windows[0] if self._windows else None
+
+    # ---- sessão
+    @Slot(QObject, "QVariantList", int, "QVariantList")
+    def update(self, win, urls, current, titles):
+        pairs = [(u, t if isinstance(t, str) else "") for u, t in zip(urls, list(titles) + [""] * len(urls)) if u]
+        self._snap[win] = {"urls": [u for u, _ in pairs], "titles": [t[:300] for _, t in pairs],
+                           "current": current, "activity": self._activity_of.get(win, "")}
+        self._save_timer.start()
+
+    def _open_restored(self, w, win=None):
+        """Abre uma janela guardada sem carregar as abas: só a visível carrega; as outras
+        esperam você clicar (restaurar 30 abas não carrega 30 sites de uma vez)."""
+        win = win or self.open([], False)
+        if win is None:
+            return
+        titles = w.get("titles") if isinstance(w.get("titles"), list) else []
+        QMetaObject.invokeMethod(win, "restoreTabs", Q_ARG("QVariant", w["urls"]),
+                                 Q_ARG("QVariant", w.get("current", 0)),
+                                 Q_ARG("QVariant", [t if isinstance(t, str) else "" for t in titles]))
+
+    def _current_activity(self):
+        return self._plasma.activity if self._plasma is not None else ""
+
+    def _activity_changed(self, activity):
+        """Voltou para uma atividade que tinha janelas guardadas: reabre-as lá."""
+        if not self._current_activity():
+            return
+        here = [w for w in self._other if w.get("activity") == activity]
+        if not here:
+            return
+        self._other = [w for w in self._other if w not in here]
+        for w in here:
+            self._open_restored(w)
+        self._save_timer.start()
+
+    def _save_session(self):
+        store = self._shared["store"]
+        c = store.clearOnExit
+        windows = [] if (c.get("enabled") and c.get("history")) else \
+            [v for v in self._snap.values() if v["urls"]] + self._other
+        try:
+            write_private(self._session_file, json.dumps({"windows": windows}))
+        except OSError:
+            pass
+
+    @Property(int, notify=restoreChanged)
+    def restoreCount(self):
+        return sum(len(w["urls"]) for w in self._restore)
+
+    @Property(int, notify=restoreChanged)
+    def restoreWindows(self):
+        return len(self._restore)
+
+    @Slot(QObject)
+    def restore(self, win):
+        """Reabre as abas da última sessão: a 1ª janela na atual, as outras em janelas novas."""
+        sessions, self._restore = self._restore, []
+        self.restoreChanged.emit()
+        for i, w in enumerate(sessions):
+            self._open_restored(w, win if i == 0 else None)
+
+    @Slot()
+    def dismissRestore(self):
+        self._restore = []
+        self.restoreChanged.emit()
+
+    # ---- arrastar abas entre janelas
+    # A janela de origem registra a aba ao começar o arrasto; a janela onde ela cai pergunta
+    # aqui o que fazer. O identificador no arrasto é só uma confirmação: endereço e perfil vêm
+    # deste registro, nunca de dados soltos por outro programa.
+    @Slot(QObject, str, str, bool)
+    def startTabDrag(self, win, tab_id, url, incognito):
+        self._drag = {"win": win, "tab": tab_id, "url": url, "incognito": bool(incognito)}
+
+    @Slot()
+    def endTabDrag(self):
+        self._drag = None
+
+    @Slot(QObject, str, int, result=str)
+    def dropTab(self, target, tab_id, index):
+        d = getattr(self, "_drag", None)
+        if not d or d["tab"] != tab_id or d["win"] not in self._windows or target not in self._windows:
+            return ""
+        if target is d["win"]:
+            QMetaObject.invokeMethod(target, "moveTabTo", Q_ARG("QVariant", tab_id), Q_ARG("QVariant", int(index)))
+            return "self"
+        # Aba normal não entra em janela anônima (nem leva o site para o perfil anônimo por engano);
+        # aba anônima continua anônima em qualquer janela.
+        if not d["incognito"] and target.property("incognitoWindow"):
+            return ""
+        QMetaObject.invokeMethod(target, "insertTransferredTab", Q_ARG("QVariant", d["url"]),
+                                 Q_ARG("QVariant", d["incognito"]), Q_ARG("QVariant", int(index)))
+        return "moved"
+
+    # ---- abas abertas (KRunner)
+    TAB_ID = re.compile(r"^[0-9a-f]{32}$")
+
+    @Slot(QObject, "QVariantList")
+    def updateTabs(self, win, tabs):
+        clean = []
+        for t in tabs[:200]:
+            if not isinstance(t, dict) or not self.TAB_ID.match(str(t.get("id", ""))):
+                continue
+            url = str(t.get("url", ""))
+            if QUrl(url).scheme().lower() not in ("http", "https") or len(url) > 4096:
+                continue
+            clean.append({"id": t["id"], "title": T_plain(t.get("title", ""))[:200], "url": url})
+        if self._tabs.get(win) != clean:
+            self._tabs[win] = clean
+            self._tabs_timer.start()
+
+    def _write_tabs(self):
+        store = self._shared["store"]
+        tabs = [t for w in self._windows for t in self._tabs.get(w, [])]
+        if not store.plasmaPref("krunnerTabs") or not tabs:
+            self.remove_tabs_file()
+            return
+        if tabs == self._tabs_written:
+            return
+        try:
+            write_private(self._tabs_file, json.dumps(tabs, ensure_ascii=False))
+            self._tabs_written = tabs
+        except OSError:
+            pass
+
+    def remove_tabs_file(self):
+        self._tabs_written = None
+        try:
+            self._tabs_file.unlink()
+        except OSError:
+            pass
+
+    def activate_tab(self, tab_id):
+        if not self.TAB_ID.match(tab_id or ""):
+            return False
+        for win in self._windows:
+            if QMetaObject.invokeMethod(win, "activateTab", Q_RETURN_ARG("QVariant"), Q_ARG("QVariant", tab_id)):
+                return True
+        return False
+
+    # ---- gerenciador de tarefas: abas de todas as janelas
+    @Slot(result="QVariantList")
+    def allTabs(self):
+        out = []
+        for n, win in enumerate(self._windows):
+            tabs = QMetaObject.invokeMethod(win, "tabsInfo", Q_RETURN_ARG("QVariant"))
+            if hasattr(tabs, "toVariant"):           # função QML devolve QJSValue
+                tabs = tabs.toVariant()
+            for t in tabs or []:
+                if isinstance(t, dict):
+                    t["window"] = n + 1
+                    out.append(t)
+        return out
+
+    @Slot(str, str, result=bool)
+    def tabCommand(self, tab_id, action):
+        if not self.TAB_ID.match(tab_id or "") or action not in ("show", "discard", "close"):
+            return False
+        for win in self._windows:
+            if QMetaObject.invokeMethod(win, "tabCommand", Q_RETURN_ARG("QVariant"),
+                                        Q_ARG("QVariant", tab_id), Q_ARG("QVariant", action)):
+                return True
+        return False
+
+    # ---- instância única: links vindos de outros programas abrem aqui
+    def open_external(self, urls, private=False, new_window=False):
+        """Pedido de outro programa (terminal, KRunner, link). Arquivos locais não abrem direto:
+        a janela pergunta antes, mostrando o caminho (um programa qualquer poderia pedir)."""
+        files = [u for u in urls if QUrl(u).scheme().lower() == "file"]
+        urls = [u for u in urls if u not in files]
+        win = next((w for w in reversed(self._windows) if w.property("active")), None) or \
+              (self._windows[-1] if self._windows else None)
+        if win is None or new_window or (not urls and not files):
+            win = self.open(urls, private) or win
+            if win is not None and files:
+                QMetaObject.invokeMethod(win, "askOpenFiles", Q_ARG("QVariant", files), Q_ARG("QVariant", private))
+            return
+        if files:
+            QMetaObject.invokeMethod(win, "askOpenFiles", Q_ARG("QVariant", files), Q_ARG("QVariant", private))
+        for u in urls:
+            QMetaObject.invokeMethod(win, "openExternal", Q_ARG("QVariant", u), Q_ARG("QVariant", private))
+        QMetaObject.invokeMethod(win, "raiseWindow")
+
+
+class SingleInstance(QObject):
+    """Garante um só processo por perfil: uma segunda chamada (ex.: clicar num link em
+    outro programa) entrega os endereços ao navegador aberto e sai."""
+
+    received = Signal("QVariantMap")
+
+    def __init__(self, data_dir: Path):
+        super().__init__()
+        self.name = str(runtime_folder() / f"konstela-{instance_key(data_dir)}.sock")
+        self._server = None
+
+    def send(self, request):
+        """True se havia outra instância (e ela recebeu o pedido). Socket Unix puro: não precisa do Qt."""
+        import socket as pysocket
+        try:
+            with pysocket.socket(pysocket.AF_UNIX, pysocket.SOCK_STREAM) as s:
+                s.settimeout(2)
+                s.connect(self.name)
+                s.sendall(json.dumps(request).encode() + b"\n")
+            return True
+        except OSError:
+            return False
+
+    def alive(self):
+        """Há um Konstela respondendo neste socket?"""
+        import socket as pysocket
+        try:
+            with pysocket.socket(pysocket.AF_UNIX, pysocket.SOCK_STREAM) as s:
+                s.settimeout(0.5)
+                s.connect(self.name)
+            return True
+        except OSError:
+            return False
+
+    def close(self):
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+
+    def listen(self):
+        # Só remove o socket se ninguém responder nele (resto de um processo que caiu); apagar
+        # um socket vivo deixaria dois processos usando o mesmo perfil.
+        if self.alive():
+            return False
+        QLocalServer.removeServer(self.name)
+        self._server = QLocalServer(self)
+        self._server.setSocketOptions(QLocalServer.UserAccessOption)
+        self._server.newConnection.connect(self._accept)
+        return self._server.listen(self.name)
+
+    def _accept(self):
+        while self._server.hasPendingConnections():
+            sock = self._server.nextPendingConnection()
+            sock.readyRead.connect(lambda s=sock: self._read(s))
+
+    MAX_REQUEST = 256 * 1024
+
+    def _read(self, sock):
+        sock._buf = getattr(sock, "_buf", b"") + bytes(sock.readAll())
+        if len(sock._buf) > self.MAX_REQUEST:              # pedido grande demais: corta a conexão
+            sock._buf = b""
+            sock.abort()
+            return
+        if not sock._buf.endswith(b"\n"):
+            return
+        data, sock._buf = sock._buf, b""
+        sock.disconnectFromServer()
+        try:
+            req = json.loads(data.decode("utf-8", "replace").strip())
+        except ValueError:
+            return
+        if not isinstance(req, dict):
+            return
+        if isinstance(req.get("urls"), list) and "targets" not in req:     # formato antigo
+            req = {"targets": [{"kind": "url", "text": u} for u in req["urls"] if isinstance(u, str)]}
+        targets = req.get("targets")
+        clean = []
+        for t in (targets if isinstance(targets, list) else [])[:50]:
+            if isinstance(t, dict) and t.get("kind") in ("url", "search", "keyword", "tab") \
+                    and all(isinstance(t.get(k, ""), str) and len(t.get(k, "")) <= 8192 for k in ("text", "engine", "keyword")):
+                clean.append({k: t[k] for k in ("kind", "text", "engine", "keyword") if k in t})
+        self.received.emit({"targets": clean, "private": req.get("private") is True,
+                            "newWindow": req.get("newWindow") is True})
+
+
+# ------------------------------------------------------ navegador padrão
+class DefaultBrowser(QObject):
+    """Torna o Konstela o navegador padrão (xdg-settings + configuração do KDE)."""
+
+    changed = Signal()
+    DESKTOP = f"{APP_ID}.desktop"
+
+    def __init__(self):
+        super().__init__()
+        self._is = self._check()
+
+    def _check(self):
+        try:
+            out = subprocess.run(["xdg-settings", "get", "default-web-browser"], capture_output=True,
+                                 text=True, timeout=5).stdout.strip()
+            return out == self.DESKTOP
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    @Property(bool, notify=changed)
+    def isDefault(self):
+        return self._is
+
+    @Slot(result=str)
+    def makeDefault(self):
+        if os.environ.get("KONSTELA_SANDBOXED"):
+            # Isolado, o navegador não altera configurações do sistema (de propósito)
+            return "o Konstela roda isolado e não altera configurações do sistema. No terminal, rode: konstela --tornar-padrao"
+        apps = Path(QStandardPaths.writableLocation(QStandardPaths.ApplicationsLocation))
+        desktop = apps / self.DESKTOP
+        # Instalado pelo pacote (/usr/share/applications) ou pelo install.sh: o atalho já existe
+        if not desktop.exists() and not QStandardPaths.locate(QStandardPaths.ApplicationsLocation, self.DESKTOP):
+            apps.mkdir(parents=True, exist_ok=True)
+            text = (BASE_DIR / "konstela.desktop").read_text(encoding="utf-8").replace("@DIR@", str(BASE_DIR))
+            desktop.write_text(text, encoding="utf-8")
+        cmds = [["xdg-settings", "set", "default-web-browser", self.DESKTOP],
+                ["xdg-mime", "default", self.DESKTOP, "x-scheme-handler/http", "x-scheme-handler/https", "text/html",
+                 "application/xhtml+xml"],
+                ["kwriteconfig6", "--file", "kdeglobals", "--group", "General", "--key", "BrowserApplication",
+                 self.DESKTOP]]
+        errors = []
+        for c in cmds:
+            try:
+                r = subprocess.run(c, capture_output=True, text=True, timeout=10)
+                if r.returncode != 0:
+                    errors.append(f"{c[0]}: {r.stderr.strip() or r.returncode}")
+            except (OSError, subprocess.SubprocessError) as exc:
+                errors.append(f"{c[0]}: {exc}")
+        self._is = self._check()
+        self.changed.emit()
+        return "; ".join(errors)
+
+
+# ----------------------------------------------------------------- QML sem rede
+class LocalOnlyNAM(QNetworkAccessManager):
+    """A interface (QML) não precisa de rede. Sem isto, uma <img> num texto ou a capa de mídia
+    informada pela página sairiam pela rede FORA do perfil do motor web: sem bloqueador, sem
+    proxy e com cookies compartilhados entre abas normais e anônimas."""
+    ALLOWED = {"file", "qrc", "data"}
+
+    def createRequest(self, op, request, data=None):
+        if request.url().scheme().lower() not in self.ALLOWED:
+            request = QNetworkRequest(QUrl("qrc:/konstela/bloqueado"))
+        return super().createRequest(op, request, data)
+
+
+class LocalOnlyNAMFactory(QQmlNetworkAccessManagerFactory):
+    def create(self, parent):
+        nam = LocalOnlyNAM(parent)
+        return nam
+
+
+# ----------------------------------------------------------------- linha de comando
+CLI_EXAMPLES = """exemplos:
+  konstela kde.org                    abre o site (numa aba nova do Konstela já aberto)
+  konstela -d receita de pão          pesquisa no DuckDuckGo
+  konstela -g clima amanhã            pesquisa no Google
+  konstela -b yt lofi                 usa um atalho de buscador (yt, w, gh, aw, aur…)
+  konstela "w Plasma"                 o mesmo atalho, direto como endereço
+  konstela -p banco.com.br            abre numa aba anônima
+  konstela -n kde.org planet.kde.org  abre numa janela nova
+  konstela --tornar-padrao            torna o Konstela o navegador padrão do sistema"""
+
+
+def parse_cli(argv):
+    """Argumentos → pedido {targets, private, newWindow}. Opções desconhecidas (do Qt) são ignoradas."""
+    import argparse
+
+    class Formatter(argparse.RawDescriptionHelpFormatter):
+        def add_usage(self, usage, actions, groups, prefix=None):
+            super().add_usage(usage, actions, groups, prefix="uso: ")
+
+    ap = argparse.ArgumentParser(prog="konstela", description="Konstela: navegador web para o KDE Plasma.",
+                                 formatter_class=Formatter, epilog=CLI_EXAMPLES, add_help=False)
+    ap._positionals.title = "argumentos"
+    ap._optionals.title = "opções"
+    ap.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    ap.add_argument("alvos", nargs="*", metavar="ENDEREÇO", help="endereços ou termos (com atalho de buscador)")
+    ap.add_argument("-d", "--ddg", nargs="+", metavar="TERMO", help="pesquisar no DuckDuckGo")
+    ap.add_argument("-g", "--google", nargs="+", metavar="TERMO", help="pesquisar no Google")
+    ap.add_argument("-b", "--busca", nargs="+", metavar=("ATALHO", "TERMO"), help="pesquisar com o buscador deste atalho")
+    ap.add_argument("-p", "--anonimo", action="store_true", help="abrir em aba anônima")
+    ap.add_argument("-n", "--nova-janela", dest="nova", action="store_true", help="abrir numa janela nova")
+    ap.add_argument("--aba", metavar="ID", help=argparse.SUPPRESS)           # KRunner: mostrar aba aberta
+    args, _unknown = ap.parse_known_args(argv)
+    targets = [{"kind": "url", "text": a} for a in args.alvos if a.strip()]
+    if args.aba and re.fullmatch(r"[0-9a-f]{32}", args.aba):
+        targets.append({"kind": "tab", "text": args.aba})
+    if args.ddg:
+        targets.append({"kind": "search", "engine": "ddg", "text": " ".join(args.ddg)})
+    if args.google:
+        targets.append({"kind": "search", "engine": "google", "text": " ".join(args.google)})
+    if args.busca:
+        kw, rest = args.busca[0], " ".join(args.busca[1:])
+        targets.append({"kind": "keyword", "keyword": kw, "text": rest})
+    return {"targets": targets, "private": args.anonimo, "newWindow": args.nova}
+
+
+def resolve_targets(store, request):
+    """Pedido da linha de comando → lista de URLs (usa os buscadores configurados)."""
+    urls = []
+    for t in request.get("targets", []):
+        text = str(t.get("text", "")).strip()
+        kind = t.get("kind")
+        if kind == "tab":                      # mostrar aba aberta: não vira endereço
+            continue
+        if kind == "search" and text:
+            urls.append(store.searchUrl(text, t.get("engine", "")))
+        elif kind == "keyword":
+            kw = str(t.get("keyword", ""))
+            if store.isKeyword(kw) and text:
+                urls.append(store.fixUrl(f"{kw} {text}"))
+            elif text or kw:                       # atalho desconhecido: busca no buscador padrão
+                urls.append(store.searchUrl(f"{kw} {text}".strip(), store.defaultEngine))
+        elif text:
+            urls.append(store.fixUrl(text))
+    # Vindo de fora (terminal, KRunner, outros programas): só endereços web e arquivos locais.
+    # javascript:, data:, chrome://, devtools://, qrc:… ficam de fora.
+    return [u for u in urls if u and QUrl(u).scheme().lower() in ("http", "https", "file")][:50]
+
+
+# Opções do Chromium que desligam proteções: nunca valem, venham de onde vierem
+DANGEROUS_FLAGS = ("--no-sandbox", "--disable-seccomp-filter-sandbox", "--disable-setuid-sandbox",
+                   "--disable-namespace-sandbox", "--single-process", "--in-process-gpu", "--no-zygote",
+                   "--remote-debugging", "--disable-web-security", "--allow-running-insecure-content",
+                   "--disable-site-isolation-trials", "--disable-features=IsolateOrigins", "--user-data-dir",
+                   "--allow-file-access-from-files", "--disable-gpu-sandbox", "--renderer-cmd-prefix",
+                   "--utility-cmd-prefix", "--gpu-launcher", "--browser-subprocess-path", "--load-extension",
+                   "--unsafely-treat-insecure-origin-as-secure", "--ignore-certificate-errors")
+
+
+def harden_engine_environment():
+    """Antes de iniciar o motor: tira variáveis que desligam a sandbox do Chromium ou abrem
+    portas de depuração, filtra opções perigosas e liga o isolamento estrito de sites."""
+    for var in ("QTWEBENGINE_DISABLE_SANDBOX", "QTWEBENGINE_REMOTE_DEBUGGING", "QTWEBENGINE_PROCESS_PATH",
+                "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH", "QTWEBENGINE_DICTIONARIES_PATH"):
+        os.environ.pop(var, None)
+    kept = [f for f in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
+            if not any(f == d or f.startswith(d + "=") or f.startswith(d) for d in DANGEROUS_FLAGS)]
+    # --process-per-site: abas do mesmo site dividem um processo (10 abas do YouTube = 1 processo,
+    # não 10). Sites diferentes continuam separados (--site-per-process).
+    for f in ("--site-per-process", "--process-per-site", "--enable-smooth-scrolling"):
+        if f not in kept:
+            kept.append(f)
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(kept)
+
+
+def data_dir_path():
+    """Mesmo caminho do QStandardPaths.AppDataLocation, mas sem precisar do QApplication."""
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / APP_ID
+
+
+# ----------------------------------------------------------------- main
+def main():
+    # Domínios internacionalizados sempre em punycode (xn--…) na interface: impede que um
+    # domínio falso em cirílico/grego (ex.: "аррӏе.com") apareça idêntico ao verdadeiro.
+    QUrl.setIdnWhitelist([])
+    # Antes de carregar o motor web: --help e repasse a um Konstela já aberto ficam instantâneos
+    request = parse_cli(sys.argv[1:])
+    single = SingleInstance(data_dir_path())
+    if single.send(request):
+        sys.exit(0)
+    if os.environ.pop("KONSTELA_FORWARD_ONLY", None):     # o lançador achou outro aberto, mas ele fechou
+        os.execv(sys.executable, [sys.executable, "-I", str(BASE_DIR / "sandbox.py")] + sys.argv[1:])
+
+    harden_engine_environment()
+    QtWebEngineQuick.initialize()                   # precisa vir antes do QApplication
+    if not os.environ.get("QT_QUICK_CONTROLS_STYLE"):
+        QQuickStyle.setStyle("org.kde.desktop")     # visual Breeze / tema do Plasma
+
+    # O Qt não recebe os endereços: opções como -platformpluginpath viriam de um link malicioso
+    app = QApplication(sys.argv[:1])
+    # Menus do motor web (botão direito nas páginas) e diálogos do Qt no idioma do sistema
+    translations = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
+    app._translators = []
+    for name in ("qtwebengine", "qtbase", "qtdeclarative"):
+        tr = QTranslator(app)
+        if tr.load(QLocale(), name, "_", translations):
+            app.installTranslator(tr)
+            app._translators.append(tr)
+    app.setApplicationName(APP_ID)
+    app.setOrganizationName("")
+    app.setApplicationDisplayName(APP_NAME)
+    app.setDesktopFileName(APP_ID)
+    app.setApplicationVersion(APP_VERSION)
+    app.setWindowIcon(QIcon.fromTheme(APP_ID, QIcon(str(BASE_DIR / "icons" / "konstela.svg"))))
+
+    data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
+    cache_dir = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
+    migrate_old_data(data_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(cache_dir, 0o700)
+
+    if not single.listen() and single.send(request):   # outro abriu nesse meio-tempo
+        sys.exit(0)
+
+    DataCleaner.wipe_pending(data_dir)             # limpeza agendada (motor ainda parado)
+    store = Store(data_dir)
+    start_urls = resolve_targets(store, request)
+    passwords = Passwords()
+    notifier = Notifier(cache_dir)
+    adblock = AdBlocker(store, cache_dir)
+
+    engine = QQmlApplicationEngine()
+    engine._nam_factory = LocalOnlyNAMFactory()          # referência viva enquanto o motor existir
+    engine.setNetworkAccessManagerFactory(engine._nam_factory)
+    # Perfis compartilhados por todas as janelas (normal em disco, anônimo em memória)
+    pcomp = QQmlComponent(engine, QUrl.fromLocalFile(str(BASE_DIR / "qml" / "Profiles.qml")))
+    profiles = pcomp.createWithInitialProperties({"passwords": passwords, "store": store})
+    if profiles is None:
+        for e in pcomp.errors():
+            print(e.toString(), file=sys.stderr)
+        sys.exit(1)
+
+    profile = profiles.property("browserProfile")
+    incognito = profiles.property("incognitoProfile")
+    configure_profile(profile)
+    profile.setUrlRequestInterceptor(adblock)
+    profile.presentNotification.connect(notifier.present)
+
+    extensions = Extensions(profile)
+    privacy = Privacy(adblock, notifier)
+    permissions = Permissions(profile, data_dir)
+    capture = CaptureMonitor(permissions)
+    security_log = SecurityLog(data_dir)
+    privacy.permissions = permissions
+    privacy.security_log = security_log
+    security = Security()
+    cleaner = DataCleaner(store, profile, passwords, permissions, data_dir)
+    app.aboutToQuit.connect(cleaner.on_quit)
+    privacy.setupProfile(incognito)
+    plasma = Plasma(store)
+    resources = ResourceMonitor()
+    profiles.setProperty("privacy", privacy)
+    profiles.setProperty("security", security)
+    profiles.setProperty("plasma", plasma)
+
+    windows = Windows(engine,
+                      {"store": store, "passwords": passwords, "notifier": notifier,
+                       "adblock": adblock, "profiles": profiles},
+                      {"extensions": extensions, "privacy": privacy,
+                       "permissions": permissions, "security": security, "cleaner": cleaner,
+                       "capture": capture, "securityLog": security_log, "plasma": plasma,
+                       "resources": resources,
+                       "appInfo": app_info(),
+                       "defaultBrowser": DefaultBrowser()},
+                      data_dir, plasma)
+
+    def received(req):
+        tabs = [t["text"] for t in req.get("targets", []) if t.get("kind") == "tab"]
+        for tab_id in tabs[:1]:
+            windows.activate_tab(tab_id)
+        if tabs and len(tabs) == len(req.get("targets", [])):
+            return                                    # só pediu para mostrar uma aba
+        windows.open_external(resolve_targets(store, req), bool(req.get("private")), bool(req.get("newWindow")))
+    single.received.connect(received)
+    app.aboutToQuit.connect(notifier.forget_private)
+    app.aboutToQuit.connect(windows.remove_tabs_file)
+    app.aboutToQuit.connect(plasma.clear_launcher)
+    if windows.open(start_urls, bool(request.get("private"))) is None:
+        sys.exit(1)
+
+    code = app.exec()
+    # Motor parado: apaga agora os arquivos marcados (e de novo na próxima abertura, por garantia)
+    del windows, profiles
+    if store.clearOnExit.get("enabled") or DataCleaner.restart_requested:
+        DataCleaner.wipe_pending(data_dir, keep=True)
+    if DataCleaner.restart_requested:
+        single.close()
+        os.execv(sys.executable, [sys.executable, "-I", str(BASE_DIR / "main.py")])
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    # Aberto direto (python3 main.py): passa pelo lançador isolado, a menos que já esteja dentro
+    # dele, que seja só um repasse a um Konstela aberto, ou que o isolamento tenha sido desligado.
+    if not os.environ.get("KONSTELA_SANDBOXED") and not os.environ.get("KONSTELA_FORWARD_ONLY") \
+            and os.environ.get("KONSTELA_NO_SANDBOX") != "1":
+        os.execv(sys.executable, [sys.executable, "-I", str(BASE_DIR / "sandbox.py")] + sys.argv[1:])
+    main()

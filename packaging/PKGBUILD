@@ -1,0 +1,52 @@
+# Maintainer: MarleyS439 <https://github.com/MarleyS439>
+pkgname=konstela
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Private, sandboxed web browser for KDE Plasma (Qt WebEngine / Kirigami)"
+arch=('any')
+url="https://github.com/MarleyS439/konstela"
+license=('LicenseRef-Konstela-Proprietary')
+depends=('python' 'pyside6' 'qt6-webengine' 'kirigami' 'kirigami-addons' 'qqc2-desktop-style'
+         'prison' 'python-gobject' 'python-cryptography' 'python-dbus'
+         'bubblewrap' 'xdg-dbus-proxy' 'breeze-icons')
+optdepends=(
+    'kwallet: keep saved passwords in KWallet'
+    'kdeconnect: send the current page to your phone'
+    'kactivitymanagerd: windows follow Plasma Activities'
+    'krunner: find bookmarks, history and open tabs from KRunner'
+)
+source=("$pkgname-$pkgver.tar.gz::https://github.com/MarleyS439/konstela/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+check() {
+    cd "$pkgname-$pkgver"
+    python -I -c "import ast, sys; [ast.parse(open(f, encoding='utf-8').read(), f) for f in sys.argv[1:]]" \
+        main.py sandbox.py krunner/runner.py
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    local app=/usr/share/konstela
+    install -dm755 "$pkgdir$app"
+    cp -r --no-preserve=ownership main.py sandbox.py qml js icons krunner "$pkgdir$app/"
+    find "$pkgdir$app" -name __pycache__ -type d -prune -exec rm -rf {} +
+    find "$pkgdir$app" -type d -exec chmod 755 {} +
+    find "$pkgdir$app" -type f -exec chmod 644 {} +
+    install -Dm644 konstela.desktop "$pkgdir$app/konstela.desktop"
+
+    sed "s|@DIR@|$app|g" konstela.desktop > konstela.desktop.out
+    install -Dm644 konstela.desktop.out "$pkgdir/usr/share/applications/konstela.desktop"
+    install -Dm644 icons/konstela.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/konstela.svg"
+    sed "s|@DIR@|$app|g" krunner/konstela-krunner.desktop > runner.desktop.out
+    install -Dm644 runner.desktop.out "$pkgdir/usr/share/krunner/dbusplugins/konstela.desktop"
+    sed "s|@DIR@|$app|g" krunner/org.kde.konstela.krunner.service > runner.service.out
+    install -Dm644 runner.service.out "$pkgdir/usr/share/dbus-1/services/org.kde.konstela.krunner.service"
+
+    install -dm755 "$pkgdir/usr/bin"
+    printf '#!/bin/sh\n# Konstela: runs sandboxed (bubblewrap)\nexec /usr/bin/python3 -I %s/sandbox.py "$@"\n' "$app" \
+        > "$pkgdir/usr/bin/konstela"
+    chmod 755 "$pkgdir/usr/bin/konstela"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 THIRD-PARTY-NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.md"
+}

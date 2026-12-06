@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Konstela
+GenericName=Navegador Web
+Comment=Navegador web para o KDE Plasma
+Exec=/usr/bin/python3 -I "@DIR@/sandbox.py" -- %U
+Icon=konstela
+Terminal=false
+Categories=Network;WebBrowser;Qt;KDE;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=konstela
+Keywords=web;browser;internet;navegador;
+Actions=new-window;new-private;
+
+[Desktop Action new-window]
+Name=Nova janela
+Exec=/usr/bin/python3 -I "@DIR@/sandbox.py" -n
+
+[Desktop Action new-private]
+Name=Nova janela anônima
+Icon=view-private
+Exec=/usr/bin/python3 -I "@DIR@/sandbox.py" -n -p

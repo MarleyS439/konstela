@@ -1,0 +1,1324 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import QtQuick.Window
+import QtWebEngine
+import org.kde.kirigami as Kirigami
+import "Text.js" as T
+
+Kirigami.ApplicationWindow {
+    id: root
+
+    required property var store
+    required property var passwords
+    required property var notifier
+    required property var adblock
+    required property var profiles          // perfis e downloads compartilhados (Profiles.qml)
+    required property var windows           // gerenciador de janelas (main.py)
+    property bool startIncognito: false
+    // Janela anônima (nasce de uma aba anônima desanexada): toda aba nova nela é anônima,
+    // para nada da sessão anônima escapar para o perfil normal.
+    readonly property bool incognitoWindow: startIncognito
+    readonly property bool hasIncognitoTabs: tabs.count, tabsIncognitoCount() > 0
+    function tabsIncognitoCount() {
+        let n = 0
+        for (let i = 0; i < tabs.count; i++) if (tabs.get(i).incognito) n++
+        return n
+    }
+    property var extensions: null           // definido por main.py
+    property var privacy: null              // definido por main.py
+    property var permissions: null          // definido por main.py
+    property var security: null             // definido por main.py
+    property var capture: null              // definido por main.py (uso real de câmera/microfone)
+    property var securityLog: null          // definido por main.py
+    property var cleaner: null              // definido por main.py
+    property var defaultBrowser: null       // definido por main.py
+    property var plasma: null               // definido por main.py (integração com o Plasma)
+    property var appInfo: ({})              // definido por main.py (versões e proteções ativas)
+    property var resources: null            // definido por main.py (memória: ResourceMonitor)
+    property bool offerRestore: false       // definido por main.py (só a primeira janela)
+
+    // ---- sessão: abas normais abertas, para restaurar na próxima vez
+    function sessionUrls() {
+        const out = []
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (t && !tabs.get(i).incognito && !t.isBlank) out.push(t.pageUrl)
+        }
+        return out
+    }
+    function sessionTitles() {
+        const out = []
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (t && !tabs.get(i).incognito && !t.isBlank) out.push(t.pageTitle)
+        }
+        return out
+    }
+    // Abas normais abertas, para o KRunner encontrar e pular direto para elas (anônimas nunca entram)
+    function sessionTabs() {
+        const out = []
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (t && !tabs.get(i).incognito && !t.isBlank)
+                out.push({ id: t.tabId, title: t.pageTitle, url: t.pageUrl })
+        }
+        return out
+    }
+    function saveSession() {
+        if (incognitoWindow) return
+        windows.update(root, sessionUrls(), currentIndex, sessionTitles())
+        windows.updateTabs(root, sessionTabs())
+    }
+    // Pedido do KRunner: mostrar uma aba já aberta
+    function activateTab(id) {
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (t && t.tabId === id && !tabs.get(i).incognito) {
+                currentIndex = i
+                raiseWindow()
+                return true
+            }
+        }
+        return false
+    }
+    Timer { interval: 3000; repeat: true; running: true; onTriggered: root.saveSession() }
+
+    function restoreTabs(urls, current, titles) {
+        // Troca a aba vazia inicial pelas abas restauradas. Elas entram sem carregar: só a que
+        // ficar visível carrega (BrowserTab.wake); as outras, quando você clicar nelas.
+        const onlyBlank = tabs.count === 1 && tabRepeater.itemAt(0) && tabRepeater.itemAt(0).isBlank
+        urls.forEach((u, i) => {
+            tabs.append({ initialUrl: "", incognito: false })
+            const t = tabRepeater.itemAt(tabs.count - 1)
+            if (t) { t.lazyTitle = (titles && typeof titles[i] === "string") ? titles[i] : ""; t.lazyUrl = store.fixUrl(u) }
+        })
+        if (onlyBlank) closeTab(0)
+        currentIndex = Math.max(0, Math.min(tabs.count - 1, (onlyBlank ? 0 : tabs.count - urls.length) + (current || 0)))
+        if (currentTab) currentTab.wake()
+    }
+    function openExternal(url, priv) { newTab(url, false, priv === true) }
+    // Arquivos locais pedidos por outro programa: só abrem com confirmação
+    property var pendingFiles: []           // [{url, private}]
+    function askOpenFiles(urls, priv) {
+        pendingFiles = pendingFiles.concat(urls.slice(0, 20).map(u => ({ url: u, isPrivate: priv === true })))
+        fileArm.restart()
+        raiseWindow()
+    }
+    Timer { id: fileArm; property bool armed: false; interval: 750; onRunningChanged: if (running) armed = false; onTriggered: armed = true }
+    function makeDefaultBrowser() {
+        const err = defaultBrowser.makeDefault()
+        showPassiveNotification(defaultBrowser.isDefault ? "O Konstela agora é o navegador padrão"
+                                                         : "Não foi possível: " + err, "long")
+    }
+    function raiseWindow() {
+        if (visibility === Window.Minimized) showNormal()
+        raise()
+        requestActivate()
+    }
+    property var startUrls: []
+
+    property int currentIndex: 0
+    // Downloads anônimos só aparecem em janelas que têm abas anônimas
+    readonly property var downloads: hasIncognitoTabs || incognitoWindow ? profiles.downloads
+        : profiles.downloads.filter(d => !profiles.privateDownloads.includes(d))
+    property var pendingPermissions: []
+    property var pendingLogin: null          // {host, user, password, update}
+    property var closedUrls: []
+    property bool webFullScreen: false
+    property bool findVisible: false
+    property bool sidebarVisible: false
+    property real sidebarWidth: Kirigami.Units.gridUnit * 20
+
+    readonly property var currentTab: tabRepeater.count, tabRepeater.itemAt(currentIndex)
+    readonly property var currentView: currentTab ? currentTab.view : null
+
+    width: Kirigami.Units.gridUnit * 70
+    height: Kirigami.Units.gridUnit * 45
+    minimumWidth: Kirigami.Units.gridUnit * 25
+    title: (currentTab && !currentTab.isBlank && currentView.title ? T.clean(currentView.title) : "Nova aba")
+           + (incognitoWindow ? " — Janela anônima" : "")
+
+    pageStack.initialPage: mainPage
+    pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
+
+    // ------------------------------------------------------------ perfil
+    readonly property WebEngineProfile browserProfile: profiles.browserProfile
+    readonly property WebEngineProfile incognitoProfile: profiles.incognitoProfile
+
+    // Fim da sessão anônima (última aba anônima fechada, em qualquer janela)
+    Connections {
+        target: root.profiles
+        function onSessionEnded() {
+            root.pendingPermissions = root.pendingPermissions.filter(req => !req.isPrivate)
+            if (root.security) root.security.forgetPrivate()
+            if (root.active) root.showPassiveNotification("Sessão anônima encerrada: dados apagados")
+        }
+        function onDownloadsBlocked(host, view) {
+            const t = root.tabForView(view)
+            if (t) t.anomaly("download-burst", { host: host })
+            else if (root.active) root.showPassiveNotification("Downloads em excesso de " + T.plain(host) + " foram bloqueados", "long")
+        }
+        function onDownloadRefused(view, raw, url) {
+            const t = root.tabForView(view)
+            if (t) t.anomaly("download-traversal", { raw: raw, url: url, host: T.urlParts(url).host, repeat: true })
+            else if (root.active && root.securityLog) {
+                root.securityLog.report({ kind: "download-traversal", severity: "alta", title: "Download perigoso bloqueado",
+                                          host: T.urlParts(url).host, url: url, summary: "Destino fora da pasta de Downloads",
+                                          details: raw }, false)
+                root.showPassiveNotification("Download perigoso bloqueado (gravaria fora da pasta de Downloads)", "long")
+            }
+        }
+        function onDownloadStarted(download) {
+            // Download anônimo só é anunciado em janela que tem abas anônimas
+            const isPrivate = root.profiles.privateDownloads.indexOf(download) >= 0
+            if (root.active && (!isPrivate || root.hasIncognitoTabs))
+                root.showPassiveNotification("Baixando " + T.plain(download.downloadFileName), "short",
+                                             "Ver", () => root.showSidebar("downloads"))
+        }
+        function onDownloadFinished(download) {
+            const isPrivate = root.profiles.privateDownloads.indexOf(download) >= 0
+            // Com o painel do Plasma mostrando os downloads, o aviso de concluído vem de lá
+            if (root.plasma && root.plasma.panelDownloads) return
+            if (root.active && (!isPrivate || root.hasIncognitoTabs) && download.state === WebEngineDownloadRequest.DownloadCompleted)
+                root.showPassiveNotification("Download concluído: " + T.plain(download.downloadFileName),
+                                             "long", "Abrir pasta",
+                                             () => root.store.openFolder(download.downloadDirectory))
+        }
+    }
+
+    // Fechar a janela: libera as abas (e a contagem de abas anônimas) e avisa o main.py
+    onClosing: {
+        saveSession()
+        devPanel.close()
+        for (let i = 0; i < tabs.count; i++)
+            if (tabs.get(i).incognito) profiles.incognitoTabRemoved()
+        tabs.clear()
+        windows.closed(root)
+    }
+
+    ListModel { id: tabs }
+
+    // ------------------------------------------------------------ lógica
+    // Chamado por main.py depois de configurar o perfil.
+    function start() {
+        if (startUrls.length > 0)
+            for (const u of startUrls) newTab(store.fixUrl(u), false, startIncognito)
+        else
+            newTab("", false, startIncognito)
+    }
+
+    function newTab(target, background, incognito) {
+        if (incognitoWindow) incognito = true
+        if (incognito === true) profiles.incognitoTabAdded()
+        tabs.append({ initialUrl: target ? target.toString() : "", incognito: incognito === true })
+        const index = tabs.count - 1
+        if (!background)
+            currentIndex = index
+        if (!target && !background)
+            Qt.callLater(() => { if (root.currentTab && root.currentTab.isBlank) root.currentTab.focusStart() })
+        return tabRepeater.itemAt(index)
+    }
+
+    function closeTab(index) {
+        const item = tabRepeater.itemAt(index)
+        // Pedidos de permissão da aba que fecha: descartados sem resposta (o Chromium os
+        // cancela com a página). deny() aqui gravaria um bloqueio permanente do site.
+        if (pendingPermissions.some(r => r.tab === item))
+            pendingPermissions = pendingPermissions.filter(r => r.tab !== item)
+        const wasIncognito = tabs.get(index).incognito
+        if (item && !item.isBlank && !wasIncognito)
+            closedUrls = closedUrls.concat([item.pageUrl]).slice(-20)
+        if (tabs.count === 1) {
+            // Janela anônima: fechar a última aba fecha a janela (o onClosing desconta a aba e,
+            // se for a última anônima de todas, a sessão é destruída). Abrir uma aba vazia aqui
+            // somaria uma aba anônima antes de descontar, e a sessão nunca terminaria.
+            if (incognitoWindow) { root.close(); return }
+            tabs.remove(0)
+            newTab("")
+        } else {
+            if (index < currentIndex || (index === currentIndex && index === tabs.count - 1))
+                currentIndex = currentIndex - 1
+            tabs.remove(index)
+        }
+        // Fechou a última aba anônima (de todas as janelas): a sessão inteira é descartada.
+        if (wasIncognito) profiles.incognitoTabRemoved()
+    }
+
+    // Desanexa a aba para uma janela nova (arrastar para fora da faixa de abas)
+    function detachTab(index, globalX, globalY) {
+        const item = tabRepeater.itemAt(index)
+        if (!item) return
+        const incognito = tabs.get(index).incognito
+        const url = item.isBlank ? "" : item.pageUrl
+        if (tabs.count === 1 && globalX < 0) return       // única aba e sem posição: nada a fazer
+        windows.open(url ? [url] : [], incognito, globalX, globalY, root.width, root.height)
+        if (tabs.count === 1) {
+            root.close()                                  // era a única: a janela vai junto
+            return
+        }
+        if (index < currentIndex || (index === currentIndex && index === tabs.count - 1))
+            currentIndex = currentIndex - 1
+        tabs.remove(index)
+        if (incognito) profiles.incognitoTabRemoved()
+    }
+
+    // ---- arrastar abas entre janelas (o main.py guarda qual aba está sendo arrastada)
+    // Soltaram uma aba nesta faixa: da própria janela → reordena; de outra → entra aqui.
+    function acceptTabDrop(id, index) {
+        const r = windows.dropTab(root, id, index)
+        return r === "self" ? Qt.CopyAction : r === "moved" ? Qt.MoveAction : Qt.IgnoreAction
+    }
+    function moveTabTo(id, index) {
+        for (let from = 0; from < tabs.count; from++) {
+            const t = tabRepeater.itemAt(from)
+            if (!t || t.tabId !== id) continue
+            const to = Math.max(0, Math.min(tabs.count - 1, index > from ? index - 1 : index))
+            if (to !== from) tabs.move(from, to, 1)
+            currentIndex = to
+            return
+        }
+    }
+    function insertTransferredTab(url, incognito, index) {
+        newTab(url, false, incognito === true)
+        const last = tabs.count - 1
+        const to = Math.max(0, Math.min(index, last))
+        if (to !== last) tabs.move(last, to, 1)
+        currentIndex = to
+        raiseWindow()
+    }
+    // Fim do arrasto na janela de origem: a aba foi para outra janela (sai daqui) ou caiu
+    // fora de qualquer janela (vira janela nova). Cópia = reordenou aqui mesmo; nada a fazer.
+    function finishTabDrag(index, action) {
+        windows.endTabDrag()
+        if (action === Qt.MoveAction) removeTransferredTab(index)
+        else if (action === Qt.IgnoreAction) detachTab(index, -1, -1)
+    }
+    function removeTransferredTab(index) {
+        if (index < 0 || index >= tabs.count) return
+        const incognito = tabs.get(index).incognito
+        if (tabs.count === 1) {
+            root.close()                                  // era a única: a janela vai junto
+            return
+        }
+        if (index < currentIndex || (index === currentIndex && index === tabs.count - 1))
+            currentIndex = currentIndex - 1
+        tabs.remove(index)
+        if (incognito) profiles.incognitoTabRemoved()
+    }
+
+    // ---- repouso das abas (economia de memória e processador)
+    // A cada 15 s: aba parada há "freezeMinutes" congela; há "discardMinutes" (ou já, se a
+    // memória apertar) sai da memória. Só o que o motor recomenda (recommendedState) e nunca a
+    // aba atual, nem as que tocam som/vídeo, usam câmera/microfone/tela, carregam ou têm texto
+    // digitado não enviado. Memória apertada (< 20% livre): uma aba parada há 30 s por vez, a
+    // mais antiga; crítica (< 10%): todas as paradas há 5 s. A cada medição, não só a cada 15 s.
+    property var lastCurrentTab: null
+    onCurrentTabChanged: {
+        if (lastCurrentTab && lastCurrentTab !== currentTab) lastCurrentTab.lastActive = Date.now()
+        if (currentTab) currentTab.wake()
+        lastCurrentTab = currentTab
+    }
+    function manageTabs(force) {
+        const prefs = store.resourcePrefs
+        if (!prefs.enabled && !force) return
+        const now = Date.now()
+        const pressure = resources ? resources.pressure : 0
+        const Active = WebEngineView.LifecycleState.Active
+        const Frozen = WebEngineView.LifecycleState.Frozen
+        const Discarded = WebEngineView.LifecycleState.Discarded
+        const sleepers = []
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (!t || t.pending) continue
+            if (i === currentIndex) { t.lastActive = now; continue }
+            if (!t.canSleep) { if (!t.view.loading) t.lastActive = Math.max(t.lastActive, now - 60000); continue }
+            if (t.view.lifecycleState === Active) t.checkUnsavedInput()
+            const idle = now - t.lastActive
+            // O motor recomenda "Frozen" para aba ativa e só depois "Discarded"; com memória
+            // apertada não dá para esperar: qualquer aba que ele aceite pôr em repouso serve.
+            const restable = t.view.recommendedState !== Active
+            if (t.view.lifecycleState === Active && restable
+                    && (idle > prefs.freezeMinutes * 60000 || (pressure >= 1 && idle > 5000)))
+                t.view.lifecycleState = Frozen
+            if (t.view.lifecycleState !== Discarded && restable && !t.hasUnsavedInput)
+                sleepers.push(t)
+        }
+        sleepers.sort((a, b) => a.lastActive - b.lastActive)
+        for (const t of sleepers) {
+            const idle = now - t.lastActive
+            const byTime = prefs.discardMinutes > 0 && idle > prefs.discardMinutes * 60000
+            const byMemory = force || (pressure >= 2 && idle > 5000) || (pressure === 1 && idle > 30000)
+            if (byTime || byMemory) {
+                t.view.lifecycleState = Discarded
+                if (pressure === 1 && !force && !byTime) break       // apertada: uma por vez
+            }
+        }
+    }
+    Timer { interval: 15000; repeat: true; running: true; onTriggered: root.manageTabs(false) }
+    Connections {
+        target: root.resources
+        function onFreeRequested() { root.manageTabs(true) }
+        function onChanged() { if (root.resources.pressure >= 1) root.manageTabs(false) }    // apertada: não espera
+    }
+
+    function reopenClosedTab() {
+        if (closedUrls.length === 0)
+            return
+        const target = closedUrls[closedUrls.length - 1]
+        closedUrls = closedUrls.slice(0, -1)
+        newTab(target)
+    }
+
+    function navigate(target, inNewTab) {
+        // Nova aba a partir de uma aba anônima continua anônima (nada vaza para o perfil normal)
+        if (inNewTab || !currentTab) newTab(target, false, currentTab ? currentTab.incognito : false)
+        else currentTab.load(target)
+    }
+
+    function handleNewWindow(request, incognito) {
+        const background = request.destination === WebEngineNewWindowRequest.InNewBackgroundTab
+        const item = newTab("", background, incognito)
+        request.openIn(item.view)
+    }
+
+    function openSidebar(section) {
+        sidebar.section = section
+        sidebarVisible = true
+    }
+
+    function showSidebar(section) {
+        if (sidebarVisible && sidebar.section === section) {
+            sidebarVisible = false
+            return
+        }
+        sidebar.section = section
+        sidebarVisible = true
+    }
+
+    // Revogação pedida pelo main.py (desligar, recarregar após "desta vez", fechar o site…)
+    Connections {
+        target: root.permissions
+        function onDropRequested(priv, origin, types) {
+            for (let i = 0; i < tabRepeater.count; i++) {
+                const t = tabRepeater.itemAt(i)
+                if (t && t.incognito === priv) t.dropGrants(origin, types)
+            }
+        }
+    }
+
+    function tabForView(view) {
+        if (!view) return null
+        for (let i = 0; i < tabRepeater.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (t && t.view === view) return t
+        }
+        return null
+    }
+
+    // ---- permissões: as decisões são do Konstela (main.py → Permissions), não do motor
+    function permissionOrigin(p) { return p.origin.toString().replace(/\/$/, "") }
+    function handlePermission(permission, tab, priv) {
+        const origin = permissionOrigin(permission)
+        const type = permission.permissionType
+        const d = permissions ? permissions.decision(origin, type, priv) : ""
+        if (d === "grant") {
+            permission.grant()
+            tab.keepGrant(permission, origin, type)
+            permissions.granted(origin, type, priv, "always", tab.tabId)
+            return
+        }
+        if (d === "deny") { permission.deny(); return }
+        // Insistência: 3 recusas em 2 minutos → recusa sozinho até a página recarregar
+        const now = Date.now()
+        const recent = tab.permissionDenials.filter(t => now - t < 120000)
+        if (recent.length >= 3) {
+            permission.deny()
+            if (permissions) permissions.resetEngine(origin, type, priv)
+            tab.anomaly("permission-spam", { what: permissionWhat(permission), count: recent.length + 1 })
+            return
+        }
+        // Um pedido igual da mesma aba já esperando: não empilha
+        if (pendingPermissions.some(r => r.tab === tab && r.permission.permissionType === type
+                                    && permissionOrigin(r.permission) === origin)) {
+            permission.deny()
+            if (permissions) permissions.resetEngine(origin, type, priv)
+            return
+        }
+        pendingPermissions = pendingPermissions.concat([{ permission: permission, isPrivate: priv, tab: tab }])
+    }
+
+    function permissionWhat(p) {
+        let what = "usar um recurso do sistema"
+        const labels = [
+            ["MediaAudioCapture", "usar o microfone"],
+            ["MediaVideoCapture", "usar a câmera"],
+            ["MediaAudioVideoCapture", "usar o microfone e a câmera"],
+            ["DesktopVideoCapture", "compartilhar sua tela"],
+            ["DesktopAudioVideoCapture", "compartilhar sua tela e o áudio"],
+            ["Notifications", "mostrar notificações"],
+            ["Geolocation", "saber sua localização"],
+            ["ClipboardReadWrite", "acessar a área de transferência"],
+            ["MouseLock", "capturar o ponteiro do mouse"],
+            ["LocalFontsAccess", "ler as fontes instaladas"],
+        ]
+        for (const [key, label] of labels) {
+            const value = WebEnginePermission.PermissionType[key]
+            if (value !== undefined && p.permissionType === value) {
+                what = label
+                break
+            }
+        }
+        return what
+    }
+    function permissionText(p) {
+        return "<b>" + escapeHtml(p.origin.toString().replace(/\/$/, "")) + "</b> quer " + permissionWhat(p) + "."
+    }
+
+    function escapeHtml(t) { return T.escapeHtml(t) }
+
+    // Pedido da aba atual (os de abas em segundo plano esperam ela vir para a frente)
+    readonly property var currentPermission: pendingPermissions.find(r => r.tab === currentTab) || null
+    onCurrentPermissionChanged: { permissionArm.armed = false; if (currentPermission) permissionArm.restart() }
+    Timer {
+        id: permissionArm
+        property bool armed: false
+        interval: 750
+        onTriggered: armed = true
+    }
+
+    // choice: "once" (desta vez), "always" (sempre neste site), "block" (bloquear), "notnow" (agora não)
+    function answerPermission(choice) {
+        const req = currentPermission
+        if (!req) return
+        const p = req.permission
+        const origin = permissionOrigin(p), type = p.permissionType
+        pendingPermissions = pendingPermissions.filter(r => r !== req)
+        if (choice === "once" || choice === "always") {
+            p.grant()
+            req.tab.keepGrant(p, origin, type)
+            if (permissions) permissions.granted(origin, type, req.isPrivate, choice, req.tab.tabId)
+        } else {
+            p.deny()
+            if (choice === "block") {
+                if (permissions) permissions.denied(origin, type, req.isPrivate)
+            } else {
+                // "Agora não": não vira regra; o motor esquece e a contagem anti-insistência sobe
+                if (permissions) permissions.resetEngine(origin, type, req.isPrivate)
+                req.tab.permissionDenials = req.tab.permissionDenials.concat([Date.now()])
+            }
+        }
+    }
+
+    function setWebFullScreen(on) {
+        webFullScreen = on
+        // Aviso visível: uma página em tela cheia poderia imitar a interface do navegador.
+        if (on) showPassiveNotification("Tela cheia — pressione Esc para sair")
+        if (on) root.showFullScreen(); else root.showNormal()
+    }
+
+    // ---- senhas
+    property int loginCheckId: -1
+    property var loginCandidate: null
+
+    function onLoginSubmitted(host, user, password) {
+        if (!host || store.isNeverSave(host))
+            return
+        loginCandidate = { host: host, user: user, password: password }
+        if (passwords.hasFor(host)) {
+            // Já existe algo salvo: só pergunta se for um usuário novo ou uma senha diferente.
+            loginCheckId = Math.floor(Math.random() * 1e9)
+            passwords.requestFor(loginCheckId, host, false)
+        } else {
+            pendingLogin = Object.assign({ update: false }, loginCandidate)
+        }
+    }
+
+    function answerLogin(action) {
+        const l = pendingLogin
+        pendingLogin = null
+        if (!l) return
+        if (action === "save") passwords.save(l.host, l.user, l.password)
+        else if (action === "never") store.addNeverSave(l.host)
+    }
+
+    ClearDataDialog {
+        id: clearDialog
+        store: root.store
+        cleaner: root.cleaner
+    }
+    Connections {
+        target: root.cleaner
+        ignoreUnknownSignals: true
+        function onDone(text) { if (root.active) root.showPassiveNotification(text) }
+    }
+    Shortcut { sequences: ["Ctrl+Shift+Del", "Ctrl+Shift+Backspace"]; onActivated: clearDialog.open() }
+
+    MasterPasswordDialog {
+        id: masterDialog
+        passwords: root.passwords
+    }
+    function askMasterPassword(mode) { masterDialog.ask(mode) }
+    function openClearDialog() { clearDialog.open() }
+
+    QrDialog { id: qrDialog }
+    TaskManager { id: taskManager; windows: root.windows; resources: root.resources }
+    function openTaskManager() { taskManager.open() }
+    Shortcut { sequence: "Shift+Esc"; onActivated: taskManager.open() }
+
+    // Para o gerenciador de tarefas (main.py junta as abas de todas as janelas)
+    function tabsInfo() {
+        const out = []
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (!t) continue
+            const inc = tabs.get(i).incognito
+            out.push({
+                id: t.tabId, blank: t.isBlank, incognito: inc,
+                title: t.isBlank ? (inc ? "Aba anônima" : "Nova aba") : (t.pageTitle || T.displayUrl(t.pageUrl)),
+                pid: t.pending ? 0 : Number(t.view.renderProcessPid),
+                state: t.pending ? "pending" : ["active", "frozen", "discarded"][t.view.lifecycleState],
+                current: i === currentIndex, audible: t.view.recentlyAudible === true, unsaved: t.hasUnsavedInput
+            })
+        }
+        return out
+    }
+    function tabCommand(id, action) {
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (!t || t.tabId !== id) continue
+            if (action === "show") { currentIndex = i; raiseWindow() }
+            else if (action === "close") closeTab(i)
+            else if (action === "discard" && i !== currentIndex && !t.pending && !t.hasUnsavedInput
+                     && t.view.lifecycleState !== WebEngineView.LifecycleState.Discarded)
+                t.view.lifecycleState = WebEngineView.LifecycleState.Discarded
+            return true
+        }
+        return false
+    }
+
+    SettingsView {
+        id: settingsView
+        window: root
+        store: root.store
+        passwords: root.passwords
+        adblock: root.adblock
+        permissions: root.permissions
+        securityLog: root.securityLog
+        defaultBrowser: root.defaultBrowser
+        extensions: root.extensions
+        plasma: root.plasma
+        resources: root.resources
+        appInfo: root.appInfo
+    }
+    // Atalho padrão do KDE para "Configurar…"
+    Shortcut { sequence: "Ctrl+Shift+,"; onActivated: settingsView.open() }
+
+    Connections {
+        target: root.passwords
+        function onUnlockRequested() { if (!masterDialog.opened) masterDialog.ask() }
+        function onCredentialsReady(requestId, host, creds) {
+            if (requestId !== root.loginCheckId || !root.loginCandidate) return
+            root.loginCheckId = -1
+            const c = root.loginCandidate
+            const existing = creds.find(x => x.user === c.user)
+            if (!existing) root.pendingLogin = Object.assign({ update: false }, c)
+            else if (existing.password !== c.password) root.pendingLogin = Object.assign({ update: true }, c)
+            root.loginCandidate = null
+        }
+        function onSaved(host, user) { root.showPassiveNotification("Senha salva no KWallet") }
+        function onFailed(message) { root.showPassiveNotification("KWallet: " + message, "long") }
+    }
+
+    ScreenShareDialog { id: screenShareDialog }
+
+    // ---- ferramentas do desenvolvedor
+    function inspect(tab, fromMenu) {
+        if (devPanel.opened && devPanel.inspectedView === tab.view) return   // já ligado: o Chromium inspeciona
+        devPanel.open(tab)
+        // Repetir o InspectElement sem um menu de contexto derruba o QtWebEngine (pedido de menu nulo)
+        if (fromMenu !== true) return
+        inspectAgain.target = tab
+        inspectAgain.restart()
+    }
+    Timer {
+        id: inspectAgain
+        property var target: null
+        interval: 600                       // espera o DevTools carregar e repete o "Inspecionar"
+        onTriggered: if (target && devPanel.inspectedView === target.view) target.view.triggerWebAction(WebEngineView.InspectElement)
+    }
+    Shortcut { sequences: ["F12", "Ctrl+Shift+I"]; onActivated: devPanel.toggle(root.currentTab) }
+    Shortcut { sequence: "Ctrl+U"; onActivated: if (root.currentTab) root.currentTab.viewSource() }
+
+    onCurrentViewChanged: {
+        if (devPanel.opened && currentTab) devPanel.attach(currentTab)   // as ferramentas seguem a aba atual
+        // Troca de aba: a barra sempre mostra o endereço da aba nova, mesmo se estava com foco
+        urlBar.reset()
+        // (a barra só enxerga a aba nova no próximo ciclo)
+        Qt.callLater(() => { if (!urlBar.activeFocus || (root.currentTab && root.currentTab.isBlank)) urlBar.reset() })
+        if (currentTab && currentTab.isBlank)
+            Qt.callLater(() => { if (root.currentTab && root.currentTab.isBlank) root.currentTab.focusStart() })
+        if (findVisible && currentView)
+            currentView.findText("")
+    }
+
+    Connections {
+        target: root.currentView
+        ignoreUnknownSignals: true
+        function onUrlChanged() { urlBar.sync() }
+        function onFindTextFinished(result) {
+            findStatus.text = result.numberOfMatches > 0
+                ? result.activeMatch + " de " + result.numberOfMatches
+                : (findField.text ? "Nada encontrado" : "")
+        }
+    }
+
+    Connections {
+        target: root.extensions
+        ignoreUnknownSignals: true
+        function onMessage(text) { root.showPassiveNotification(text, "long") }
+    }
+
+    Connections {
+        target: root.notifier
+        function onActivated(origin) {
+            for (let i = 0; i < tabs.count; i++) {
+                const item = tabRepeater.itemAt(i)
+                if (item && item.pageUrl.startsWith(origin)) {
+                    root.currentIndex = i
+                    break
+                }
+            }
+            root.show()
+            root.raise()
+            root.requestActivate()
+        }
+    }
+
+    // -------------------------------------------------------- atalhos
+    Shortcut { sequences: [StandardKey.AddTab]; onActivated: root.newTab("") }
+    Shortcut { sequence: "Ctrl+Shift+N"; onActivated: root.newTab("", false, true) }
+    Shortcut { sequences: [StandardKey.Close]; onActivated: root.closeTab(root.currentIndex) }
+    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: root.reopenClosedTab() }
+    // Teclas de mídia do teclado (quando a janela está em foco)
+    Shortcut { sequences: ["Media Play", "Toggle Media Play/Pause", "Media Pause"]; context: Qt.ApplicationShortcut; onActivated: mediaButton.toggleLatest() }
+    Shortcut { sequences: ["Ctrl+Shift+Space"]; onActivated: mediaButton.toggleLatest() }
+    Shortcut { sequences: ["Ctrl+L", "Alt+D", "F6"]; onActivated: urlBar.focusAddress() }
+    Shortcut { sequences: ["Ctrl+K", "Ctrl+E"]; onActivated: urlBar.startSearch(""); onActivatedAmbiguously: console.warn("Ctrl+K ambíguo") }
+    Shortcut { sequences: [StandardKey.Refresh, "Ctrl+R"]; onActivated: root.currentView && root.currentView.reload() }
+    Shortcut { sequences: ["Ctrl+Shift+R", "Shift+F5"]; onActivated: root.currentView && root.currentView.triggerWebAction(WebEngineView.ReloadAndBypassCache) }
+    Shortcut { sequences: [StandardKey.Back]; onActivated: root.currentView && root.currentView.goBack() }
+    Shortcut { sequences: [StandardKey.Forward]; onActivated: root.currentView && root.currentView.goForward() }
+    Shortcut { sequence: "Ctrl+D"; onActivated: starButton.clicked() }
+    Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; onActivated: root.currentIndex = (root.currentIndex + 1) % tabs.count }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+PgUp"]; onActivated: root.currentIndex = (root.currentIndex - 1 + tabs.count) % tabs.count }
+    Repeater {
+        model: 9
+        delegate: Item {
+            required property int index
+            Shortcut {
+                sequence: "Alt+" + (index + 1)
+                onActivated: root.currentIndex = index === 8 ? tabs.count - 1 : Math.min(index, tabs.count - 1)
+            }
+        }
+    }
+    Shortcut { sequences: [StandardKey.Find]; onActivated: { root.findVisible = true; findField.forceActiveFocus(); findField.selectAll() } }
+    Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; onActivated: if (root.currentView) root.currentView.zoomFactor = Math.min(5, root.currentView.zoomFactor + 0.1) }
+    Shortcut { sequences: [StandardKey.ZoomOut]; onActivated: if (root.currentView) root.currentView.zoomFactor = Math.max(0.25, root.currentView.zoomFactor - 0.1) }
+    Shortcut { sequence: "Ctrl+0"; onActivated: if (root.currentView) root.currentView.zoomFactor = 1.0 }
+    Shortcut { sequence: "F11"; onActivated: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
+    Shortcut { sequences: ["Ctrl+B", "Ctrl+Shift+O"]; onActivated: root.showSidebar("bookmarks") }
+    Shortcut { sequence: "Ctrl+H"; onActivated: root.showSidebar("history") }
+    Shortcut { sequences: ["Ctrl+J", "Ctrl+Shift+Y"]; onActivated: root.showSidebar("downloads") }
+    Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.showSidebar("passwords") }
+    Shortcut { sequence: "Ctrl+Shift+L"; onActivated: if (root.currentTab) root.currentTab.requestFill("") }
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.webFullScreen && !mediaButton.down
+        onActivated: root.currentView.triggerWebAction(WebEngineView.ExitFullScreen)
+    }
+
+    // ---------------------------------------------------------- página
+    property Kirigami.Page mainPage: Kirigami.Page {
+        padding: 0
+        globalToolBarStyle: Kirigami.ApplicationHeaderStyle.None
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            TabStrip {
+                id: tabStrip
+                Layout.fillWidth: true
+                visible: !root.webFullScreen
+                model: tabs
+                tabRepeater: tabRepeater
+                currentIndex: root.currentIndex
+                activeColor: navBar.Kirigami.Theme.backgroundColor
+                onSelected: (index) => root.currentIndex = index
+                onCloseRequested: (index) => root.closeTab(index)
+                onNewTabRequested: root.newTab("")
+                onDetachRequested: (index, gx, gy) => root.detachTab(index, gx, gy)
+                onTabDragStarting: (index) => {
+                    const t = tabRepeater.itemAt(index)
+                    if (t) windows.startTabDrag(root, t.tabId, t.isBlank ? "" : t.pageUrl, tabs.get(index).incognito)
+                }
+                onTabDragFinished: (index, action) => root.finishTabDrag(index, action)
+                tabDropHandler: (id, index) => root.acceptTabDrop(id, index)
+                onMoveRequested: (from, to) => {
+                    const cur = root.currentTab
+                    tabs.move(from, to, 1)
+                    for (let i = 0; i < tabs.count; i++) if (tabRepeater.itemAt(i) === cur) root.currentIndex = i
+                }
+            }
+
+            // Navegação
+            QQC2.ToolBar {
+                id: navBar
+                Layout.fillWidth: true
+                visible: !root.webFullScreen
+                Kirigami.Theme.colorSet: Kirigami.Theme.Window
+                Kirigami.Theme.inherit: false
+                topPadding: Kirigami.Units.smallSpacing
+                bottomPadding: Kirigami.Units.smallSpacing
+
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: Kirigami.Units.smallSpacing
+
+                    NavButton {
+                        id: sidebarButton
+                        readonly property int activeDownloads: root.downloads.filter(d => d.state === WebEngineDownloadRequest.DownloadInProgress).length
+                        icon.name: root.sidebarVisible ? "sidebar-collapse-left" : "sidebar-expand-left"
+                        checkable: true
+                        checked: root.sidebarVisible
+                        // Com download em andamento, abre direto na lista de downloads
+                        onClicked: activeDownloads > 0 && !root.sidebarVisible ? root.openSidebar("downloads")
+                                                                                : root.sidebarVisible = !root.sidebarVisible
+                        tip: activeDownloads > 0 ? activeDownloads + " download(s) em andamento"
+                                                 : "Favoritos, histórico, downloads, senhas e mais (Ctrl+B)"
+                        // Selo com o número de downloads em andamento
+                        Rectangle {
+                            visible: sidebarButton.activeDownloads > 0
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 2
+                            width: Math.max(height, badgeText.implicitWidth + 6)
+                            height: badgeText.implicitHeight + 2
+                            radius: height / 2
+                            color: Kirigami.Theme.highlightColor
+                            QQC2.Label {
+                                id: badgeText
+                                anchors.centerIn: parent
+                                text: sidebarButton.activeDownloads
+                                color: Kirigami.Theme.highlightedTextColor
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize * 0.85
+                                font.bold: true
+                            }
+                            SequentialAnimation on opacity {
+                                running: sidebarButton.activeDownloads > 0
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.55; duration: 700; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+                            }
+                        }
+                    }
+                    Kirigami.Separator {
+                        Layout.fillHeight: true
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        Layout.bottomMargin: Kirigami.Units.smallSpacing
+                    }
+                    NavButton {
+                        icon.name: "go-previous"
+                        enabled: root.currentView && root.currentView.canGoBack
+                        onClicked: root.currentView.goBack()
+                        tip: "Voltar (Alt+←)"
+                    }
+                    NavButton {
+                        icon.name: "go-next"
+                        enabled: root.currentView && root.currentView.canGoForward
+                        onClicked: root.currentView.goForward()
+                        tip: "Avançar (Alt+→)"
+                    }
+                    NavButton {
+                        readonly property bool loading: root.currentView && root.currentView.loading
+                        icon.name: loading ? "process-stop" : "view-refresh"
+                        enabled: root.currentTab && !root.currentTab.isBlank
+                        onClicked: loading ? root.currentView.stop() : root.currentView.reload()
+                        tip: loading ? "Parar" : "Recarregar (F5)"
+                    }
+
+                    UrlBar {
+                        id: urlBar
+                        Layout.fillWidth: true
+                        store: root.store
+                        passwords: root.passwords
+                        tab: root.currentTab
+                        adblock: root.adblock
+                        permissions: root.permissions
+                        security: root.security
+                        onNavigateRequested: (url, newTab) => root.navigate(url, newTab)
+                        onManageEnginesRequested: root.showSidebar("engines")
+                        onManagePasswordsRequested: root.showSidebar("passwords")
+                        onSitePermissionsRequested: (origin) => {
+                            sidebar.permissionFilter = origin
+                            root.openSidebar("permissions")
+                        }
+                        onFillRequested: (user) => root.currentTab.requestFill(user)
+                        onUnlockPasswordsRequested: root.passwords.requestUnlock()
+                        onEscaped: {
+                            urlBar.reset()
+                            if (root.currentTab && !root.currentTab.isBlank) root.currentView.forceActiveFocus()
+                        }
+                    }
+
+                    // Câmera/microfone/tela em uso pelo site da aba atual (fora da barra de endereços)
+                    CaptureIndicator {
+                        Layout.leftMargin: Kirigami.Units.smallSpacing
+                        Layout.rightMargin: Kirigami.Units.smallSpacing
+                        Layout.alignment: Qt.AlignVCenter
+                        tab: root.currentTab
+                        permissions: root.permissions
+                        capture: root.capture
+                        onSitePermissionsRequested: (origin) => {
+                            sidebar.permissionFilter = origin
+                            root.openSidebar("permissions")
+                        }
+                    }
+
+                    NavButton {
+                        id: starButton
+                        readonly property bool marked: root.store.bookmarks, root.currentView !== null && root.store.isBookmarked(root.currentView.url.toString())
+                        enabled: root.currentTab && !root.currentTab.isBlank
+                        icon.name: marked ? "starred-symbolic" : "non-starred-symbolic"
+                        icon.color: marked ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                        onClicked: if (enabled) root.store.toggleBookmark(root.currentView.url.toString(),
+                                                                          root.currentView.title,
+                                                                          root.currentView.icon.toString())
+                        tip: marked ? "Remover dos favoritos" : "Adicionar aos favoritos (Ctrl+D)"
+                    }
+                    NavButton {
+                        id: extButton
+                        readonly property var withPopup: root.extensions ? root.extensions.items.filter(e => e.enabled && e.popupUrl) : []
+                        visible: withPopup.length > 0
+                        icon.name: "plugins"
+                        tip: "Extensões"
+                        down: extMenu.visible || pressed
+                        onClicked: extMenu.visible ? extMenu.close() : extMenu.open()
+
+                        QQC2.Menu {
+                            id: extMenu
+                            modal: false
+                            dim: false
+                            y: extButton.height
+                            closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
+                            Instantiator {
+                                model: extButton.withPopup
+                                delegate: QQC2.MenuItem {
+                                    required property var modelData
+                                    text: modelData.name
+                                    icon.name: "plugins"
+                                    onTriggered: extPopup.show(modelData)
+                                }
+                                onObjectAdded: (index, object) => extMenu.insertItem(index, object)
+                                onObjectRemoved: (index, object) => extMenu.removeItem(object)
+                            }
+                            QQC2.MenuSeparator {}
+                            QQC2.MenuItem { text: "Gerenciar extensões…"; icon.name: "configure"; onTriggered: root.showSidebar("extensions") }
+                        }
+
+                        // Popup da extensão (a "janelinha" que abre ao clicar no ícone)
+                        QQC2.Popup {
+                            id: extPopup
+                            property string popupUrl: ""
+                            function show(ext) { popupUrl = ext.popupUrl; open() }
+                            y: extButton.height + Kirigami.Units.smallSpacing
+                            x: extButton.width - width
+                            width: Kirigami.Units.gridUnit * 22
+                            height: Kirigami.Units.gridUnit * 28
+                            padding: 1
+                            onClosed: popupUrl = ""
+                            contentItem: Loader {
+                                active: extPopup.popupUrl !== ""
+                                sourceComponent: WebEngineView {
+                                    profile: root.browserProfile
+                                    url: extPopup.popupUrl
+                                    onWindowCloseRequested: extPopup.close()
+                                }
+                            }
+                        }
+                    }
+                    MediaButton {
+                        id: mediaButton
+                        tabRepeater: tabRepeater
+                        tabCount: tabs.count
+                        onActivateTab: (index) => root.currentIndex = index
+                    }
+                    NavButton {
+                        id: menuButton
+                        icon.name: "application-menu"
+                        down: mainMenu.visible || pressed
+                        // Alterna: clicar com o menu aberto fecha (sem precisar esperar).
+                        onClicked: mainMenu.visible ? mainMenu.close() : mainMenu.open()
+                        tip: "Menu"
+
+                        QQC2.Menu {
+                            id: mainMenu
+                            modal: false
+                            dim: false
+                            y: menuButton.height
+                            x: menuButton.width - width
+                            // Clique no próprio botão não conta como "clique fora".
+                            closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
+
+                            QQC2.MenuItem { text: "Nova aba"; icon.name: "tab-new"; onTriggered: root.newTab("") }
+                            QQC2.MenuItem { text: "Nova aba anônima"; icon.name: "view-private"; onTriggered: root.newTab("", false, true) }
+                            QQC2.MenuItem { text: "Reabrir aba fechada"; icon.name: "edit-undo"; enabled: root.closedUrls.length > 0; onTriggered: root.reopenClosedTab() }
+                            QQC2.MenuSeparator {}
+                            ShareMenu {
+                                plasma: root.plasma
+                                store: root.store
+                                url: root.currentTab && !root.currentTab.isBlank ? root.currentTab.view.url.toString() : ""
+                                pageTitle: root.currentTab ? root.currentTab.view.title : ""
+                                onQrRequested: (url, title) => qrDialog.show(url, title)
+                                onShared: (message) => root.showPassiveNotification(message, "short")
+                            }
+                            QQC2.MenuSeparator {}
+                            QQC2.MenuItem {
+                                text: "Modo escuro nas páginas"
+                                icon.name: "weather-clear-night"
+                                checkable: true
+                                checked: root.store.forceDark
+                                onTriggered: root.store.setForceDark(checked)
+                            }
+                            QQC2.MenuSeparator {}
+                            QQC2.MenuItem { text: "Procurar na página"; icon.name: "edit-find"; onTriggered: { root.findVisible = true; findField.forceActiveFocus() } }
+                            QQC2.MenuItem {
+                                text: "Zoom: " + Math.round((root.currentView ? root.currentView.zoomFactor : 1) * 100) + "%"
+                                icon.name: "zoom-original"
+                                onTriggered: if (root.currentView) root.currentView.zoomFactor = 1.0
+                            }
+                            QQC2.MenuItem { text: "Tela cheia"; icon.name: "view-fullscreen"; onTriggered: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
+                            QQC2.MenuSeparator {}
+                            QQC2.MenuItem { text: "Painel lateral"; icon.name: "sidebar-expand-left"; onTriggered: root.sidebarVisible = true }
+                            QQC2.MenuItem { text: "Ferramentas do desenvolvedor"; icon.name: "tools"; onTriggered: devPanel.toggle(root.currentTab) }
+                            QQC2.MenuItem { text: "Ver código-fonte"; icon.name: "text-html"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentTab.viewSource() }
+                            QQC2.MenuItem { text: "Apagar dados de navegação…"; icon.name: "edit-clear-history"; onTriggered: clearDialog.open() }
+                            QQC2.MenuSeparator { visible: root.defaultBrowser && !root.defaultBrowser.isDefault }
+                            QQC2.MenuItem {
+                                visible: root.defaultBrowser && !root.defaultBrowser.isDefault
+                                height: visible ? implicitHeight : 0
+                                text: "Tornar o Konstela o navegador padrão"
+                                icon.name: "starred-symbolic"
+                                onTriggered: root.makeDefaultBrowser()
+                            }
+                            QQC2.MenuSeparator {}
+                            QQC2.MenuItem { text: "Gerenciador de tarefas"; icon.name: "speedometer"; onTriggered: taskManager.open() }
+                            QQC2.MenuItem { text: "Configurar Konstela…"; icon.name: "configure"; onTriggered: settingsView.open() }
+                            QQC2.MenuItem { text: "Sobre o Konstela"; icon.name: "help-about"; onTriggered: settingsView.open("about") }
+                        }
+                    }
+                }
+            }
+
+            // Progresso de carregamento
+            Item {
+                id: progressTrack
+                Layout.fillWidth: true
+                implicitHeight: 3
+                visible: !root.webFullScreen
+                readonly property bool loading: root.currentView !== null && root.currentView.loading
+                readonly property real progress: root.currentView ? root.currentView.loadProgress : 0
+                clip: true
+
+                Rectangle {
+                    id: progressBar
+                    height: parent.height
+                    radius: height / 2
+                    width: parent.width * Math.max(0.04, progressTrack.progress / 100)
+                    opacity: progressTrack.loading ? 1 : 0
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: Qt.alpha(Kirigami.Theme.highlightColor, 0.6) }
+                        GradientStop { position: 1; color: Kirigami.Theme.highlightColor }
+                    }
+                    Behavior on width { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
+                    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+                }
+                // Brilho que corre pela barra enquanto a página ainda não respondeu
+                Rectangle {
+                    id: shimmer
+                    width: parent.width * 0.25
+                    height: parent.height
+                    visible: progressTrack.loading && progressTrack.progress < 30
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: "transparent" }
+                        GradientStop { position: 0.5; color: Qt.alpha(Kirigami.Theme.highlightColor, 0.8) }
+                        GradientStop { position: 1; color: "transparent" }
+                    }
+                    NumberAnimation on x {
+                        running: shimmer.visible
+                        loops: Animation.Infinite
+                        from: -progressTrack.width * 0.25
+                        to: progressTrack.width
+                        duration: 1100
+                        easing.type: Easing.InOutQuad
+                    }
+                }
+            }
+
+            // Pedidos de permissão (microfone, câmera, notificações…)
+            // Restaurar as abas da última vez
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                visible: root.offerRestore && root.windows.restoreCount > 0
+                type: Kirigami.MessageType.Information
+                icon.name: "tab-duplicate"
+                text: (root.windows.restoreCount === 1 ? "Restaurar a aba" : "Restaurar as " + root.windows.restoreCount + " abas")
+                      + " da última vez"
+                      + (root.windows.restoreWindows > 1 ? " (em " + root.windows.restoreWindows + " janelas)" : "") + "?"
+                actions: [
+                    Kirigami.Action { text: "Restaurar"; icon.name: "edit-undo"; onTriggered: root.windows.restore(root) },
+                    Kirigami.Action { text: "Agora não"; icon.name: "dialog-close"; onTriggered: root.windows.dismissRestore() }
+                ]
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                visible: root.pendingFiles.length > 0
+                type: Kirigami.MessageType.Warning
+                icon.name: "document-open"
+                text: root.pendingFiles.length === 0 ? ""
+                    : "Outro programa pediu para abrir " + (root.pendingFiles.length === 1 ? "o arquivo local " : root.pendingFiles.length + " arquivos locais, começando por ")
+                      + "<b>" + root.escapeHtml(T.displayUrl(decodeURIComponent(root.pendingFiles[0].url.replace(/^file:\/\//, "")))) + "</b>. Abrir?"
+                actions: [
+                    Kirigami.Action {
+                        text: "Abrir"; icon.name: "document-open"; enabled: fileArm.armed
+                        onTriggered: {
+                            for (const f of root.pendingFiles) root.newTab(f.url, false, f.isPrivate)
+                            root.pendingFiles = []
+                        }
+                    },
+                    Kirigami.Action { text: "Ignorar"; icon.name: "dialog-cancel"; onTriggered: root.pendingFiles = [] }
+                ]
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                visible: root.currentPermission !== null
+                type: Kirigami.MessageType.Information
+                icon.name: "dialog-question"
+                text: root.currentPermission ? root.permissionText(root.currentPermission.permission) : ""
+                actions: [
+                    // "Permitir" só depois de um instante: um clique já em andamento (ou um site que
+                    // pede duplo clique e faz a barra surgir sob o ponteiro) não aceita sem querer
+                    Kirigami.Action {
+                        text: "Permitir desta vez"; icon.name: "dialog-ok-apply"; enabled: permissionArm.armed
+                        tooltip: "Vale até a página recarregar, mudar de site ou a aba fechar"
+                        onTriggered: root.answerPermission("once")
+                    },
+                    Kirigami.Action {
+                        text: root.currentPermission && root.currentPermission.isPrivate ? "Permitir nesta sessão anônima" : "Sempre permitir"
+                        icon.name: "emblem-favorite"; enabled: permissionArm.armed
+                        tooltip: "O site não pergunta de novo (pode ser revogado no cadeado ou no painel Permissões)"
+                        onTriggered: root.answerPermission("always")
+                    },
+                    Kirigami.Action {
+                        text: "Bloquear"; icon.name: "dialog-cancel"
+                        tooltip: "O site não pode mais pedir isso"
+                        onTriggered: root.answerPermission("block")
+                    },
+                    Kirigami.Action {
+                        text: "Agora não"; icon.name: "dialog-close"
+                        displayHint: Kirigami.DisplayHint.IconOnly
+                        onTriggered: root.answerPermission("notnow")
+                    }
+                ]
+            }
+
+            // Salvar senha no KWallet
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                visible: root.pendingLogin !== null
+                type: root.pendingLogin && root.pendingLogin.host.startsWith("http://") ? Kirigami.MessageType.Warning : Kirigami.MessageType.Positive
+                icon.name: "dialog-password"
+                text: !root.pendingLogin ? ""
+                    : (root.pendingLogin.update ? "Atualizar a senha salva de " : "Salvar a senha de ")
+                      + "<b>" + root.escapeHtml(root.pendingLogin.user || "(sem usuário)") + "</b> em <b>" + root.escapeHtml(root.pendingLogin.host) + "</b> no KWallet?"
+                      + (root.pendingLogin.host.startsWith("http://") ? "<br>⚠ Esta página não usa HTTPS: a senha trafegou sem criptografia." : "")
+                actions: [
+                    Kirigami.Action {
+                        text: root.pendingLogin && root.pendingLogin.update ? "Atualizar" : "Salvar"
+                        icon.name: "document-save"
+                        onTriggered: root.answerLogin("save")
+                    },
+                    Kirigami.Action { text: "Nunca neste site"; icon.name: "dialog-cancel"; onTriggered: root.answerLogin("never") },
+                    Kirigami.Action { text: "Agora não"; icon.name: "window-close"; onTriggered: root.answerLogin("later") }
+                ]
+            }
+
+            // Painel lateral + conteúdo
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                // O painel desliza pela esquerda; a largura anima ao abrir e fechar.
+                Item {
+                    id: sidebarHolder
+                    readonly property bool shown: root.sidebarVisible && !root.webFullScreen
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: shown ? root.sidebarWidth : 0
+                    visible: Layout.preferredWidth > 0
+                    clip: true
+                    Behavior on Layout.preferredWidth {
+                        enabled: !resizeHandle.pressed
+                        NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                    }
+
+                Sidebar {
+                    id: sidebar
+                    width: root.sidebarWidth
+                    height: parent.height
+                    x: sidebarHolder.width - width          // entra deslizando da esquerda
+                    opacity: sidebarHolder.shown ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+                    store: root.store
+                    passwords: root.passwords
+                    downloads: root.downloads
+                    extensions: root.extensions
+                    permissions: root.permissions
+                    securityLog: root.securityLog
+                    onOpenUrl: (url, newTab) => root.navigate(url, newTab)
+                    onMasterPasswordRequested: (mode) => masterDialog.ask(mode)
+                    onCloseRequested: root.sidebarVisible = false
+                }
+                }
+
+                // Borda arrastável para ajustar a largura do painel
+                Rectangle {
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    visible: sidebarHolder.visible
+                    color: Qt.alpha(Kirigami.Theme.textColor, resizeHandle.containsMouse || resizeHandle.pressed ? 0.35 : 0.15)
+                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    MouseArea {
+                        id: resizeHandle
+                        anchors.fill: parent
+                        anchors.leftMargin: -4
+                        anchors.rightMargin: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        onPositionChanged: (mouse) => {
+                            if (!pressed) return
+                            const p = mapToItem(sidebarHolder.parent, mouse.x, 0)
+                            root.sidebarWidth = Math.max(Kirigami.Units.gridUnit * 14, Math.min(Kirigami.Units.gridUnit * 40, p.x))
+                        }
+                    }
+                }
+
+                QQC2.SplitView {
+                    id: contentSplit
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    orientation: devPanel.dock === "right" ? Qt.Horizontal : Qt.Vertical
+
+                StackLayout {
+                    QQC2.SplitView.fillWidth: true
+                    QQC2.SplitView.fillHeight: true
+                    currentIndex: root.currentIndex
+
+                    Repeater {
+                        id: tabRepeater
+                        model: tabs
+                        delegate: BrowserTab {
+                            id: tabDelegate
+                            required property int index
+                            required property var model
+                            store: root.store
+                            passwords: root.passwords
+                            security: root.security
+                            adblock: root.adblock
+                            incognito: model.incognito
+                            onOpenInNewTabRequested: (target) => root.newTab(target, true, model.incognito)
+                            profile: model.incognito ? root.incognitoProfile : root.browserProfile
+                            initialUrl: model.initialUrl
+                            onNewWindowRequested: (request) => root.handleNewWindow(request, model.incognito)
+                            permissions: root.permissions
+                            securityLog: root.securityLog
+                            onSecurityLogRequested: root.openSidebar("security")
+                            onPermissionRequested: (permission) => root.handlePermission(permission, tabDelegate, model.incognito)
+                            onFullScreenToggled: (on) => root.setWebFullScreen(on)
+                            onCloseRequested: root.closeTab(index)
+                            onLoginSubmitted: (host, user, password) => root.onLoginSubmitted(host, user, password)
+                            onInspectRequested: fromMenu => root.inspect(tabDelegate, fromMenu)
+                            onScreenShareRequested: request => screenShareDialog.ask(request, tabDelegate.host)
+                        }
+                    }
+                }
+
+                DevToolsPanel {
+                    id: devPanel
+                    visible: opened
+                    QQC2.SplitView.preferredHeight: Kirigami.Units.gridUnit * 16
+                    QQC2.SplitView.preferredWidth: Kirigami.Units.gridUnit * 30
+                    QQC2.SplitView.minimumHeight: Kirigami.Units.gridUnit * 6
+                    QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 16
+                }
+                }
+            }
+
+            // Barra de busca na página
+            QQC2.ToolBar {
+                Layout.fillWidth: true
+                visible: root.findVisible
+                position: QQC2.ToolBar.Footer
+
+                RowLayout {
+                    anchors.fill: parent
+                    Kirigami.SearchField {
+                        focusSequences: []    // sem atalho próprio (evita Ctrl+F ambíguo)
+                        id: findField
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 18
+                        placeholderText: "Procurar na página"
+                        autoAccept: false
+                        onTextChanged: if (root.currentView) root.currentView.findText(text)
+                        Keys.onEscapePressed: findClose.clicked()
+                        Keys.onReturnPressed: (event) => {
+                            if (!root.currentView) return
+                            if (event.modifiers & Qt.ShiftModifier)
+                                root.currentView.findText(text, WebEngineView.FindBackward)
+                            else
+                                root.currentView.findText(text)
+                        }
+                    }
+                    QQC2.ToolButton { icon.name: "go-up"; onClicked: root.currentView.findText(findField.text, WebEngineView.FindBackward) }
+                    QQC2.ToolButton { icon.name: "go-down"; onClicked: root.currentView.findText(findField.text) }
+                    QQC2.Label { id: findStatus; opacity: 0.7 }
+                    Item { Layout.fillWidth: true }
+                    QQC2.ToolButton {
+                        id: findClose
+                        icon.name: "window-close"
+                        onClicked: {
+                            root.findVisible = false
+                            findField.text = ""
+                            if (root.currentView) { root.currentView.findText(""); root.currentView.forceActiveFocus() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    component NavButton: QQC2.ToolButton {
+        property string tip
+        QQC2.ToolTip.text: tip
+        QQC2.ToolTip.visible: hovered && tip !== ""
+        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+}

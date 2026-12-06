@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.kde.konstela.krunner
+Exec=/usr/bin/python3 "@DIR@/krunner/runner.py"

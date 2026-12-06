@@ -1,0 +1,348 @@
+#!/usr/bin/python3 -I
+"""Konstela — lançador isolado (bubblewrap + D-Bus filtrado).
+
+Defesa em profundidade: mesmo que uma falha ainda desconhecida (no motor web, no Qt ou no
+próprio Konstela) dê a um site controle do processo do navegador, ele fica preso aqui:
+
+  • Sistema de arquivos: só o código do Konstela (somente leitura), os dados e o cache dele,
+    a pasta de Downloads (escrita) e as pastas de documentos/imagens/vídeos/música/área de
+    trabalho (só leitura, para enviar arquivos). O resto da sua pasta pessoal — ~/.ssh,
+    ~/.gnupg, senhas de outros programas, código-fonte, configurações — simplesmente não existe.
+  • D-Bus: só o que o navegador precisa (KWallet, notificações, portais do Plasma, controles
+    de mídia, impedir descanso de tela). Nada de systemd, kded, KWin, executar programas…
+  • Processos, IPC e hostname próprios; variáveis de ambiente filtradas (sem SSH_AUTH_SOCK,
+    sem desligar a sandbox do Chromium por variável de ambiente).
+  • A sandbox do próprio Chromium (namespaces + seccomp) continua ativa por dentro.
+
+Sem bwrap ou xdg-dbus-proxy instalados, o Konstela se recusa a abrir sem isolamento, a menos
+que KONSTELA_NO_SANDBOX=1 seja definido de propósito.
+"""
+import hashlib
+import os
+import re
+import secrets
+import shutil
+import socket
+import sys
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent
+APP_ID = "konstela"
+HOME = Path.home()
+UID = os.getuid()
+
+
+def xdg(name, default):
+    v = os.environ.get(name)
+    return Path(v) if v and os.path.isabs(v) else HOME / default
+
+
+DATA_HOME = xdg("XDG_DATA_HOME", ".local/share")
+CACHE_HOME = xdg("XDG_CACHE_HOME", ".cache")
+CONFIG_HOME = xdg("XDG_CONFIG_HOME", ".config")
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{UID}")
+DATA_DIR = DATA_HOME / APP_ID
+CACHE_DIR = CACHE_HOME / APP_ID
+SOCKET_DIR = RUNTIME / APP_ID
+
+
+def user_dir(key, fallback):
+    """Lê ~/.config/user-dirs.dirs (XDG_DOWNLOAD_DIR="$HOME/Downloads")."""
+    try:
+        for line in (CONFIG_HOME / "user-dirs.dirs").read_text().splitlines():
+            m = re.match(rf'^XDG_{key}_DIR="(.*)"\s*$', line)
+            if m:
+                p = Path(m.group(1).replace("$HOME", str(HOME)))
+                if p.is_absolute() and p != HOME:
+                    return p
+    except OSError:
+        pass
+    return HOME / fallback if fallback else None
+
+
+def socket_path():
+    key = hashlib.sha1(str(DATA_DIR).encode()).hexdigest()[:12]
+    return SOCKET_DIR / f"konstela-{key}.sock"
+
+
+def instance_alive():
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            s.connect(str(socket_path()))
+        return True
+    except OSError:
+        return False
+
+
+def run_direct(extra_env=None):
+    env = dict(os.environ, **(extra_env or {}))
+    os.execve(sys.executable, [sys.executable, "-I", str(APP_DIR / "main.py")] + sys.argv[1:], env)
+
+
+# Variáveis que passam para dentro (o resto é descartado)
+ENV_KEEP = re.compile(r"^(HOME|USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z_]+|TZ|PATH|TERM|"
+                      r"XDG_(CURRENT_DESKTOP|SESSION_TYPE|SESSION_DESKTOP|SESSION_CLASS|ACTIVATION_TOKEN|"
+                      r"DATA_HOME|CONFIG_HOME|CACHE_HOME|RUNTIME_DIR|DATA_DIRS|CONFIG_DIRS)|"
+                      r"DESKTOP_SESSION|DESKTOP_STARTUP_ID|KDE_FULL_SESSION|KDE_SESSION_VERSION|KDE_SESSION_UID|"
+                      r"WAYLAND_DISPLAY|DISPLAY|XAUTHORITY|XCURSOR_THEME|XCURSOR_SIZE|"
+                      r"QT_QPA_PLATFORM|QT_QPA_PLATFORMTHEME|QT_STYLE_OVERRIDE|QT_QUICK_CONTROLS_STYLE|"
+                      r"QT_SCALE_FACTOR|QT_SCREEN_SCALE_FACTORS|QT_AUTO_SCREEN_SCALE_FACTOR|QT_ENABLE_HIGHDPI_SCALING|"
+                      r"QT_WAYLAND_[A-Z_]+|QT_IM_MODULE|QT_FORCE_STDERR_LOGGING|QT_LOGGING_RULES|"
+                      r"QTWEBENGINE_CHROMIUM_FLAGS|XMODIFIERS|GTK_IM_MODULE|SDL_IM_MODULE|"
+                      r"PYTHONUNBUFFERED|KONSTELA_[A-Z_]+)$")
+
+# D-Bus permitido (o resto da sessão fica invisível).
+# ATENÇÃO: --talk vale para o PROCESSO dono do nome (pelo endereço único dele, ":1.x"), não só
+# para o nome. --talk só para serviços que moram num processo próprio (KWallet, portal). Nomes
+# que moram em processos grandes (notificações e painel de tarefas → plasmashell; protetor de
+# tela → KWin; energia → powerdevil) recebem --call: só os métodos e caminhos usados.
+DBUS_RULES = [
+    "--talk=org.kde.kwalletd6", "--talk=org.kde.kwalletd5",       # senhas (cifradas antes de ir)
+    "--talk=org.freedesktop.portal.Desktop",                       # compartilhar tela, abrir links, tema
+    "--talk=org.freedesktop.portal.Documents",
+    # notificações dos sites (plasmashell)
+    "--call=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications",
+    "--broadcast=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications",
+    # não apagar a tela durante vídeo (KWin e powerdevil)
+    "--call=org.freedesktop.ScreenSaver=org.freedesktop.ScreenSaver.Inhibit@/org/freedesktop/ScreenSaver",
+    "--call=org.freedesktop.ScreenSaver=org.freedesktop.ScreenSaver.UnInhibit@/org/freedesktop/ScreenSaver",
+    "--call=org.freedesktop.ScreenSaver=org.freedesktop.ScreenSaver.Inhibit@/ScreenSaver",
+    "--call=org.freedesktop.ScreenSaver=org.freedesktop.ScreenSaver.UnInhibit@/ScreenSaver",
+    "--call=org.freedesktop.PowerManagement.Inhibit=org.freedesktop.PowerManagement.Inhibit.*"
+    "@/org/freedesktop/PowerManagement/Inhibit",
+    # downloads no painel do Plasma (plasmashell)
+    "--call=org.kde.JobViewServer=org.kde.JobViewServerV2.requestView@/JobViewServer",
+    "--call=org.kde.JobViewServer=org.kde.JobViewV3.*@/JobViewServer/*",
+    "--broadcast=org.kde.JobViewServer=org.kde.JobViewV3.*@/JobViewServer/*",
+    # KDE Connect: listar aparelhos e enviar um link (nada de SMS, comandos, arquivos…)
+    "--call=org.kde.kdeconnect=org.kde.kdeconnect.daemon.devices@/modules/kdeconnect",
+    "--call=org.kde.kdeconnect=org.freedesktop.DBus.Properties.Get@/modules/kdeconnect/devices/*",
+    "--call=org.kde.kdeconnect=org.kde.kdeconnect.device.share.shareUrl@/modules/kdeconnect/devices/*",
+    # atividades do Plasma e arquivos recentes
+    "--call=org.kde.ActivityManager=org.kde.ActivityManager.Activities.CurrentActivity@/ActivityManager/Activities",
+    "--call=org.kde.ActivityManager=org.kde.ActivityManager.Resources.RegisterResourceEvent@/ActivityManager/Resources",
+    "--broadcast=org.kde.ActivityManager=org.kde.ActivityManager.Activities.CurrentActivityChanged"
+    "@/ActivityManager/Activities",
+    "--own=org.mpris.MediaPlayer2.chromium.*",                     # controles de mídia do Plasma
+    "--own=org.mpris.MediaPlayer2.konstela.*",
+    "--broadcast=org.freedesktop.portal.*=@/org/freedesktop/portal/*",
+]
+
+
+def start_dbus_proxy(proxy_sock):
+    """xdg-dbus-proxy filtrando o barramento da sessão. Sai sozinho quando o Konstela fechar
+    (o lado de leitura do cano é herdado pelo bwrap; ao fechar, o proxy percebe e termina)."""
+    bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={RUNTIME}/bus"
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(r)
+            os.setsid()
+            os.set_inheritable(w, True)          # os.pipe() cria com close-on-exec
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(null, fd)
+            os.execvp("xdg-dbus-proxy", ["xdg-dbus-proxy", f"--fd={w}", bus, str(proxy_sock), "--filter"] + DBUS_RULES)
+        finally:
+            os._exit(127)
+    os.close(w)
+    ready = os.read(r, 1)               # o proxy escreve 1 byte quando está pronto
+    if not ready:
+        sys.exit("Konstela: o filtro de D-Bus (xdg-dbus-proxy) não iniciou.")
+    return r
+
+
+def bwrap_args(proxy_sock, sync_fd, extra_env=None):
+    a = ["bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session",
+         "--hostname", "konstela", "--clearenv"]
+
+    def ro(path, dest=None):
+        if Path(path).exists():
+            a.extend(["--ro-bind", str(path), str(dest or path)])
+
+    def rw(path, dest=None):
+        if Path(path).exists():
+            a.extend(["--bind", str(path), str(dest or path)])
+
+    # Sistema (somente leitura)
+    a += ["--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"]
+    for link, target in (("/bin", "usr/bin"), ("/sbin", "usr/bin"), ("/lib", "usr/lib"), ("/lib64", "usr/lib")):
+        if os.path.islink(link):
+            a += ["--symlink", os.readlink(link), link]
+        elif os.path.isdir(link):
+            a += ["--ro-bind", link, link]
+    a += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/dev/shm", "--ro-bind", "/sys", "/sys",
+          "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/var", "--dir", "/var/tmp"]
+    ro("/run/systemd/resolve")                        # DNS do systemd-resolved
+    # GPU e câmeras (a permissão de câmera é decidida pelo Konstela, site a site)
+    for dev in ["/dev/dri"] + [f"/dev/video{i}" for i in range(16)] + [f"/dev/media{i}" for i in range(8)]:
+        if os.path.exists(dev):
+            a += ["--dev-bind", dev, dev]
+
+    # Pasta pessoal: vazia, só com o necessário
+    a += ["--tmpfs", "/home", "--dir", str(HOME)]
+    if not str(HOME).startswith("/home/"):
+        a += ["--tmpfs", str(HOME)]
+    ro(APP_DIR)
+    for d in (DATA_DIR, CACHE_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        rw(d)
+    download = user_dir("DOWNLOAD", "Downloads")
+    if download:
+        download.mkdir(parents=True, exist_ok=True)
+        rw(download)
+    for key, fb in (("DOCUMENTS", None), ("PICTURES", None), ("VIDEOS", None), ("MUSIC", None), ("DESKTOP", None)):
+        d = user_dir(key, fb)
+        if d and d.is_dir():
+            ro(d)
+    # Pastas mascaradas (ex.: o código-fonte do Konstela dentro de Downloads): somem lá dentro
+    try:
+        for line in (APP_DIR / "sandbox-mask").read_text().splitlines():
+            p = Path(line.strip())
+            if p.is_absolute() and p.is_dir():
+                a += ["--tmpfs", str(p)]
+    except OSError:
+        pass
+    # Aparência do Plasma, fontes e ícones (somente leitura)
+    for name in ("kdeglobals", "kdedefaults", "breezerc", "kcminputrc", "fontconfig", "QtProject.conf",
+                 "user-dirs.dirs", "user-dirs.locale", "plasma-localerc", "mimeapps.list", "gtk-3.0", "Trolltech.conf",
+                 # estilos de terceiros (o tema de cada um mora na pasta de configuração)
+                 "Kvantum", "klassy", "klassyrc", "darklyrc", "lightlyrc", "oxygenrc", "qt5ct", "qt6ct"):
+        ro(CONFIG_HOME / name)
+    for p in (DATA_HOME / "fonts", HOME / ".fonts", HOME / ".icons", DATA_HOME / "icons", DATA_HOME / "color-schemes",
+              DATA_HOME / "Kvantum", HOME / ".themes", DATA_HOME / "themes",
+              DATA_HOME / "mime", CACHE_HOME / "fontconfig", HOME / ".XCompose"):
+        ro(p)
+    ro("/var/cache/fontconfig")
+
+    # Sessão: Wayland/X11, som, D-Bus filtrado, socket da instância única
+    a += ["--dir", str(RUNTIME), "--chmod", "0700", str(RUNTIME)]
+    wl = os.environ.get("WAYLAND_DISPLAY")
+    if wl:
+        wl_path = Path(wl) if os.path.isabs(wl) else RUNTIME / wl
+        ro(wl_path, RUNTIME / wl_path.name)
+    elif os.environ.get("DISPLAY"):
+        ro("/tmp/.X11-unix")
+        if os.environ.get("XAUTHORITY"):
+            ro(os.environ["XAUTHORITY"])
+    for sock in ("pipewire-0", "pulse/native"):
+        ro(RUNTIME / sock)
+    ro(CONFIG_HOME / "pulse" / "cookie")
+    a += ["--ro-bind", str(proxy_sock), str(RUNTIME / "bus")]
+    rw(SOCKET_DIR)
+
+    # Ambiente
+    env = {k: v for k, v in os.environ.items() if ENV_KEEP.match(k)}
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={RUNTIME}/bus"
+    env["XDG_RUNTIME_DIR"] = str(RUNTIME)
+    env["KONSTELA_SANDBOXED"] = "1"
+    env["NO_AT_BRIDGE"] = "1"
+    env.update(extra_env or {})
+    env["PATH"] = "/usr/local/bin:/usr/bin"
+    for k, v in sorted(env.items()):
+        a += ["--setenv", k, v]
+    a += ["--sync-fd", str(sync_fd), "--chdir", str(HOME), "--",
+          sys.executable, "-I", str(APP_DIR / "main.py")] + sys.argv[1:]
+    return a
+
+
+def make_default():
+    """Fora do isolamento: torna o Konstela o navegador padrão (xdg-settings, xdg-mime, KDE)."""
+    import subprocess
+    desktop = "konstela.desktop"
+    cmds = [["xdg-settings", "set", "default-web-browser", desktop],
+            ["xdg-mime", "default", desktop, "x-scheme-handler/http", "x-scheme-handler/https", "text/html",
+             "application/xhtml+xml"],
+            ["kwriteconfig6", "--file", "kdeglobals", "--group", "General", "--key", "BrowserApplication", desktop]]
+    ok = True
+    for c in cmds:
+        try:
+            r = subprocess.run(c, capture_output=True, text=True, timeout=10)
+            if r.returncode != 0:
+                ok = False
+                print(f"{c[0]}: {r.stderr.strip() or r.returncode}", file=sys.stderr)
+        except (OSError, subprocess.SubprocessError) as exc:
+            ok = False
+            print(f"{c[0]}: {exc}", file=sys.stderr)
+    print("O Konstela agora é o navegador padrão." if ok else "Não foi possível concluir (veja acima).")
+    sys.exit(0 if ok else 1)
+
+
+def landlock_scope():
+    """Landlock com escopo (Linux 6.12+, ABI 6): nada dentro da caixa conecta a sockets Unix
+    ABSTRATOS de fora (com --share-net eles continuam visíveis: X11, ICE, daemons como o do
+    yandex-disk…) nem manda sinais a processos de fora. Vale para o bwrap e tudo que ele criar; o
+    proxy do D-Bus, já iniciado, fica de fora. Kernel sem suporte: segue sem (devolve False)."""
+    import ctypes
+    import platform
+    nr = {"x86_64": (444, 446), "aarch64": (444, 446)}.get(platform.machine())
+    if not nr:
+        return False
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    abi = libc.syscall(nr[0], None, ctypes.c_size_t(0), ctypes.c_uint32(1))   # ..._CREATE_RULESET_VERSION
+    if abi < 6:
+        return False
+
+    class Attr(ctypes.Structure):
+        _fields_ = [("handled_access_fs", ctypes.c_uint64), ("handled_access_net", ctypes.c_uint64),
+                    ("scoped", ctypes.c_uint64)]
+    attr = Attr(0, 0, 0x1 | 0x2)          # SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL
+    fd = libc.syscall(nr[0], ctypes.byref(attr), ctypes.c_size_t(ctypes.sizeof(attr)), ctypes.c_uint32(0))
+    if fd < 0:
+        return False
+    try:
+        if libc.prctl(38, 1, 0, 0, 0) != 0:                 # PR_SET_NO_NEW_PRIVS
+            return False
+        return libc.syscall(nr[1], ctypes.c_int(fd), ctypes.c_uint32(0)) == 0
+    finally:
+        os.close(fd)
+
+
+def main():
+    if os.environ.get("KONSTELA_SANDBOXED"):           # já está dentro (ex.: reinício)
+        run_direct()
+    if sys.argv[1:] == ["--tornar-padrao"]:
+        make_default()
+    # Já existe um Konstela aberto: só entregar o pedido (nada de conteúdo web neste processo)
+    if instance_alive() or "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
+        run_direct({"KONSTELA_FORWARD_ONLY": "1"})
+    if os.environ.get("KONSTELA_NO_SANDBOX") == "1":
+        print("Konstela: rodando SEM isolamento (KONSTELA_NO_SANDBOX=1).", file=sys.stderr)
+        run_direct()
+    missing = [p for p in ("bwrap", "xdg-dbus-proxy") if not shutil.which(p)]
+    if missing:
+        sys.exit("Konstela: para rodar isolado, instale " + " e ".join(missing)
+                 + " (pacman -S bubblewrap xdg-dbus-proxy). Para abrir sem isolamento, por sua conta: "
+                 "KONSTELA_NO_SANDBOX=1 konstela")
+    SOCKET_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(SOCKET_DIR, 0o700)
+    for old in SOCKET_DIR.glob("bus-*"):              # restos de execuções anteriores
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(0.2)
+                s.connect(str(old))
+        except OSError:
+            old.unlink(missing_ok=True)
+    proxy_sock = SOCKET_DIR / f"bus-{secrets.token_hex(6)}"
+    sync_fd = start_dbus_proxy(proxy_sock)
+    locked = landlock_scope()
+    if not locked:
+        print("Konstela: kernel sem Landlock com escopo; sockets abstratos do sistema ficam alcançáveis.",
+              file=sys.stderr)
+    args = bwrap_args(proxy_sock, sync_fd, {"KONSTELA_LANDLOCK": "1"} if locked else {})
+    os.set_inheritable(sync_fd, True)
+    try:
+        os.execvp("bwrap", args)
+    finally:
+        try:
+            proxy_sock.unlink()
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

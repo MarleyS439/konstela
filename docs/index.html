@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto" data-lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Konstela — private, sandboxed web browser for KDE Plasma</title>
+  <meta name="description" content="Konstela is a web browser for KDE Plasma 6: sandboxed with bubblewrap and Landlock, built-in ad and tracker blocker, encrypted passwords, light on memory and integrated with Plasma. Free to use." />
+  <link rel="canonical" href="https://marleys439.github.io/konstela/" />
+  <meta name="theme-color" content="#1d99f3" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1b1e20" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Konstela" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="pt_BR" />
+  <meta property="og:url" content="https://marleys439.github.io/konstela/" />
+  <meta property="og:title" content="Konstela — private, sandboxed web browser for KDE Plasma" />
+  <meta property="og:description" content="A sandboxed browser for KDE Plasma 6 with a built-in blocker, encrypted passwords, sleeping tabs and Plasma integration." />
+  <meta property="og:image" content="https://marleys439.github.io/konstela/screenshots/start.png" />
+  <meta property="og:image:width" content="1152" />
+  <meta property="og:image:height" content="720" />
+  <meta property="og:image:alt" content="Konstela start page with pinned sites" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Konstela — private, sandboxed web browser for KDE Plasma" />
+  <meta name="twitter:description" content="Sandboxed, private and light on memory, made for KDE Plasma 6. Free to use." />
+  <meta name="twitter:image" content="https://marleys439.github.io/konstela/screenshots/start.png" />
+
+  <link rel="icon" type="image/svg+xml" href="assets/konstela.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="plasma-panel" role="banner">
+    <div class="container panel-inner">
+      <a href="#top" class="brand" aria-label="Konstela home">
+        <img src="assets/konstela.svg" alt="Konstela" width="28" height="28" class="brand-icon" />
+        <span class="brand-name">Konstela</span>
+        <span class="badge-plasma" data-i18n="panelBadge">KDE Plasma 6</span>
+      </a>
+
+      <nav class="panel-nav" aria-label="Primary navigation">
+        <a href="#features" data-i18n="navFeatures">Features</a>
+        <a href="#security" data-i18n="navSecurity">Security</a>
+        <a href="#screens" data-i18n="navScreens">Screens</a>
+        <a href="#install" data-i18n="navInstall">Install</a>
+        <a href="https://marleys439.github.io/" data-i18n="navApps">More apps</a>
+      </nav>
+
+      <div class="panel-actions">
+        <button id="langToggle" type="button" class="breeze-toolbtn" title="Switch language / Trocar idioma" aria-label="Switch language">
+          <span class="toolbtn-label" id="langLabel">PT</span>
+        </button>
+        <button id="themeToggle" type="button" class="breeze-toolbtn" title="Toggle Breeze Light/Dark" aria-label="Toggle Breeze Light/Dark">
+          <svg id="themeIconSun" class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <svg id="themeIconMoon" class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          </svg>
+          <span class="toolbtn-label" id="themeLabel">Dark</span>
+        </button>
+        <a href="https://github.com/MarleyS439/konstela" target="_blank" rel="noopener noreferrer" class="breeze-btn breeze-btn-ghost">
+          <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-kicker">
+            <img src="assets/konstela.svg" alt="" width="16" height="16" />
+            <span data-i18n="heroKicker">Web browser for KDE Plasma 6 · v1.0.0</span>
+          </div>
+          <h1 data-i18n="heroTitle">A private, sandboxed web browser made for KDE Plasma</h1>
+          <p class="hero-lead" data-i18n="heroLead">
+            Konstela runs every site inside a sandbox, blocks ads and trackers, keeps your passwords encrypted and puts idle tabs to sleep so your memory lasts. It is built with Qt WebEngine, PySide6 and Kirigami, and fits right into Plasma: downloads in the panel, open tabs in KRunner, sharing with KDE Connect.
+          </p>
+
+          <div class="hero-cta">
+            <a href="https://github.com/MarleyS439/konstela/releases/latest" target="_blank" rel="noopener noreferrer" class="breeze-btn breeze-btn-primary">
+              <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span data-i18n="ctaDownload">Download</span>
+            </a>
+            <a href="https://github.com/MarleyS439/konstela" target="_blank" rel="noopener noreferrer" class="breeze-btn breeze-btn-secondary">
+              <span data-i18n="ctaSource">Source code</span>
+            </a>
+          </div>
+
+          <ul class="tech-chips" aria-label="Highlights">
+            <li class="chip"><span class="dot dot-blue"></span> Qt WebEngine &amp; Kirigami</li>
+            <li class="chip"><span class="dot dot-green"></span> <span data-i18n="chipSandbox">Sandboxed (bubblewrap + Landlock)</span></li>
+            <li class="chip"><span class="dot dot-orange"></span> <span data-i18n="chipBlock">Ad and tracker blocker</span></li>
+            <li class="chip"><span class="dot dot-purple"></span> <span data-i18n="chipMemory">Sleeping tabs</span></li>
+          </ul>
+        </div>
+
+        <div class="breeze-window" role="region" aria-label="Konstela preview">
+          <div class="breeze-titlebar">
+            <div class="titlebar-left">
+              <img src="assets/konstela.svg" alt="" width="18" height="18" />
+              <span class="titlebar-text">Konstela</span>
+            </div>
+            <div class="titlebar-tabs" role="tablist" aria-label="App screens">
+              <button type="button" role="tab" aria-selected="true" class="win-tab active" data-screen="start" data-i18n="tabStart">Start page</button>
+              <button type="button" role="tab" aria-selected="false" class="win-tab" data-screen="browse" data-i18n="tabBrowse">Browsing</button>
+              <button type="button" role="tab" aria-selected="false" class="win-tab" data-screen="tasks" data-i18n="tabTasks">Task manager</button>
+            </div>
+            <div class="titlebar-buttons" aria-hidden="true">
+              <span class="win-ctl win-min"></span>
+              <span class="win-ctl win-max"></span>
+              <span class="win-ctl win-close"></span>
+            </div>
+          </div>
+
+          <div class="breeze-viewport">
+            <button type="button" class="viewport-zoom" title="Enlarge screenshot" aria-label="Enlarge screenshot">
+              <img id="previewImage" data-shot="start" src="screenshots/start.png" width="1152" height="720" alt="Konstela start page with search and pinned sites" />
+              <span class="zoom-pill" data-i18n="zoomHint">Click to enlarge</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="featEyebrow">Everything in one place</span>
+          <h2 data-i18n="featTitle">A browser that respects you and your computer</h2>
+          <p data-i18n="featSub">Designed to feel like a native part of Plasma 6, following your color scheme, fonts, icons and language.</p>
+        </div>
+
+        <div class="cards-grid">
+          <article class="breeze-card accent-blue">
+            <div class="card-header">
+              <span class="card-icon icon-blue" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+              </span>
+              <h3 data-i18n="f1Title">Isolated by Design</h3>
+            </div>
+            <p data-i18n="f1Desc">The whole browser runs in a bubblewrap sandbox with a Landlock kernel rule and a filtered D-Bus. It sees only Downloads, your personal folders (read-only) and its own data, so a compromised site cannot reach the rest of your files.</p>
+          </article>
+
+          <article class="breeze-card accent-green">
+            <div class="card-header">
+              <span class="card-icon icon-green" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 17.5l11-11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <h3 data-i18n="f2Title">Ads and Trackers Blocked</h3>
+            </div>
+            <p data-i18n="f2Desc">A built-in blocker with EasyList, EasyPrivacy, EasyList Portuguese and Peter Lowe's list, no client hints, per-site permissions with a live camera and microphone indicator, warnings for deceptive addresses and a security log.</p>
+          </article>
+
+          <article class="breeze-card accent-indigo">
+            <div class="card-header">
+              <span class="card-icon icon-indigo" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10V7a4 4 0 018 0v3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+              </span>
+              <h3 data-i18n="f3Title">Encrypted Passwords</h3>
+            </div>
+            <p data-i18n="f3Desc">Saved logins are encrypted with AES-256-GCM using a key derived from your master password (scrypt) and stored in KWallet as opaque entries. Anyone reading the wallet sees neither the passwords nor which sites they belong to.</p>
+          </article>
+
+          <article class="breeze-card accent-purple">
+            <div class="card-header">
+              <span class="card-icon icon-purple" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M4 18a8 8 0 1116 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M12 18l4-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <h3 data-i18n="f4Title">Light on Memory</h3>
+            </div>
+            <p data-i18n="f4Desc">Idle tabs freeze and later leave memory, sooner when the kernel reports memory pressure. Sessions restore without loading every tab, same-site tabs share one process, a task manager (Shift+Esc) shows what each tab costs, and YouTube is asked for VP9 so your GPU decodes it.</p>
+          </article>
+
+          <article class="breeze-card accent-orange">
+            <div class="card-header">
+              <span class="card-icon icon-orange" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 9h18M8 21h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <h3 data-i18n="f5Title">Tabs Your Way</h3>
+            </div>
+            <p data-i18n="f5Desc">Drag tabs between windows or out into a new one, private windows that forget everything when closed, reopen closed tabs, dark mode for sites, a QR code of the page, browser extensions and developer tools.</p>
+          </article>
+
+          <article class="breeze-card accent-teal">
+            <div class="card-header">
+              <span class="card-icon icon-teal" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 21h8M12 17v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <h3 data-i18n="f6Title">At Home in Plasma</h3>
+            </div>
+            <p data-i18n="f6Desc">Downloads in the Plasma panel with progress on the taskbar, bookmarks, history and open tabs in KRunner, sharing to your phone with KDE Connect, windows that follow Activities, and Kirigami settings that follow the system language.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="security" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="secEyebrow">Security</span>
+          <h2 data-i18n="secTitle">Layers of protection, explained</h2>
+          <p data-i18n="secSub">No browser makes you fully safe, but Konstela limits what a bad site can do and tells you what it blocked.</p>
+        </div>
+
+        <div class="pillars-grid">
+          <div class="pillar-card">
+            <h3 data-i18n="p1Title">Sandbox Around the Browser</h3>
+            <p data-i18n-html="p1Desc">On top of Chromium's own sandbox, Konstela starts inside <strong>bubblewrap</strong> with an empty home folder, a <strong>Landlock</strong> rule against hidden sockets and signals, and an <code>xdg-dbus-proxy</code> that only allows the D-Bus calls it needs.</p>
+          </div>
+          <div class="pillar-card">
+            <h3 data-i18n="p2Title">Less Tracking by Default</h3>
+            <p data-i18n-html="p2Desc">Ads and trackers are blocked, client hints are off, the language sent to sites follows your system, and <strong>private windows</strong> keep cookies and history only until the last one closes. Clearing data on exit is available but never on by default.</p>
+          </div>
+          <div class="pillar-card">
+            <h3 data-i18n="p3Title">You Decide the Permissions</h3>
+            <p data-i18n-html="p3Desc">Camera, microphone, screen sharing, location and notifications are asked site by site, can be revoked at any time, and show a live indicator while in use. Security updates come from your distribution's <code>qt6-webengine</code> package.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="screens" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="scrEyebrow">More screens</span>
+          <h2 data-i18n="scrTitle">A closer look</h2>
+          <p data-i18n="scrSub">Click any screenshot to enlarge it. They follow the light or dark theme you pick at the top. The interface is in Brazilian Portuguese.</p>
+        </div>
+
+        <div class="screens-grid">
+          <figure class="screen-figure">
+            <div class="breeze-window">
+              <div class="breeze-titlebar">
+                <div class="titlebar-left"><img src="assets/konstela.svg" alt="" width="16" height="16" /><span class="titlebar-text" data-i18n="winPerf">Konstela — Performance</span></div>
+                <div class="titlebar-buttons" aria-hidden="true"><span class="win-ctl"></span><span class="win-ctl"></span><span class="win-ctl win-close"></span></div>
+              </div>
+              <div class="breeze-viewport">
+                <button type="button" class="viewport-zoom" title="Enlarge screenshot" aria-label="Enlarge screenshot">
+                  <img data-shot="performance" src="screenshots/performance.png" width="1152" height="720" loading="lazy" alt="Performance settings: memory use, sleeping tabs and video" />
+                  <span class="zoom-pill" data-i18n="zoomHint">Click to enlarge</span>
+                </button>
+              </div>
+            </div>
+            <figcaption><strong data-i18n="s1Title">Performance</strong><span data-i18n="s1Desc">Memory now, sleeping tabs and the YouTube AV1 option.</span></figcaption>
+          </figure>
+
+          <figure class="screen-figure">
+            <div class="breeze-window">
+              <div class="breeze-titlebar">
+                <div class="titlebar-left"><img src="assets/konstela.svg" alt="" width="16" height="16" /><span class="titlebar-text" data-i18n="winPrivacy">Konstela — Privacy</span></div>
+                <div class="titlebar-buttons" aria-hidden="true"><span class="win-ctl"></span><span class="win-ctl"></span><span class="win-ctl win-close"></span></div>
+              </div>
+              <div class="breeze-viewport">
+                <button type="button" class="viewport-zoom" title="Enlarge screenshot" aria-label="Enlarge screenshot">
+                  <img data-shot="privacy" src="screenshots/privacy.png" width="1152" height="720" loading="lazy" alt="Privacy settings: blocker, filter lists and browsing data" />
+                  <span class="zoom-pill" data-i18n="zoomHint">Click to enlarge</span>
+                </button>
+              </div>
+            </div>
+            <figcaption><strong data-i18n="s2Title">Privacy</strong><span data-i18n="s2Desc">The blocker, its filter lists and browsing data.</span></figcaption>
+          </figure>
+
+          <figure class="screen-figure">
+            <div class="breeze-window">
+              <div class="breeze-titlebar">
+                <div class="titlebar-left"><img src="assets/konstela.svg" alt="" width="16" height="16" /><span class="titlebar-text" data-i18n="winPlasma">Konstela — Plasma integration</span></div>
+                <div class="titlebar-buttons" aria-hidden="true"><span class="win-ctl"></span><span class="win-ctl"></span><span class="win-ctl win-close"></span></div>
+              </div>
+              <div class="breeze-viewport">
+                <button type="button" class="viewport-zoom" title="Enlarge screenshot" aria-label="Enlarge screenshot">
+                  <img data-shot="plasma" src="screenshots/plasma.png" width="1152" height="720" loading="lazy" alt="Plasma integration settings: downloads, Activities, KRunner and KDE Connect" />
+                  <span class="zoom-pill" data-i18n="zoomHint">Click to enlarge</span>
+                </button>
+              </div>
+            </div>
+            <figcaption><strong data-i18n="s3Title">Plasma integration</strong><span data-i18n="s3Desc">Downloads, Activities, KRunner and KDE Connect, each one can be turned off.</span></figcaption>
+          </figure>
+        </div>
+        <p class="pane-foot" data-i18n="shotCredit">The pages shown in the screenshots are from kde.org, under CC BY-SA 4.0.</p>
+      </div>
+    </section>
+
+    <section id="compatibility" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="compatEyebrow">Compatibility</span>
+          <h2 data-i18n="compatTitle">Made for Plasma 6 on Linux</h2>
+        </div>
+
+        <div class="compat-table-wrap">
+          <table class="compat-table">
+            <thead>
+              <tr>
+                <th data-i18n="cColComponent">Layer / Integration</th>
+                <th data-i18n="cColDetails">Support</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong data-i18n="cRowDesktopLabel">Desktop</strong></td>
+                <td data-i18n="cRowDesktop">KDE Plasma 6 on Wayland or X11. Other desktops work, without the Plasma integrations.</td>
+              </tr>
+              <tr>
+                <td><strong data-i18n="cRowEngineLabel">Engine and toolkit</strong></td>
+                <td data-i18n="cRowEngine">Qt WebEngine (Chromium) through PySide6, Kirigami and Kirigami Addons. Tested with PySide6 6.12, Chromium 140, Kirigami 6.32 and Plasma 6.8.</td>
+              </tr>
+              <tr>
+                <td><strong data-i18n="cRowSandboxLabel">Sandbox</strong></td>
+                <td data-i18n-html="cRowSandbox"><code>bubblewrap</code> and <code>xdg-dbus-proxy</code>; Landlock needs Linux 6.12 or newer (it is skipped on older kernels).</td>
+              </tr>
+              <tr>
+                <td><strong data-i18n="cRowDistroLabel">Distributions</strong></td>
+                <td data-i18n="cRowDistroVal">Ready-made package for Arch Linux and derivatives (CachyOS, EndeavourOS, Manjaro). On other distributions the one-line installer installs it for your user, if your distribution has PySide6 with Qt WebEngine.</td>
+              </tr>
+              <tr>
+                <td><strong data-i18n="cRowOptLabel">Optional</strong></td>
+                <td data-i18n-html="cRowOptVal"><code>kwallet</code> to save passwords, <code>kdeconnect</code> to send pages to your phone, <code>kactivitymanagerd</code> for Activities and <code>krunner</code> to find tabs and bookmarks.</td>
+              </tr>
+              <tr>
+                <td><strong data-i18n="cRowLangLabel">Language</strong></td>
+                <td data-i18n="cRowLangVal">Interface in Brazilian Portuguese. Sites receive your system language.</td>
+              </tr>
+              <tr>
+                <td><strong data-i18n="cRowLicLabel">License</strong></td>
+                <td data-i18n="cRowLicVal">Proprietary, free to download and use at home and at work, on any number of computers. Redistribution, modification and resale are not allowed.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="instEyebrow">Install</span>
+          <h2 data-i18n="instTitle">Get Konstela for your system</h2>
+          <p data-i18n="instSub">The Arch package and the source archive are built by GitHub Actions on every release, with SHA-256 checksums.</p>
+        </div>
+
+        <div class="install-box">
+          <div class="install-tabs" role="tablist" aria-label="Install methods">
+            <button type="button" role="tab" aria-selected="true" class="inst-tab active" data-install="arch">Arch Linux / CachyOS</button>
+            <button type="button" role="tab" aria-selected="false" class="inst-tab" data-install="script" data-i18n="tabScript">One-line installer</button>
+          </div>
+
+          <div class="install-pane active" id="pane-arch">
+            <div class="pane-head">
+              <div>
+                <h3>Arch Linux / CachyOS / EndeavourOS / Manjaro (<code>.pkg.tar.zst</code>)</h3>
+                <p data-i18n="archNote">The package is not signed, so pacman cannot install it straight from the URL. Download it and SHA256SUMS to the same folder, check them, then install the local file. Its dependencies come from the official repositories.</p>
+              </div>
+              <a href="https://github.com/MarleyS439/konstela/releases/download/v1.0.0/konstela-1.0.0-1-any.pkg.tar.zst" class="breeze-btn breeze-btn-primary" data-i18n="btnDownloadArch">Download .pkg.tar.zst (v1.0.0)</a>
+            </div>
+            <div class="code-wrap">
+              <pre><code id="cmd-arch">curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.0/konstela-1.0.0-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.0/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+sudo pacman -U konstela-1.0.0-1-any.pkg.tar.zst</code></pre>
+              <button type="button" class="copy-btn" data-copy="cmd-arch" data-i18n="btnCopy">Copy</button>
+            </div>
+          </div>
+
+          <div class="install-pane" id="pane-script">
+            <div class="pane-head">
+              <div>
+                <h3 data-i18n="scriptTitle">Any distribution, for your user only</h3>
+                <p data-i18n-html="scriptNote">Downloads the latest release, checks its SHA-256 and installs Konstela in <code>~/.local</code> with a menu entry, the <code>konstela</code> command and the KRunner plugin. It <strong>never runs sudo</strong>: if a dependency is missing, it says which and stops. Running it again updates Konstela.</p>
+              </div>
+            </div>
+            <div class="code-wrap">
+              <pre><code id="cmd-script">curl -fsSL https://raw.githubusercontent.com/MarleyS439/konstela/main/install.sh | bash</code></pre>
+              <button type="button" class="copy-btn" data-copy="cmd-script" data-i18n="btnCopy">Copy</button>
+            </div>
+            <p class="pane-foot" data-i18n-html="scriptOptions">Add <code>-s -- --uninstall</code> after <code>bash</code> to remove it; your bookmarks, history, passwords and settings are kept.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="plasma-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/konstela.svg" alt="Konstela" width="24" height="24" />
+        <span><strong>Konstela</strong> · &copy; 2026 MarleyS439 · <span data-i18n="footLicense">Proprietary, free to use</span></span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/MarleyS439/konstela" target="_blank" rel="noopener noreferrer" data-i18n="footRepo">Repository</a>
+        <a href="https://github.com/MarleyS439/konstela/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/MarleyS439/konstela/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="https://github.com/MarleyS439/konstela/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footLicenseLink">License</a>
+        <a href="https://marleys439.github.io/" data-i18n="footApps">All apps</a>
+      </div>
+      <p class="footer-note" data-i18n="footNote">Konstela is an independent project, not made by KDE, Google or Mozilla. KDE® and Plasma® are trademarks of KDE e.V.</p>
+    </div>
+  </footer>
+
+  <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="Enlarged screenshot">
+    <button type="button" id="lightboxClose" class="lightbox-close" aria-label="Close">&times;</button>
+    <img id="lightboxImg" src="" alt="" />
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

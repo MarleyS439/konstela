@@ -1,0 +1,425 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import "Text.js" as T
+
+// Faixa de abas compacta, com rolagem pela roda do mouse e setas quando não cabem.
+Rectangle {
+    id: strip
+
+    property var model
+    property var tabRepeater
+    property alias listView: list
+    property int currentIndex: 0
+    property color activeColor: Kirigami.Theme.backgroundColor
+    readonly property color incognitoColor: "#8e44ad"
+    readonly property color incognitoTint: Qt.alpha(incognitoColor, 0.35)
+
+    signal selected(int index)
+    signal closeRequested(int index)
+    signal newTabRequested()
+    signal detachRequested(int index, real globalX, real globalY)
+    signal moveRequested(int from, int to)
+    // Arrastar entre janelas (arrastar-e-soltar do sistema: no Wayland é o único jeito de saber
+    // em que janela a aba caiu). Main.qml registra o arrasto e decide o que fazer ao soltar.
+    signal tabDragStarting(int index)
+    signal tabDragFinished(int index, int action)
+    property var tabDropHandler: null        // function(tabId, index) → Qt.MoveAction / CopyAction / IgnoreAction
+    readonly property string tabMime: "application/x-konstela-tab"
+    property int dropIndex: -1               // onde a aba arrastada vai entrar (marcador)
+
+    function dropIndexAt(x) {
+        const p = strip.mapToItem(list, x, 0)
+        const first = list.itemAtIndex(0)
+        if (!first) return 0
+        const step = first.width + list.spacing
+        return Math.max(0, Math.min(list.count, Math.round((p.x + list.contentX) / step)))
+    }
+    DropArea {
+        anchors.fill: parent
+        keys: [strip.tabMime]
+        onPositionChanged: (drag) => strip.dropIndex = strip.dropIndexAt(drag.x)
+        onEntered: (drag) => strip.dropIndex = strip.dropIndexAt(drag.x)
+        onExited: strip.dropIndex = -1
+        onDropped: (drop) => {
+            const index = strip.dropIndexAt(drop.x)
+            strip.dropIndex = -1
+            const action = strip.tabDropHandler ? strip.tabDropHandler(drop.getDataAsString(strip.tabMime), index) : Qt.IgnoreAction
+            if (action === Qt.IgnoreAction) drop.accepted = false
+            else drop.accept(action)
+        }
+    }
+
+    readonly property int tabHeight: Math.round(Kirigami.Units.gridUnit * 1.55)
+    property bool wheeling: false
+    readonly property bool overflow: list.contentWidth > availableForTabs + 1   // sem contar as setas (evita ciclo)
+    // Largura que sobra para as abas (sem as margens e o botão de nova aba)
+    readonly property real availableForTabs: width - Kirigami.Units.smallSpacing * 2 - plusButton.width - 2
+
+    implicitHeight: tabHeight + Kirigami.Units.smallSpacing
+    Kirigami.Theme.colorSet: Kirigami.Theme.Header
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+
+    // Roda do mouse / gesto no touchpad em qualquer ponto da faixa rola a lista de abas
+    // Acumula a partir do destino da animação em curso (cliques rápidos da roda não se perdem)
+    function scrollBy(dx, animate) {
+        const maxX = Math.max(0, list.contentWidth - list.width)
+        const base = scrollAnim.running ? scrollAnim.to : list.contentX
+        const to = Math.max(0, Math.min(maxX, base + dx))
+        scrollAnim.stop()
+        if (animate) {
+            scrollAnim.from = list.contentX
+            scrollAnim.to = to
+            scrollAnim.start()
+        } else {
+            list.contentX = to
+        }
+    }
+    NumberAnimation {
+        id: scrollAnim
+        target: list
+        property: "contentX"
+        duration: Kirigami.Units.shortDuration
+        easing.type: Easing.OutCubic
+    }
+    WheelHandler {
+        target: null
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: (event) => {
+            let d
+            // touchpad já vem suave (sem animação extra); roda do mouse ganha animação curta
+            strip.wheeling = event.pixelDelta.x !== 0 || event.pixelDelta.y !== 0
+            if (strip.wheeling)                                            // touchpad: movimento suave
+                d = Math.abs(event.pixelDelta.x) > Math.abs(event.pixelDelta.y) ? -event.pixelDelta.x : -event.pixelDelta.y
+            else                                                           // roda: 120 por “clique”
+                d = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y) ? -event.angleDelta.x : -event.angleDelta.y
+            strip.scrollBy(d, !strip.wheeling)
+            event.accepted = true
+        }
+    }
+
+    function ensureVisible() {
+        Qt.callLater(() => list.positionViewAtIndex(strip.currentIndex, ListView.Contain))
+    }
+    onCurrentIndexChanged: ensureVisible()
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: Kirigami.Units.smallSpacing
+        anchors.topMargin: Kirigami.Units.smallSpacing
+        spacing: 0
+
+        SmallButton {
+            visible: strip.overflow
+            icon.name: "arrow-left"
+            enabled: !list.atXBeginning
+            onClicked: strip.scrollBy(-list.width * 0.6, true)
+        }
+
+        ListView {
+            id: list
+            Layout.fillWidth: true
+            Layout.preferredWidth: contentWidth
+            Layout.preferredHeight: strip.tabHeight
+            Layout.maximumWidth: contentWidth
+            orientation: ListView.Horizontal
+            clip: true
+            spacing: 2
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: false          // arrastar move a aba; a rolagem é pela roda e pelas setas
+            model: strip.model
+            onCountChanged: strip.ensureVisible()
+
+            // Marcador de onde a aba arrastada vai entrar (coordenadas do conteúdo da lista)
+            Rectangle {
+                z: 20
+                visible: strip.dropIndex >= 0
+                width: 3
+                radius: 1
+                height: list.height
+                color: Kirigami.Theme.highlightColor
+                x: {
+                    const first = list.itemAtIndex(0)
+                    return first ? Math.max(0, strip.dropIndex * (first.width + list.spacing) - list.spacing / 2 - width / 2) : 0
+                }
+            }
+
+            add: Transition {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: 0.85; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutBack }
+            }
+            remove: Transition {
+                NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration }
+                NumberAnimation { property: "scale"; to: 0.85; duration: Kirigami.Units.shortDuration }
+            }
+            displaced: Transition {
+                NumberAnimation { properties: "x"; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+            }
+
+
+            delegate: Item {
+                id: tabItem
+                required property int index
+                readonly property var page: strip.tabRepeater.count, strip.tabRepeater.itemAt(index)
+                readonly property bool current: index === strip.currentIndex
+                readonly property bool blank: !page || page.isBlank
+                readonly property bool incognito: page && page.incognito
+                readonly property bool loading: page && page.view.loading
+                readonly property bool audible: page && page.view.recentlyAudible
+                readonly property bool muted: page && page.view.audioMuted
+                readonly property bool sleeping: page !== null && page !== undefined && page.sleeping === true
+                readonly property bool discarded: page !== null && page !== undefined && page.discarded === true
+                readonly property string title: blank ? (incognito ? "Aba anônima" : "Nova aba") : (page.pageTitle || T.displayUrl(page.pageUrl))
+
+                // Arrastar: na horizontal reordena; para fora da faixa vira arrasto do sistema, que
+                // pode cair na faixa de outra janela (a aba muda de janela) ou fora (janela nova).
+                readonly property bool dragging: drag.active && !systemDrag
+                readonly property bool tearing: drag.active && !systemDrag && Math.abs(drag.activeTranslation.y) > strip.tabHeight * 1.5
+                property bool systemDrag: false
+                z: dragging ? 10 : 0
+                transform: Translate {
+                    x: tabItem.dragging ? drag.activeTranslation.x : 0
+                    y: tabItem.dragging ? drag.activeTranslation.y : 0
+                }
+                opacity: tearing || systemDrag ? 0.5 : 1
+
+                Drag.dragType: Drag.Automatic
+                Drag.supportedActions: Qt.MoveAction | Qt.CopyAction
+                Drag.mimeData: ({ "application/x-konstela-tab": tabItem.page ? tabItem.page.tabId : "" })
+                Drag.onDragFinished: (action) => {
+                    tabItem.systemDrag = false
+                    drag.enabled = false                  // o soltar ficou com o arrasto do sistema:
+                    drag.enabled = true                   // reinicia o DragHandler
+                    strip.tabDragFinished(tabItem.index, action)
+                }
+                function startSystemDrag() {
+                    systemDrag = true
+                    strip.tabDragStarting(tabItem.index)
+                    Drag.active = true
+                }
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                DragHandler {
+                    id: drag
+                    target: null
+                    acceptedButtons: Qt.LeftButton
+                    dragThreshold: Kirigami.Units.gridUnit * 0.6
+                    onActiveChanged: {
+                        if (active) {
+                            strip.selected(tabItem.index)
+                            // miniatura da aba para acompanhar o cursor
+                            tabItem.grabToImage(r => tabItem.Drag.imageSource = r.url)
+                            return
+                        }
+                        if (tabItem.systemDrag) return       // quem decide é o Drag.onDragFinished
+                        const t = activeTranslation   // última posição antes de soltar
+                        if (tabItem.tearing || Math.abs(lastY) > strip.tabHeight * 1.5) {
+                            const g = tabItem.mapToGlobal(lastPos.x, lastPos.y)
+                            strip.detachRequested(tabItem.index, g.x, g.y)
+                        } else {
+                            const step = tabItem.width + list.spacing
+                            const to = Math.max(0, Math.min(list.count - 1, tabItem.index + Math.round(lastX / step)))
+                            if (to !== tabItem.index) strip.moveRequested(tabItem.index, to)
+                        }
+                    }
+                    property real lastX: 0
+                    property real lastY: 0
+                    property point lastPos
+                    onActiveTranslationChanged: {
+                        if (!tabItem.systemDrag && Math.abs(activeTranslation.y) > strip.tabHeight * 1.5) {
+                            tabItem.startSystemDrag()
+                            return
+                        }
+                        lastX = activeTranslation.x
+                        lastY = activeTranslation.y
+                        lastPos = centroid.position
+                    }
+                }
+                // Dica visual ao arrastar para fora
+                QQC2.ToolTip {
+                    visible: tabItem.tearing
+                    text: "Solte numa janela para mover a aba, ou fora para abrir numa janela nova"
+                }
+
+                width: Math.floor(Math.max(Kirigami.Units.gridUnit * 8,
+                                Math.min(Kirigami.Units.gridUnit * 13,
+                                         (strip.availableForTabs - (list.count - 1) * list.spacing) / Math.max(1, list.count))))
+                height: list.height
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.bottomMargin: -radius          // cantos de baixo retos
+                    radius: Kirigami.Units.cornerRadius
+                    color: tabItem.current ? (tabItem.incognito ? Qt.tint(strip.activeColor, strip.incognitoTint) : strip.activeColor)
+                         : tabItem.incognito ? Qt.alpha(strip.incognitoColor, hover.hovered ? 0.25 : 0.15)
+                         : hover.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.08) : "transparent"
+                    border.color: tabItem.current ? (tabItem.incognito ? Qt.alpha(strip.incognitoColor, 0.6) : Qt.alpha(Kirigami.Theme.textColor, 0.12)) : "transparent"
+                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                }
+
+                HoverHandler { id: hover }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: strip.selected(tabItem.index)
+                }
+                TapHandler {
+                    acceptedButtons: Qt.MiddleButton
+                    onTapped: strip.closeRequested(tabItem.index)
+                }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: tabMenu.popup()
+                }
+                QQC2.Menu {
+                    id: tabMenu
+                    QQC2.MenuItem {
+                        text: "Mover para nova janela"
+                        icon.name: "window-new"
+                        enabled: list.count > 1
+                        onTriggered: strip.detachRequested(tabItem.index, -1, -1)
+                    }
+                    QQC2.MenuItem {
+                        text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"
+                        icon.name: tabItem.muted ? "audio-volume-high" : "audio-volume-muted"
+                        // Só faz sentido com som tocando (ou já silenciada, para reativar)
+                        visible: tabItem.audible || tabItem.muted
+                        height: visible ? implicitHeight : 0
+                        onTriggered: tabItem.page.view.audioMuted = !tabItem.muted
+                    }
+                    QQC2.MenuItem {
+                        text: "Recarregar"
+                        icon.name: "view-refresh"
+                        enabled: !tabItem.blank
+                        onTriggered: tabItem.page.view.reload()
+                    }
+                    QQC2.MenuSeparator {}
+                    QQC2.MenuItem {
+                        text: "Fechar aba"
+                        icon.name: "window-close"
+                        onTriggered: strip.closeRequested(tabItem.index)
+                    }
+                }
+
+                QQC2.ToolTip.visible: hover.hovered && !tabItem.dragging
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay * 2
+                QQC2.ToolTip.text: T.plain(title) + (discarded ? "\nFora da memória para economizar recursos: recarrega ao abrir"
+                                                     : sleeping ? "\nEm repouso: não usa processador até você voltar" : "")
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Kirigami.Units.mediumSpacing
+                    anchors.rightMargin: Kirigami.Units.mediumSpacing
+                    spacing: Kirigami.Units.smallSpacing
+
+                    Item {
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: implicitWidth
+                        QQC2.BusyIndicator {
+                            anchors.fill: parent
+                            padding: 0
+                            running: tabItem.loading
+                            visible: running
+                        }
+                        Image {
+                            id: favicon
+                            anchors.fill: parent
+                            visible: !tabItem.loading && status === Image.Ready
+                            opacity: visible ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+                            source: tabItem.page && !tabItem.blank ? tabItem.page.view.icon : ""
+                            sourceSize: Qt.size(width, height)
+                        }
+                        Kirigami.Icon {
+                            anchors.fill: parent
+                            visible: !tabItem.loading && !favicon.visible
+                            source: tabItem.incognito && tabItem.blank ? "view-private" : tabItem.blank ? "tab-new" : "globe"
+                        }
+                        // Selo de aba anônima sobre o favicon
+                        Kirigami.Icon {
+                            visible: tabItem.incognito && !tabItem.blank
+                            source: "view-private"
+                            width: parent.width * 0.7
+                            height: width
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: -width * 0.3
+                        }
+                    }
+
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: tabItem.title
+                        elide: Text.ElideRight
+                        opacity: tabItem.current ? 1 : tabItem.sleeping ? 0.45 : 0.75
+                        font.italic: tabItem.discarded
+                    }
+
+                    // Câmera/microfone/tela liberados para o site da aba: clique desliga na hora
+                    TabButton {
+                        visible: tabItem.page !== null && tabItem.page.capturing
+                        icon.name: tabItem.page && tabItem.page.usingCamera ? "camera-web"
+                                 : tabItem.page && tabItem.page.usingMic ? "audio-input-microphone" : "video-display"
+                        icon.color: Kirigami.Theme.negativeTextColor
+                        onClicked: tabItem.page.stopCapture()
+                        QQC2.ToolTip.text: "Esta aba tem acesso a "
+                            + [tabItem.page && tabItem.page.usingCamera ? "câmera" : "",
+                               tabItem.page && tabItem.page.usingMic ? "microfone" : "",
+                               tabItem.page && tabItem.page.usingScreen ? "tela" : ""].filter(x => x).join(", ")
+                            + " — clique para desligar"
+                    }
+                    TabButton {
+                        visible: tabItem.audible || tabItem.muted
+                        icon.name: tabItem.muted ? "audio-volume-muted" : "audio-volume-high"
+                        onClicked: tabItem.page.view.audioMuted = !tabItem.muted
+                        QQC2.ToolTip.text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"
+                    }
+                    TabButton {
+                        icon.name: "window-close"
+                        opacity: tabItem.current || hover.hovered ? 1 : 0.5
+                        onClicked: strip.closeRequested(tabItem.index)
+                        QQC2.ToolTip.text: "Fechar aba (Ctrl+W)"
+                    }
+                }
+            }
+        }
+
+        SmallButton {
+            visible: strip.overflow
+            icon.name: "arrow-right"
+            enabled: !list.atXEnd
+            onClicked: strip.scrollBy(list.width * 0.6, true)
+        }
+
+        SmallButton {
+            id: plusButton
+            icon.name: "list-add"
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            onClicked: strip.newTabRequested()
+            QQC2.ToolTip.text: "Nova aba (Ctrl+T)"
+        }
+
+        // Espaço livre à direita, sem disputar largura com a lista de abas
+        Item { Layout.fillWidth: true; Layout.horizontalStretchFactor: 0; Layout.preferredWidth: 0 }
+    }
+
+    component SmallButton: QQC2.ToolButton {
+        implicitWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 3
+        implicitHeight: implicitWidth
+        padding: 0
+        flat: true
+        icon.width: Kirigami.Units.iconSizes.small
+        icon.height: Kirigami.Units.iconSizes.small
+        QQC2.ToolTip.visible: hovered && QQC2.ToolTip.text !== ""
+        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+    }
+
+    // Botões dentro da aba (fechar, som): menores que a aba, para o realce do mouse
+    // não encostar nas bordas dela
+    component TabButton: SmallButton {
+        implicitWidth: strip.tabHeight - Kirigami.Units.smallSpacing * 2
+        icon.width: Kirigami.Units.iconSizes.small * 0.875
+        icon.height: Kirigami.Units.iconSizes.small * 0.875
+    }
+}
