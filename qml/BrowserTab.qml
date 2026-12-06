@@ -1,3 +1,5 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 import QtQuick
 import QtWebEngine
 import QtWebChannel
@@ -194,6 +196,25 @@ Item {
     signal loginSubmitted(string host, string user, string password)
     signal openInNewTabRequested(url target)
     signal inspectRequested(bool fromMenu)
+    signal contextMenuRequested(var info)
+
+    // "Bloquear elemento" (botão direito): o seletor escolhido vira regra deste site
+    signal elementBlocked(string rule)
+    function pickElement(x, y) {
+        if (!tab.adblock || isBlank) return
+        const z = web.zoomFactor || 1
+        web.runJavaScript(tab.adblock.pickerScript() + "(" + (x / z) + "," + (y / z) + ")", WebEngineScript.ApplicationWorld)
+    }
+
+    // Imprimir: gera o PDF da página e entrega ao portal de impressão do Plasma
+    property string printingPath: ""
+    property var printer: null
+    function printPage(portal) {
+        if (printingPath) return
+        printer = portal
+        printingPath = portal.tempPath()
+        web.printToPdf(printingPath)
+    }
     signal screenShareRequested(var request)
 
     // "Inspecionar" do menu do botão direito: o Main abre as ferramentas e repete a ação
@@ -450,6 +471,23 @@ Item {
         }
         onIconChanged: if (!tab.incognito) tab.store.updateIcon(web.url.toString(), web.icon.toString())
         onNewWindowRequested: (request) => tab.newWindowRequested(request)
+        onPdfPrintingFinished: (filePath, success) => {
+            if (filePath !== tab.printingPath) return
+            tab.printingPath = ""
+            if (success && tab.printer) tab.printer.printPdf(filePath, web.title)
+        }
+        // Menu próprio no botão direito (PageMenu.qml): copia os dados, que só valem agora
+        onContextMenuRequested: (request) => {
+            request.accepted = true
+            tab.contextMenuRequested({
+                x: request.position.x, y: request.position.y,
+                linkUrl: request.linkUrl.toString(), linkText: request.linkText,
+                mediaUrl: request.mediaUrl.toString(), mediaType: request.mediaType,
+                selectedText: request.selectedText, isContentEditable: request.isContentEditable,
+                editFlags: request.editFlags, misspelledWord: request.misspelledWord,
+                suggestions: request.spellCheckerSuggestions
+            })
+        }
         onPermissionRequested: (permission) => tab.permissionRequested(permission)
         onWindowCloseRequested: tab.closeRequested()
         onFullScreenRequested: (request) => {
@@ -503,6 +541,14 @@ Item {
                 + "s.textContent=c;(document.head||document.documentElement).appendChild(s)};"
                 + "if(document.documentElement)a();else new MutationObserver((_, o)=>{if(document.documentElement){o.disconnect();a()}})"
                 + ".observe(document,{childList:true})})(" + JSON.stringify(css) + ")", WebEngineScript.ApplicationWorld)
+        }
+        // "Bloquear elemento": o seletor já foi escondido na página; aqui vira regra permanente
+        function blockElement(selector) {
+            if (typeof selector !== "string" || selector.length > 512) return
+            // Aba anônima: some só da página aberta; gravar a regra registraria o site visitado
+            if (tab.incognito) { tab.elementBlocked(""); return }
+            const rule = tab.store.addCosmeticRule(tab.host, selector)
+            if (rule) tab.elementBlocked(rule)
         }
         // Surgiu um formulário de login (só acende a chave da barra; nada é preenchido sozinho)
         function needFill() {

@@ -1,4 +1,6 @@
 .pragma library
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 // Texto vindo de fora (títulos de páginas, nomes de arquivo, usuários, certificados).
 
 // Para Labels com StyledText/RichText: escapa os caracteres especiais do HTML.

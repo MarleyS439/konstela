@@ -1,3 +1,5 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 // Konstela — detecção de login para o gerenciador de senhas (KWallet).
 // Roda no "ApplicationWorld": isolado dos scripts da página.
 //

@@ -1,3 +1,5 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 // Konstela: no YouTube, diz que AV1 não é suportado, para o site entregar VP9/H.264, que a
 // placa de vídeo decodifica (muitas, como Intel até a 10ª geração, não decodificam AV1, e aí
 // o processador faz o trabalho: mais calor e bateria). Só muda a resposta às perguntas

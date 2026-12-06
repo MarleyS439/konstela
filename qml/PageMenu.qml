@@ -1,0 +1,155 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtWebEngine
+import org.kde.kirigami as Kirigami
+import "Text.js" as T
+
+// Menu do botão direito nas páginas: muda conforme o que está sob o cursor (link, imagem,
+// vídeo, texto selecionado, campo de texto ou a própria página).
+QQC2.Menu {
+    id: menu
+
+    property var tab: null            // BrowserTab
+    property var info: ({})           // cópia dos dados do ContextMenuRequest
+    property var store
+    property var plasma
+
+    signal openInNewTab(string url, bool incognito)
+    signal qrRequested(string url, string title)
+    signal printRequested()
+    signal blockElementRequested(real x, real y)
+    signal notify(string message)
+
+    readonly property var view: tab ? tab.view : null
+    readonly property bool hasLink: !!info.linkUrl
+    readonly property bool isImage: info.mediaType === ContextMenuRequest.MediaTypeImage || info.mediaType === ContextMenuRequest.MediaTypeCanvas
+    readonly property bool isMedia: info.mediaType === ContextMenuRequest.MediaTypeVideo || info.mediaType === ContextMenuRequest.MediaTypeAudio
+    readonly property bool hasSelection: !!info.selectedText
+    readonly property bool editable: info.isContentEditable === true
+    readonly property bool plainPage: !hasLink && !isImage && !isMedia && !hasSelection && !editable
+    readonly property string pageUrl: view ? view.url.toString() : ""
+    readonly property bool webPage: /^https?:\/\//i.test(pageUrl)
+    readonly property string selectionShort: hasSelection ? T.clean(info.selectedText).slice(0, 30) + (info.selectedText.length > 30 ? "…" : "") : ""
+
+    function show(browserTab, data) {
+        tab = browserTab
+        info = data
+        popup()
+    }
+    function act(a) { if (view) view.triggerWebAction(a) }
+    function can(flag) { return ((info.editFlags || 0) & flag) !== 0 }
+
+    // Item que some por inteiro (sem deixar espaço) quando não se aplica
+    component Item_: QQC2.MenuItem {
+        property bool shown: true
+        visible: shown
+        height: shown ? implicitHeight : 0
+    }
+    component Sep_: QQC2.MenuSeparator {
+        property bool shown: true
+        visible: shown
+        height: shown ? implicitHeight : 0
+    }
+
+    // ---- correção ortográfica
+    Instantiator {
+        model: menu.editable && menu.info.misspelledWord ? (menu.info.suggestions || []).slice(0, 5) : []
+        delegate: QQC2.MenuItem {
+            required property string modelData
+            text: modelData
+            font.bold: true
+            onTriggered: menu.view.replaceMisspelledWord(modelData)
+        }
+        onObjectAdded: (index, object) => menu.insertItem(index, object)
+        onObjectRemoved: (index, object) => menu.removeItem(object)
+    }
+
+    // ---- link
+    Item_ { shown: menu.hasLink; text: "Abrir link em nova aba"; icon.name: "tab-new"
+            onTriggered: menu.openInNewTab(menu.info.linkUrl, menu.tab.incognito) }
+    Item_ { shown: menu.hasLink && !menu.tab.incognito; text: "Abrir link em aba anônima"; icon.name: "view-private"
+            onTriggered: menu.openInNewTab(menu.info.linkUrl, true) }
+    Item_ { shown: menu.hasLink; text: "Copiar endereço do link"; icon.name: "edit-copy"
+            onTriggered: menu.act(WebEngineView.CopyLinkToClipboard) }
+    Item_ { shown: menu.hasLink; text: "Salvar link como…"; icon.name: "document-save-as"
+            onTriggered: menu.act(WebEngineView.DownloadLinkToDisk) }
+    Sep_ { shown: menu.hasLink }
+
+    // ---- imagem
+    Item_ { shown: menu.isImage && !!menu.info.mediaUrl && !menu.info.mediaUrl.startsWith("data:"); text: "Abrir imagem em nova aba"; icon.name: "image-x-generic"
+            onTriggered: menu.openInNewTab(menu.info.mediaUrl, menu.tab.incognito) }
+    Item_ { shown: menu.isImage; text: "Salvar imagem como…"; icon.name: "document-save-as"
+            onTriggered: menu.act(WebEngineView.DownloadImageToDisk) }
+    Item_ { shown: menu.isImage; text: "Copiar imagem"; icon.name: "edit-copy"
+            onTriggered: menu.act(WebEngineView.CopyImageToClipboard) }
+    Item_ { shown: menu.isImage && !!menu.info.mediaUrl; text: "Copiar endereço da imagem"; icon.name: "edit-link"
+            onTriggered: menu.act(WebEngineView.CopyImageUrlToClipboard) }
+    Sep_ { shown: menu.isImage }
+
+    // ---- vídeo e áudio
+    Item_ { shown: menu.isMedia; text: "Salvar mídia como…"; icon.name: "document-save-as"
+            onTriggered: menu.act(WebEngineView.DownloadMediaToDisk) }
+    Item_ { shown: menu.isMedia && !!menu.info.mediaUrl; text: "Copiar endereço da mídia"; icon.name: "edit-link"
+            onTriggered: menu.act(WebEngineView.CopyMediaUrlToClipboard) }
+    Sep_ { shown: menu.isMedia }
+
+    // ---- campo de texto
+    Item_ { shown: menu.editable; text: "Desfazer"; icon.name: "edit-undo"; enabled: menu.can(ContextMenuRequest.CanUndo)
+            onTriggered: menu.act(WebEngineView.Undo) }
+    Item_ { shown: menu.editable; text: "Refazer"; icon.name: "edit-redo"; enabled: menu.can(ContextMenuRequest.CanRedo)
+            onTriggered: menu.act(WebEngineView.Redo) }
+    Sep_ { shown: menu.editable }
+    Item_ { shown: menu.editable; text: "Recortar"; icon.name: "edit-cut"; enabled: menu.can(ContextMenuRequest.CanCut)
+            onTriggered: menu.act(WebEngineView.Cut) }
+    Item_ { shown: menu.editable || menu.hasSelection; text: "Copiar"; icon.name: "edit-copy"
+            enabled: !menu.editable || menu.can(ContextMenuRequest.CanCopy)
+            onTriggered: menu.act(WebEngineView.Copy) }
+    Item_ { shown: menu.editable; text: "Colar"; icon.name: "edit-paste"; enabled: menu.can(ContextMenuRequest.CanPaste)
+            onTriggered: menu.act(WebEngineView.Paste) }
+    Item_ { shown: menu.editable; text: "Colar sem formatação"; icon.name: "edit-paste"; enabled: menu.can(ContextMenuRequest.CanPaste)
+            onTriggered: menu.act(WebEngineView.PasteAndMatchStyle) }
+    Item_ { shown: menu.editable; text: "Selecionar tudo"; icon.name: "edit-select-all"; enabled: menu.can(ContextMenuRequest.CanSelectAll)
+            onTriggered: menu.act(WebEngineView.SelectAll) }
+
+    // ---- texto selecionado
+    Item_ { shown: menu.hasSelection; text: "Pesquisar “" + menu.selectionShort + "” com " + (menu.store ? (menu.store.engines, menu.store.engine("").name) : "")
+            icon.name: "search"
+            onTriggered: menu.openInNewTab(menu.store.searchUrl(menu.info.selectedText, ""), menu.tab.incognito) }
+    Sep_ { shown: menu.hasSelection || menu.editable }
+
+    // ---- página
+    Item_ { shown: menu.plainPage; text: "Voltar"; icon.name: "go-previous"; enabled: menu.view && menu.view.canGoBack
+            onTriggered: menu.view.goBack() }
+    Item_ { shown: menu.plainPage; text: "Avançar"; icon.name: "go-next"; enabled: menu.view && menu.view.canGoForward
+            onTriggered: menu.view.goForward() }
+    Item_ { shown: menu.plainPage; text: "Recarregar"; icon.name: "view-refresh"
+            onTriggered: menu.view.reload() }
+    Sep_ { shown: menu.plainPage }
+    Item_ { shown: menu.plainPage; text: "Salvar página como…"; icon.name: "document-save-as"
+            onTriggered: menu.act(WebEngineView.SavePage) }
+    Item_ { shown: menu.plainPage; text: "Imprimir…"; icon.name: "document-print"
+            onTriggered: menu.printRequested() }
+    // Compartilhar: o link sob o cursor ou, sem link, a página
+    ShareMenu {
+        id: share
+        title: menu.hasLink ? "Compartilhar link" : "Compartilhar página"
+        enabled: /^https?:\/\//i.test(url)
+        plasma: menu.plasma
+        store: menu.store
+        url: menu.hasLink ? (menu.info.linkUrl || "") : menu.pageUrl
+        pageTitle: menu.hasLink ? (menu.info.linkText || "") : (menu.view ? menu.view.title : "")
+        onQrRequested: (url, title) => menu.qrRequested(url, title)
+        onShared: (message) => menu.notify(message)
+    }
+    Item_ { shown: menu.plainPage && menu.webPage; text: "Código QR da página"; icon.name: "view-barcode-qr"
+            onTriggered: menu.qrRequested(menu.pageUrl, menu.view.title) }
+    Sep_ {}
+    Item_ { shown: menu.plainPage && menu.webPage; text: "Ver código-fonte"; icon.name: "text-html"
+            onTriggered: menu.tab.viewSource() }
+    Item_ { shown: !menu.editable && menu.webPage && menu.store && menu.store.adblockEnabled; text: "Bloquear elemento…"; icon.name: "edit-delete-shred"
+            onTriggered: menu.blockElementRequested(menu.info.x, menu.info.y) }
+    Item_ { text: "Inspecionar"; icon.name: "code-context"
+            onTriggered: menu.act(WebEngineView.InspectElement) }
+}

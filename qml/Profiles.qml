@@ -1,3 +1,5 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 import QtQuick
 import QtWebEngine
 import org.kde.kirigami as Kirigami
@@ -150,6 +152,12 @@ Item {
     // sem arquivo oculto, sem caracteres de disfarce). Fora disso, o download é cancelado.
     function vetDownload(download, profile) {
         if (!security) { download.cancel(); return false }
+        // "Salvar página como…": a página inteira, com imagens e estilos, num arquivo .mhtml
+        if (download.isSavePageDownload) {
+            download.savePageFormat = WebEngineDownloadRequest.MimeHtmlSaveFormat
+            const base = download.downloadFileName.replace(/\.[^.]*$/, "") || "pagina"
+            download.downloadFileName = base + ".mhtml"
+        }
         const r = security.vetDownload(download.downloadDirectory, download.downloadFileName, profile.downloadPath)
         if (!r.ok) {
             download.cancel()

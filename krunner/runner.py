@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# © 2026 MarleyS439. Todos os direitos reservados.
+# SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 """
 Plugin do KRunner (e da busca do menu do Plasma) para o Konstela.
 

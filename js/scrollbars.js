@@ -1,3 +1,5 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 // Barras de rolagem no estilo Breeze (finas, arredondadas, destaque ao passar o mouse).
 // Sites que definem scrollbar-color/scrollbar-width continuam com o estilo deles.
 (function () {

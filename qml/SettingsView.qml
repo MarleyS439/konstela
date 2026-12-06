@@ -1,3 +1,5 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
@@ -187,6 +189,62 @@ Item {
                     icon.name: "view-refresh"
                     enabled: view.adblock && !view.adblock.updating
                     onClicked: view.adblock.update()
+                }
+            }
+
+            FormCard.FormHeader { title: "Listas" }
+            FormCard.FormCard {
+                Repeater {
+                    model: view.store ? view.store.adblockCatalog : []
+                    delegate: FormCard.FormSwitchDelegate {
+                        required property var modelData
+                        text: modelData.name
+                        description: modelData.description
+                        checked: modelData.enabled
+                        onToggled: view.store.setAdblockList(modelData.id, checked)
+                    }
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormTextDelegate {
+                    description: "Cada lista a mais bloqueia mais coisas, mas usa um pouco mais de memória. Ao trocar, as listas são baixadas de novo."
+                }
+            }
+
+            FormCard.FormHeader { title: "DNS seguro" }
+            FormCard.FormCard {
+                FormCard.FormComboBoxDelegate {
+                    id: dnsCombo
+                    text: "Servidor de DNS"
+                    description: "Com o AdGuard DNS, domínios de anúncio e rastreio nem chegam a ser encontrados, e as consultas vão cifradas (DNS-over-HTTPS). Se o servidor não responder, os sites não abrem até você voltar ao DNS do sistema."
+                    model: view.store ? view.store.secureDnsOptions : []
+                    textRole: "name"
+                    valueRole: "id"
+                    currentIndex: view.store ? view.store.secureDnsOptions.findIndex(o => o.id === view.store.secureDns) : 0
+                    onActivated: (index) => view.store.setSecureDns(view.store.secureDnsOptions[index].id)
+                }
+            }
+
+            FormCard.FormHeader { title: "Minhas regras" }
+            FormCard.FormCard {
+                FormCard.FormTextDelegate {
+                    description: "Elementos escondidos com “Bloquear elemento” (botão direito na página) e regras suas, uma por linha, na sintaxe do AdBlock e do AdGuard: ||dominio.com^ bloqueia um domínio, site.com##.caixa esconde um elemento, @@||dominio.com^ libera."
+                }
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: QQC2.TextArea {
+                        id: rulesArea
+                        text: view.store ? view.store.userRules.join("\n") : ""
+                        placeholderText: "||anuncios.exemplo.com^\nexemplo.com##.banner"
+                        font.family: "monospace"
+                        wrapMode: TextEdit.NoWrap
+                        implicitHeight: Math.max(Kirigami.Units.gridUnit * 6, contentHeight + topPadding + bottomPadding)
+                    }
+                }
+                FormCard.FormButtonDelegate {
+                    text: "Salvar regras"
+                    icon.name: "document-save"
+                    enabled: view.store && rulesArea.text !== view.store.userRules.join("\n")
+                    onClicked: view.store.setUserRules(rulesArea.text)
                 }
             }
 
@@ -554,17 +612,17 @@ Item {
                 programLogo: "konstela",
                 shortDescription: "Navegador web para o KDE Plasma",
                 version: view.appInfo.version || "",
-                homepage: "",
-                bugAddress: "",
-                copyrightStatement: "© 2026",
+                homepage: "https://marleys439.github.io/konstela/",
+                bugAddress: "https://github.com/MarleyS439/konstela/issues",
+                copyrightStatement: "© 2026 MarleyS439. Todos os direitos reservados.",
                 otherText: "Motor: Qt WebEngine " + (view.appInfo.qtWebEngine || "") + " (Chromium "
                            + (view.appInfo.chromium || "") + ", correções de segurança até " + (view.appInfo.securityPatch || "?") + ")\n"
                            + "Isolamento: " + (view.appInfo.sandboxed ? "bubblewrap" + (view.appInfo.landlock ? " + Landlock" : "") : "desligado") + "\n"
                            + "Interface: Kirigami e Kirigami Addons",
-                authors: [],
+                authors: [{ name: "MarleyS439", task: "Autor", emailAddress: "", webAddress: "https://github.com/MarleyS439" }],
                 credits: [],
                 translators: [],
-                licenses: []
+                licenses: [{ name: "Proprietária, de uso gratuito", text: "Você pode baixar o Konstela das versões oficiais e usá-lo de graça, em casa ou no trabalho. Redistribuir, modificar, revender ou reaproveitar o código depende de autorização do autor.", url: "https://github.com/MarleyS439/konstela/blob/main/LICENSE", spdx: "LicenseRef-Konstela-Proprietary" }]
             })
         }
     }

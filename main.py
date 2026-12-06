@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# © 2026 MarleyS439. Todos os direitos reservados.
+# SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 """Konstela — navegador web para o KDE Plasma (PySide6 + QtWebEngine + Kirigami)."""
 
 import html
@@ -34,7 +36,7 @@ from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent, QQmlNetworkAcces
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkCookieJar, QNetworkReply, QNetworkRequest
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWebEngineCore import (
-    QWebEnginePermission, QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor, qWebEngineChromiumVersion,
+    QWebEngineGlobalSettings, QWebEnginePermission, QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor, qWebEngineChromiumVersion,
 )
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
@@ -45,12 +47,45 @@ APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
 BASE_DIR = Path(__file__).resolve().parent
 
-ADBLOCK_LISTS = {
-    "EasyList": "https://easylist.to/easylist/easylist.txt",
-    "EasyPrivacy": "https://easylist.to/easylist/easyprivacy.txt",
-    "EasyList Português": "https://easylist-downloads.adblockplus.org/easylistportuguese.txt",
-    "Peter Lowe": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblock&showintro=0&mimetype=plaintext",
+# Listas do bloqueador: (id, nome, endereço, ligada por padrão, descrição)
+_ADGUARD = "https://filters.adtidy.org/extension/chromium/filters/{}.txt"
+ADBLOCK_CATALOG = [
+    ("easylist", "EasyList", "https://easylist.to/easylist/easylist.txt", True, "Anúncios"),
+    ("easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt", True, "Rastreadores"),
+    ("easylist-pt", "EasyList Português", "https://easylist-downloads.adblockplus.org/easylistportuguese.txt", True,
+     "Anúncios de sites em português"),
+    ("peterlowe", "Peter Lowe", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblock&showintro=0&mimetype=plaintext",
+     True, "Servidores de anúncio e rastreio"),
+    ("adguard-base", "AdGuard Base", _ADGUARD.format(2), False, "Anúncios (lista principal do AdGuard)"),
+    ("adguard-tracking", "AdGuard Proteção contra rastreamento", _ADGUARD.format(3), False, "Rastreadores e análise de uso"),
+    ("adguard-ptes", "AdGuard Português e Espanhol", _ADGUARD.format(9), False, "Anúncios de sites em português e espanhol"),
+    ("adguard-cookies", "AdGuard Avisos de cookies", _ADGUARD.format(18), False, "Esconde os avisos de cookies"),
+    ("adguard-popups", "AdGuard Pop-ups", _ADGUARD.format(19), False, "Janelas de assinatura, “desative o bloqueador” e afins"),
+    ("adguard-social", "AdGuard Redes sociais", _ADGUARD.format(4), False, "Botões de curtir e compartilhar que rastreiam"),
+]
+ADBLOCK_LISTS = {i: (name, url) for i, name, url, _, _ in ADBLOCK_CATALOG}
+
+# DNS seguro (DNS-over-HTTPS) do motor web. O AdGuard DNS responde 0.0.0.0 para domínios de
+# anúncio e rastreio, então eles são barrados antes mesmo da conexão.
+SECURE_DNS = {
+    "off": ("DNS do sistema", ""),
+    "adguard": ("AdGuard DNS (bloqueia anúncios e rastreadores)", "https://dns.adguard-dns.com/dns-query"),
+    "adguard-family": ("AdGuard DNS Família (também conteúdo adulto)", "https://family.adguard-dns.com/dns-query"),
+    "adguard-unfiltered": ("AdGuard DNS sem filtro (só privacidade)", "https://unfiltered.adguard-dns.com/dns-query"),
 }
+
+
+def apply_secure_dns(mode):
+    """Liga o DNS-over-HTTPS escolhido. Só DoH (sem voltar ao DNS do sistema), para o filtro
+    e a privacidade não sumirem em silêncio quando o servidor não responder."""
+    url = SECURE_DNS.get(mode, SECURE_DNS["off"])[1]
+    d = QWebEngineGlobalSettings.DnsMode()
+    if url:
+        d.secureMode = QWebEngineGlobalSettings.SecureDnsMode.SecureOnly
+        d.serverTemplates = [url]
+    else:
+        d.secureMode = QWebEngineGlobalSettings.SecureDnsMode.SystemOnly
+    return QWebEngineGlobalSettings.setDnsMode(d)
 ADBLOCK_FORMAT = 2              # muda quando o cache ganha campos novos (força baixar de novo)
 # Seletores “procedurais” do uBlock/ABP que o CSS não entende
 COSMETIC_UNSUPPORTED = (":-abp-", ":has-text", ":contains", ":xpath", ":matches-", ":upward",
@@ -268,6 +303,12 @@ class Store(QObject):
         self._settings.setdefault("clearOnExit", {"enabled": False, "history": True, "cookies": True,
                                                   "cache": True, "siteData": True})
         self._settings.setdefault("searchSuggestions", True)
+        lists = self._settings.setdefault("adblockLists", {})
+        for i, _, _, on, _ in ADBLOCK_CATALOG:
+            lists.setdefault(i, on)
+        self._settings.setdefault("userRules", [])      # regras próprias (sintaxe AdBlock/AdGuard)
+        if self._settings.get("secureDns") not in SECURE_DNS:
+            self._settings["secureDns"] = "off"
         self._nam = None              # criado no primeiro pedido de sugestões
         self._suggest_reply = None
         self._suggest_cache = {}      # (buscador, termo) → sugestões; os mais antigos saem primeiro
@@ -716,6 +757,84 @@ class Store(QObject):
     @Property("QVariantList", notify=prefsChanged)
     def adblockAllow(self):
         return self._settings["adblockAllow"]
+
+    # ---- listas do bloqueador e regras próprias
+    adblockListsChanged = Signal()
+    userRulesChanged = Signal()
+
+    @Property("QVariantList", notify=adblockListsChanged)
+    def adblockCatalog(self):
+        return [{"id": i, "name": n, "description": d, "enabled": self._settings["adblockLists"].get(i, on)}
+                for i, n, _, on, d in ADBLOCK_CATALOG]
+
+    def enabled_lists(self):
+        return [i for i, _, _, on, _ in ADBLOCK_CATALOG if self._settings["adblockLists"].get(i, on)]
+
+    @Slot(str, bool)
+    def setAdblockList(self, list_id, on):
+        if list_id not in ADBLOCK_LISTS:
+            return
+        self._settings["adblockLists"][list_id] = bool(on)
+        self._save_settings()
+        self.adblockListsChanged.emit()
+
+    @Property("QVariantList", constant=True)
+    def secureDnsOptions(self):
+        return [{"id": k, "name": v[0]} for k, v in SECURE_DNS.items()]
+
+    @Property(str, notify=prefsChanged)
+    def secureDns(self):
+        return self._settings["secureDns"]
+
+    @Slot(str, result=bool)
+    def setSecureDns(self, mode):
+        if mode not in SECURE_DNS:
+            return False
+        self._settings["secureDns"] = mode
+        self._save_settings()
+        self.prefsChanged.emit()
+        return apply_secure_dns(mode)
+
+    @Property("QVariantList", notify=userRulesChanged)
+    def userRules(self):
+        return list(self._settings["userRules"])
+
+    @Slot(str, result=bool)
+    def addUserRule(self, rule):
+        rule = rule.strip()
+        if not rule or len(rule) > 1024 or "\n" in rule or rule in self._settings["userRules"]:
+            return False
+        self._settings["userRules"].append(rule)
+        self._save_settings()
+        self.userRulesChanged.emit()
+        return True
+
+    @Slot(str, str, result=str)
+    def addCosmeticRule(self, host, selector):
+        """"Bloquear elemento": esconde o seletor sempre neste site. Devolve a regra criada ou ""."""
+        host = (host or "").lower().strip(".")
+        if not re.fullmatch(r"[a-z0-9.-]{1,253}", host) or not cosmetic_selector_ok(selector) \
+                or any(x in selector for x in COSMETIC_UNSUPPORTED) or "\n" in selector or not selector.strip():
+            return ""
+        rule = f"{host}##{selector.strip()}"
+        return rule if self.addUserRule(rule) or rule in self._settings["userRules"] else ""
+
+    @Slot(str)
+    def removeUserRule(self, rule):
+        self._settings["userRules"] = [r for r in self._settings["userRules"] if r != rule]
+        self._save_settings()
+        self.userRulesChanged.emit()
+
+    @Slot(str)
+    def setUserRules(self, text):
+        rules = []
+        for r in text.splitlines():
+            r = r.strip()
+            if r and len(r) <= 1024 and r not in rules:
+                rules.append(r)
+        self._settings["userRules"] = rules[:5000]
+        self._save_settings()
+        self.userRulesChanged.emit()
 
     @Slot(str, result=bool)
     def isAdblockAllowed(self, host):
@@ -1391,9 +1510,25 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         self._emit.setInterval(300)
         self._emit.timeout.connect(self.statsChanged)
         self._listsReady.connect(self._apply, Qt.QueuedConnection)
+        self._user = self.parse("")
+        self._load_user()
+        store.userRulesChanged.connect(self._load_user)
+        store.adblockListsChanged.connect(self._lists_changed)
+        self._cache_lists = None
         fresh = self._load_cache()
-        if not self._block or not fresh or time.time() - self._updated > ADBLOCK_MAX_AGE:
+        if not self._block or not fresh or time.time() - self._updated > ADBLOCK_MAX_AGE \
+                or (self._cache_lists is not None and self._cache_lists != sorted(store.enabled_lists())):
             self.update()
+
+    def _load_user(self):
+        """Regras próprias (as de "Bloquear elemento" e as que você escrever): valem na hora."""
+        self._user = self.parse("\n".join(self._store.userRules))
+        self._user_re = {}
+        self._css_cache = {}
+        self.statsChanged.emit()
+
+    def _lists_changed(self):
+        QTimer.singleShot(800, self.update)       # junta vários cliques num download só
 
     # ---- listas
     def _set_data(self, d):
@@ -1412,6 +1547,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             data = json.loads(self._file.read_text(encoding="utf-8"))
             self._set_data(data)
             self._updated = data["updated"]
+            self._cache_lists = data.get("lists")
             self._status = self._describe()
             return data.get("format") == ADBLOCK_FORMAT
         except (OSError, ValueError, KeyError):
@@ -1429,7 +1565,11 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         skip_opts = ("domain=", "~third-party", "first-party", "1p", "badfilter", "redirect",
                      "removeparam", "csp", "header", "permissions", "denyallow", "to=", "from=",
                      "document", "popup", "match-case", "replace", "urltransform", "elemhide",
-                     "generichide", "specifichide", "rewrite")
+                     "generichide", "specifichide", "rewrite",
+                     # AdGuard: limpam cookies/cabeçalhos/JSON ou mudam o modo furtivo, não bloqueiam
+                     "~3p", "stealth", "cookie", "removeheader", "jsonprune", "xmlprune", "hls", "app=", "network",
+                     "extension", "content", "jsinject", "urlblock", "empty", "mp4", "referrerpolicy", "path=",
+                     "method=", "now", "permissions")
         d = {"block": set(), "allow": set(), "paths": {}, "paths3p": {}, "generic": set(), "genericExcept": {},
              "cosmetic": {}, "cosmeticExcept": {}}
         for line in text.splitlines():
@@ -1494,7 +1634,8 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
 
         def work():
             total, errors = None, []
-            for name, url in ADBLOCK_LISTS.items():
+            for list_id in self._store.enabled_lists():
+                name, url = ADBLOCK_LISTS[list_id]
                 try:
                     req = urllib.request.Request(url, headers={"User-Agent": "Konstela"})
                     with urllib.request.urlopen(req, timeout=30) as r:
@@ -1524,7 +1665,9 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             self._set_data(data)
             self._updated = int(time.time())
             self._file.parent.mkdir(parents=True, exist_ok=True)
-            write_private(self._file, json.dumps(dict(data, updated=self._updated, format=ADBLOCK_FORMAT)))
+            self._cache_lists = sorted(self._store.enabled_lists())
+            write_private(self._file, json.dumps(dict(data, updated=self._updated, format=ADBLOCK_FORMAT,
+                                                      lists=self._cache_lists)))
         self._status = self._describe() + (f" · erro: {error}" if error else "")
         self.statsChanged.emit()
 
@@ -1544,16 +1687,17 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
     PATH_MAX = 2048
     _SEP = r"(?:[/?&=:]|$)"
 
-    def _path_patterns(self, host, table):
+    def _path_patterns(self, host, table, cache=None):
+        cache = self._path_re if cache is None else cache
         key = (id(table), host)
-        pats = self._path_re.get(key)
+        pats = cache.get(key)
         if pats is None:
             pats = []
             for pat in table.get(host, ()):
                 parts = [re.compile(re.escape(seg).replace(r"\^", self._SEP)) if seg else None
                          for seg in pat.split("*")]
                 pats.append(parts)
-            self._path_re[key] = pats
+            cache[key] = pats
         return pats
 
     @staticmethod
@@ -1586,6 +1730,17 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
                             return True
         return False
 
+    def _user_path_hit(self, host, path, third_party):
+        u = self._user
+        if not u["paths"] and not u["paths3p"]:
+            return False
+        path = path[:self.PATH_MAX]
+        for table in ((u["paths"], u["paths3p"]) if third_party else (u["paths"],)):
+            for h in self._suffixes(host):
+                if h in table and any(self._wild_match(p, path) for p in self._path_patterns(h, table, self._user_re)):
+                    return True
+        return False
+
     def interceptRequest(self, info):
         url = info.requestUrl()
         host = url.host().lower()
@@ -1596,7 +1751,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             if info.resourceType() in (QWebEngineUrlRequestInfo.ResourceTypeMainFrame,
                                        QWebEngineUrlRequestInfo.ResourceTypeSubFrame):
                 info.setHttpHeader(b"Accept", FIREFOX_ACCEPT)
-        if not self._store.adblockEnabled or not self._block:
+        if not self._store.adblockEnabled or not (self._block or self._user["block"] or self._user["paths"]):
             return
         if info.resourceType() == QWebEngineUrlRequestInfo.ResourceTypeMainFrame:
             self._counts[host] = 0                   # nova página: zera o contador do site
@@ -1605,11 +1760,12 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         site = info.firstPartyUrl().host().lower()
         if site and self._store.isAdblockAllowed(site):
             return
-        if self._hit(host, self._allow):
+        if self._hit(host, self._allow) or self._hit(host, self._user["allow"]):
             return
         third_party = host != site
         path = url.path(QUrl.FullyEncoded) + ("?" + url.query(QUrl.FullyEncoded) if url.hasQuery() else "")
-        if (third_party and self._hit(host, self._block)) or self._path_hit(host, path, third_party):
+        if (third_party and (self._hit(host, self._block) or self._hit(host, self._user["block"]))) \
+                or self._path_hit(host, path, third_party) or self._user_path_hit(host, path, third_party):
             info.block(True)
             self._counts[site] = self._counts.get(site, 0) + 1
             self._total += 1
@@ -1620,6 +1776,12 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         self._counts.clear()
         self._css_cache.clear()
         self._emit.start()
+
+    @Slot(result=str)
+    def pickerScript(self):
+        if not hasattr(self, "_picker"):
+            self._picker = (BASE_DIR / "js" / "picker.js").read_text(encoding="utf-8")
+        return self._picker
 
     # ---- cosmético: CSS que esconde as caixas de anúncio de um site
     @Slot(str, result=str)
@@ -1639,7 +1801,12 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
                                              and any(h in self._generic_except[x] for h in sufs))]
         for h in sufs:
             sels.extend(x for x in self._cosmetic.get(h, ()) if x not in excepted)
-        sels = [x for x in sels if cosmetic_selector_ok(x)]      # também barra caches antigos
+        u = self._user
+        uexc = set().union(*(u["cosmeticExcept"].get(h, set()) for h in sufs))
+        sels.extend(x for x in u["generic"] if x not in uexc)
+        for h in sufs:
+            sels.extend(x for x in u["cosmetic"].get(h, ()) if x not in uexc)
+        sels = [x for x in sels if x not in uexc and cosmetic_selector_ok(x)]      # também barra caches antigos
         # Blocos pequenos: um seletor inválido só anula o próprio bloco, não a folha toda
         css = "\n".join(",".join(sels[i:i + 50]) + "{display:none!important}"
                         for i in range(0, len(sels), 50))
@@ -1785,6 +1952,87 @@ class Privacy(QObject):
 
 
 # ------------------------------------------------------ programas externos
+class PortalPrinter(QObject):
+    """Imprime pelo portal do Plasma (org.freedesktop.portal.Print): o diálogo de impressão é o do
+    sistema e roda FORA do isolamento, que não acessa impressoras. O QML gera o PDF da página
+    (WebEngineView.printToPdf) num arquivo temporário; daqui ele vai para o portal."""
+
+    finished = Signal(bool, str)        # deu certo, mensagem
+
+    def __init__(self, cache_dir: Path):
+        super().__init__()
+        self._dir = cache_dir / "print"
+        self._jobs = {}                  # caminho do Request → (arquivo, título)
+
+    @Slot(result=str)
+    def tempPath(self):
+        self._dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self._dir, 0o700)
+        for old in self._dir.glob("*.pdf"):          # sobras de impressões anteriores
+            if time.time() - old.stat().st_mtime > 3600:
+                old.unlink(missing_ok=True)
+        return str(self._dir / f"pagina-{secrets.token_hex(6)}.pdf")
+
+    def _bus(self):
+        from PySide6.QtDBus import QDBusConnection
+        return QDBusConnection.sessionBus()
+
+    def _request_path(self, token):
+        sender = self._bus().baseService().lstrip(":").replace(".", "_")
+        return f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+
+    def _call(self, method, args):
+        from PySide6.QtDBus import QDBus
+        msg = QDBusMessage.createMethodCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                            "org.freedesktop.portal.Print", method)
+        msg.setArguments(args)
+        return self._bus().call(msg, QDBus.CallMode.Block, 30000)
+
+    @Slot(str, str)
+    def printPdf(self, path, title):
+        p = Path(path)
+        if p.parent != self._dir or not p.is_file():
+            self.finished.emit(False, "O arquivo da impressão não foi gerado.")
+            return
+        token = "konstela" + secrets.token_hex(6)
+        req = self._request_path(token)
+        # Assina a resposta ANTES de pedir (o portal pode responder muito rápido)
+        self._bus().connect("org.freedesktop.portal.Desktop", req, "org.freedesktop.portal.Request",
+                            "Response", self, SLOT("_prepared(uint,QVariantMap)"))
+        self._jobs[req] = (p, title or "Página")
+        reply = self._call("PreparePrint", ["", title or "Página", {}, {}, {"handle_token": token, "modal": True}])
+        if reply.type() == QDBusMessage.MessageType.ErrorMessage:
+            self._jobs.pop(req, None)
+            p.unlink(missing_ok=True)
+            self.finished.emit(False, "O portal de impressão não respondeu: " + reply.errorMessage())
+
+    @Slot("uint", "QVariantMap")
+    def _prepared(self, response, results):
+        # O Qt não informa de qual Request veio a resposta: usa o pedido pendente (um por vez)
+        if not self._jobs:
+            return
+        req, (path, title) = next(iter(self._jobs.items()))
+        self._jobs.pop(req)
+        self._bus().disconnect("org.freedesktop.portal.Desktop", req, "org.freedesktop.portal.Request",
+                               "Response", self, SLOT("_prepared(uint,QVariantMap)"))
+        try:
+            if response != 0:
+                self.finished.emit(False, "")              # cancelado no diálogo
+                return
+            from PySide6.QtDBus import QDBusUnixFileDescriptor
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                token = "konstela" + secrets.token_hex(6)
+                reply = self._call("Print", ["", title, QDBusUnixFileDescriptor(fd),
+                                             {"token": results.get("token", 0), "handle_token": token}])
+            finally:
+                os.close(fd)
+            ok = reply.type() != QDBusMessage.MessageType.ErrorMessage
+            self.finished.emit(ok, "Enviado para impressão" if ok else "Falha ao imprimir: " + reply.errorMessage())
+        finally:
+            path.unlink(missing_ok=True)
+
+
 def open_externally(uri):
     """Fora do isolamento: xdg-open. Dentro: portal OpenURI do Plasma (o aplicativo abre FORA
     da caixa de areia do navegador, como deve ser)."""
@@ -3879,6 +4127,7 @@ def main():
 
     DataCleaner.wipe_pending(data_dir)             # limpeza agendada (motor ainda parado)
     store = Store(data_dir)
+    apply_secure_dns(store.secureDns)              # antes de o motor fazer a primeira consulta
     start_urls = resolve_targets(store, request)
     passwords = Passwords()
     notifier = Notifier(cache_dir)
@@ -3926,7 +4175,7 @@ def main():
                        "capture": capture, "securityLog": security_log, "plasma": plasma,
                        "resources": resources,
                        "appInfo": app_info(),
-                       "defaultBrowser": DefaultBrowser()},
+                       "defaultBrowser": DefaultBrowser(), "printer": PortalPrinter(cache_dir)},
                       data_dir, plasma)
 
     def received(req):

@@ -134,6 +134,8 @@ O app sempre roda da própria cópia em `~/.local/share/konstela-app`, nunca da 
 
 ## Licença
 
+© 2026 MarleyS439. Todos os direitos reservados.
+
 O Konstela é **software proprietário de uso gratuito**: você pode baixá-lo das versões oficiais, instalar e usar em quantos computadores quiser, em casa ou no trabalho. Redistribuir, modificar, revender ou reaproveitar o código não é permitido. Veja a [LICENSE](LICENSE) (em inglês e português) e o [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) com os componentes de código aberto que ele usa.
 
 O Konstela é um projeto independente, sem vínculo com o KDE, o Google ou a Mozilla, nem endossado por eles. KDE® e Plasma® são marcas da KDE e.V.

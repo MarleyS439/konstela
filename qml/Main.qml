@@ -1,3 +1,5 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
@@ -33,6 +35,7 @@ Kirigami.ApplicationWindow {
     property var securityLog: null          // definido por main.py
     property var cleaner: null              // definido por main.py
     property var defaultBrowser: null       // definido por main.py
+    property var printer: null              // definido por main.py (impressão pelo portal)
     // O navegador padrão pode ter mudado nas Configurações do Sistema enquanto a janela estava fora de foco
     onActiveChanged: if (active && defaultBrowser) defaultBrowser.refresh()
     property var plasma: null               // definido por main.py (integração com o Plasma)
@@ -564,6 +567,25 @@ Kirigami.ApplicationWindow {
     function openClearDialog() { clearDialog.open() }
 
     QrDialog { id: qrDialog }
+    function printPage(t) {
+        if (!t || t.isBlank || !printer) return
+        t.printPage(printer)
+    }
+    Connections {
+        target: root.printer
+        function onFinished(ok, message) { if (message) root.showPassiveNotification(message, ok ? "short" : "long") }
+    }
+    Shortcut { sequence: StandardKey.Print; onActivated: root.printPage(root.currentTab) }
+    PageMenu {
+        id: pageMenu
+        store: root.store
+        plasma: root.plasma
+        onOpenInNewTab: (url, incognito) => root.newTab(url, true, incognito)
+        onQrRequested: (url, title) => qrDialog.show(url, title)
+        onPrintRequested: root.printPage(pageMenu.tab)
+        onBlockElementRequested: (x, y) => pageMenu.tab.pickElement(x, y)
+        onNotify: (message) => root.showPassiveNotification(message, "short")
+    }
     TaskManager { id: taskManager; windows: root.windows; resources: root.resources }
     function openTaskManager() { taskManager.open() }
     Shortcut { sequence: "Shift+Esc"; onActivated: taskManager.open() }
@@ -1004,6 +1026,7 @@ Kirigami.ApplicationWindow {
                             QQC2.MenuSeparator {}
                             QQC2.MenuItem { text: "Painel lateral"; icon.name: "sidebar-expand-left"; onTriggered: root.sidebarVisible = true }
                             QQC2.MenuItem { text: "Ferramentas do desenvolvedor"; icon.name: "tools"; onTriggered: devPanel.toggle(root.currentTab) }
+                            QQC2.MenuItem { text: "Imprimir…"; icon.name: "document-print"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.printPage(root.currentTab) }
                             QQC2.MenuItem { text: "Ver código-fonte"; icon.name: "text-html"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentTab.viewSource() }
                             QQC2.MenuItem { text: "Apagar dados de navegação…"; icon.name: "edit-clear-history"; onTriggered: clearDialog.open() }
                             QQC2.MenuSeparator { visible: root.defaultBrowser && !root.defaultBrowser.isDefault }
@@ -1221,6 +1244,11 @@ Kirigami.ApplicationWindow {
                             onCloseRequested: root.closeTab(index)
                             onLoginSubmitted: (host, user, password) => root.onLoginSubmitted(host, user, password)
                             onInspectRequested: fromMenu => root.inspect(tabDelegate, fromMenu)
+                            onContextMenuRequested: info => pageMenu.show(tabDelegate, info)
+                            onElementBlocked: rule => rule
+                                ? root.showPassiveNotification("Elemento escondido em " + tabDelegate.host, 6000,
+                                      "Desfazer", () => { root.store.removeUserRule(rule); tabDelegate.view.reload() })
+                                : root.showPassiveNotification("Elemento escondido só nesta página (aba anônima não guarda regras)", "short")
                             onScreenShareRequested: request => screenShareDialog.ask(request, tabDelegate.host)
                         }
                     }

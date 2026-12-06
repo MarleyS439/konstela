@@ -1,4 +1,6 @@
 #!/usr/bin/python3 -I
+# © 2026 MarleyS439. Todos os direitos reservados.
+# SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 """Konstela — lançador isolado (bubblewrap + D-Bus filtrado).
 
 Defesa em profundidade: mesmo que uma falha ainda desconhecida (no motor web, no Qt ou no
