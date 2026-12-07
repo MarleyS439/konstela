@@ -11,18 +11,21 @@ Item {
     id: sky
 
     property bool running: false
-    readonly property color accent: Kirigami.Theme.highlightColor
-    readonly property color glow: Qt.lighter(accent, 1.45)
+    // No tema escuro a cor de destaque é clareada: um destaque médio (roxo, azul) translúcido
+    // sobre fundo quase preto mal aparecia
+    readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
+    readonly property color accent: dark ? Qt.lighter(Kirigami.Theme.highlightColor, 1.6) : Kirigami.Theme.highlightColor
+    readonly property color glow: dark ? Qt.tint(accent, Qt.rgba(1, 1, 1, 0.45)) : Qt.lighter(accent, 1.45)
 
     // Pontos fixos (mesmo desenho sempre), nas laterais e embaixo: longe da marca, da busca e do texto
     readonly property var stars: {
         let seed = 7
         const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
         const out = []
-        while (out.length < 18) {
+        while (out.length < 22) {
             const x = 0.04 + rnd() * 0.92, y = 0.05 + rnd() * 0.9
             if (x > 0.26 && x < 0.74 && y < 0.78) continue
-            out.push({ x: x, y: y, size: 3 + Math.round(rnd() * 2), time: 2400 + Math.round(rnd() * 1800), delay: Math.round(rnd() * 2400) })
+            out.push({ x: x, y: y, size: 3 + Math.round(rnd() * 3), time: 2400 + Math.round(rnd() * 1800), delay: Math.round(rnd() * 2400) })
         }
         return out
     }
@@ -56,16 +59,16 @@ Item {
             x: p.x * sky.width
             y: p.y * sky.height
             width: Math.hypot(dx, dy)
-            height: 1.5
+            height: 2
             transformOrigin: Item.Left
             rotation: Math.atan2(dy, dx) * 180 / Math.PI
             color: sky.accent
-            opacity: 0.25
+            opacity: 0.4
             function flash() { spark.restart() }
             SequentialAnimation {
                 id: spark
-                NumberAnimation { target: line; property: "opacity"; to: 0.85; duration: 900; easing.type: Easing.OutSine }
-                NumberAnimation { target: line; property: "opacity"; to: 0.25; duration: 1600; easing.type: Easing.InOutSine }
+                NumberAnimation { target: line; property: "opacity"; to: 1; duration: 900; easing.type: Easing.OutSine }
+                NumberAnimation { target: line; property: "opacity"; to: 0.4; duration: 1600; easing.type: Easing.InOutSine }
             }
         }
     }
@@ -85,13 +88,13 @@ Item {
             readonly property real r: modelData.size
             x: modelData.x * sky.width - width / 2
             y: modelData.y * sky.height - height / 2
-            width: r * 6
+            width: r * 7
             height: width
-            opacity: 0.45
+            opacity: 0.55
             Rectangle {
                 anchors.centerIn: parent
                 width: parent.width; height: width; radius: width / 2
-                color: Qt.alpha(sky.accent, 0.3)
+                color: Qt.alpha(sky.accent, 0.4)
             }
             Rectangle {
                 anchors.centerIn: parent
@@ -103,7 +106,7 @@ Item {
                 loops: Animation.Infinite
                 PauseAnimation { duration: star.modelData.delay }
                 NumberAnimation { to: 1; duration: star.modelData.time / 2; easing.type: Easing.InOutSine }
-                NumberAnimation { to: 0.45; duration: star.modelData.time / 2; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0.55; duration: star.modelData.time / 2; easing.type: Easing.InOutSine }
             }
         }
     }

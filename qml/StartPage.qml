@@ -51,11 +51,18 @@ Rectangle {
         if (ambientAllowed) idleTimer.restart(); else idleTimer.stop()
     }
     onAmbientAllowedChanged: poke()
-    Timer { id: idleTimer; interval: 8000; onTriggered: page.idle = page.ambientAllowed }
+    Timer { id: idleTimer; interval: 5000; onTriggered: page.idle = page.ambientAllowed }
+    // Posição na janela (não na página): um aviso ou uma barra que empurra a página não conta
+    // como movimento; tremidas de até 3 px também não
     HoverHandler {
         id: idleHover
-        readonly property point pos: point.position
-        onPosChanged: page.poke()
+        readonly property point pos: point.scenePosition
+        property point last: Qt.point(-100, -100)
+        onPosChanged: {
+            if (Math.abs(pos.x - last.x) + Math.abs(pos.y - last.y) <= 3) return
+            last = pos
+            page.poke()
+        }
     }
     // Buscador escolhido por atalho ("yt" + espaço): vale só para esta pesquisa
     property string keywordEngine: ""
@@ -244,7 +251,7 @@ Rectangle {
                         anchors.fill: parent
                         radius: searchBox.radius
                         color: searchBox.color
-                        shadow.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.55 + 0.45 * halo.breath)
+                        shadow.color: Qt.alpha(sky.accent, 0.6 + 0.4 * halo.breath)
                         shadow.size: Kirigami.Units.gridUnit * (0.9 + 1.3 * halo.breath)
                     }
                     Rectangle {
@@ -253,8 +260,8 @@ Rectangle {
                         radius: searchBox.radius + Kirigami.Units.smallSpacing
                         color: "transparent"
                         border.width: 3
-                        border.color: Kirigami.Theme.highlightColor
-                        opacity: 0.4 + 0.6 * halo.breath
+                        border.color: sky.accent
+                        opacity: 0.5 + 0.5 * halo.breath
                     }
                 }
 
