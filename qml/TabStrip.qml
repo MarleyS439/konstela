@@ -15,6 +15,7 @@ Rectangle {
     property alias listView: list
     property int currentIndex: 0
     property color activeColor: Kirigami.Theme.backgroundColor
+    property bool audioWaves: false            // onda de áudio na aba que está tocando
     readonly property color incognitoColor: "#8e44ad"
     readonly property color incognitoTint: Qt.alpha(incognitoColor, 0.35)
 
@@ -263,6 +264,16 @@ Rectangle {
                     // Realce instantâneo ao trocar de aba: o desbotar da aba anterior parecia um
                     // clique falso nela, e a troca fica mais responsiva sem a animação.
                     Behavior on color { enabled: hover.hovered; ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                }
+
+                // Onda de áudio: aparece na aba que está tocando, atrás do ícone e do título.
+                AudioWave {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    anchors.bottomMargin: 0
+                    visible: strip.audioWaves && tabItem.audible && !tabItem.muted && tabItem.page
+                    level: tabItem.page ? tabItem.page.audioLevel : 0
+                    opacity: tabItem.current ? 0.95 : 0.7
                 }
 
                 HoverHandler { id: hover }

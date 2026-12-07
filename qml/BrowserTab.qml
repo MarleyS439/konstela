@@ -365,7 +365,7 @@ Item {
             + "var W={on:false,loop:false,ac:null,nodes:[],hooked:(window.WeakSet?new WeakSet():null),level:0};"
             + "W.ensure=function(){if(AC){if(!W.ac)W.ac=new AC();if(W.ac.state==='suspended')W.ac.resume().catch(function(){});}return W.ac;};"
             + "W.hook=function(e){if(!AC||!W.hooked||W.hooked.has(e)||!safe(e))return;try{W.ensure();"
-            + "var s=W.ac.createMediaElementSource(e);var a=W.ac.createAnalyser();a.fftSize=256;a.smoothingTimeConstant=0.5;"
+            + "var s=W.ac.createMediaElementSource(e);var a=W.ac.createAnalyser();a.fftSize=256;a.smoothingTimeConstant=0.25;"
             + "s.connect(a);a.connect(W.ac.destination);W.hooked.add(e);W.nodes.push({a:a,b:new Uint8Array(a.fftSize),e:e});}"
             + "catch(_){if(W.hooked)W.hooked.add(e);}};"
             + "W.tick=function(){if(!W.on){W.level=0;W.loop=false;return;}"
@@ -373,13 +373,13 @@ Item {
             + "if(pl.length){W.ensure();pl.forEach(W.hook);}var pk=0;"
             + "for(var i=0;i<W.nodes.length;i++){var n=W.nodes[i];if(n.e.paused||n.e.muted)continue;"
             + "n.a.getByteTimeDomainData(n.b);var mx=0;for(var j=0;j<n.b.length;j++){var v=Math.abs(n.b[j]-128)/128;if(v>mx)mx=v;}if(mx>pk)pk=mx;}"
-            + "W.level=pk>W.level?pk:(W.level*0.82+pk*0.18);requestAnimationFrame(W.tick);};"
+            + "W.level=pk>W.level?pk:(W.level*0.6+pk*0.4);requestAnimationFrame(W.tick);};"
             + "W.start=function(){if(!W.loop){W.loop=true;requestAnimationFrame(W.tick);}};window.__kWave=W;}"
             + "window.__kWave.on=!!on;if(on)window.__kWave.start();}catch(_){}})(" + (on ? "true" : "false") + ")")
     }
     // Lê o nível medido na página (~18x/s) só enquanto a onda está ativa na aba aberta e em foco.
     Timer {
-        interval: 55; repeat: true; running: tab.waveActive && !tab.isBlank
+        interval: 45; repeat: true; running: tab.waveActive && !tab.isBlank
         onTriggered: web.runJavaScript("window.__kWave?window.__kWave.level:0",
             r => tab.audioLevel = (typeof r === "number" && isFinite(r)) ? Math.max(0, Math.min(1, r)) : 0)
     }

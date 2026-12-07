@@ -10,15 +10,13 @@ import org.kde.kirigami as Kirigami
 Item {
     id: wave
 
-    property real level: 0           // 0..1, alimentado de fora
+    property real level: 0           // 0..1, alimentado de fora (já vem pulsante da página)
     property bool animating: visible  // só gasta quadros quando aparece
     readonly property color colorA: Kirigami.Theme.highlightColor
     readonly property color colorB: Kirigami.Theme.focusColor
 
-    // Suaviza o nível para a onda não "pular": sobe rápido, desce macio.
-    property real smoothLevel: 0
-    onLevelChanged: smoothLevel = Math.max(level, smoothLevel * 0.8 + level * 0.2)
-    Behavior on smoothLevel { NumberAnimation { duration: 90; easing.type: Easing.OutQuad } }
+    // O nível já chega pulsante (sobe instantâneo, cai rápido) do medidor da página; não suavizamos
+    // de novo aqui, para a onda reagir forte a cada batida.
 
     // Tempo contínuo (segundos) enquanto a onda aparece — dá o deslocamento das senoides.
     FrameAnimation {
@@ -34,7 +32,7 @@ Item {
         blending: true
 
         property real time: clock.elapsedTime
-        property real level: wave.smoothLevel
+        property real level: wave.level
         property color colorA: wave.colorA
         property color colorB: wave.colorB
 
@@ -56,8 +54,8 @@ Item {
                 color: Kirigami.Theme.highlightColor
                 anchors.verticalCenter: parent.verticalCenter
                 readonly property real phase: Math.sin(clock.elapsedTime * 3 + index * 0.5) * 0.5 + 0.5
-                height: parent.height * (0.12 + wave.smoothLevel * 0.8 * phase)
-                opacity: 0.25 + wave.smoothLevel * 0.6
+                height: parent.height * (0.12 + wave.level * 0.85 * phase)
+                opacity: 0.25 + wave.level * 0.6
             }
         }
     }

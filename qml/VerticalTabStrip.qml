@@ -16,6 +16,7 @@ Rectangle {
     property var tabRepeater
     property int currentIndex: 0
     property color activeColor: Kirigami.Theme.backgroundColor
+    property bool audioWaves: false            // onda de áudio na aba que está tocando
     readonly property color incognitoColor: "#8e44ad"
 
     signal selected(int index)
@@ -107,6 +108,15 @@ Rectangle {
                          : hover.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.08) : "transparent"
                     border.color: tabItem.current ? (tabItem.incognito ? Qt.alpha(strip.incognitoColor, 0.6) : Qt.alpha(Kirigami.Theme.textColor, 0.12)) : "transparent"
                     Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                }
+
+                // Onda de áudio: aparece na aba que está tocando, atrás do ícone e do título.
+                AudioWave {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    visible: strip.audioWaves && tabItem.audible && !tabItem.muted && tabItem.page
+                    level: tabItem.page ? tabItem.page.audioLevel : 0
+                    opacity: tabItem.current ? 0.95 : 0.7
                 }
 
                 HoverHandler { id: hover }
