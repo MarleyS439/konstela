@@ -457,6 +457,9 @@ def bwrap_args(proxy_sock, sync_fd, extra_env=None):
     env = {k: v for k, v in os.environ.items() if ENV_KEEP.match(k)}
     env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={RUNTIME}/bus"
     env["XDG_RUNTIME_DIR"] = str(RUNTIME)
+    # Temp do motor num caminho compartilhado com o host: a capa da mídia (mpris:artUrl) escrita pelo
+    # Chromium passa a ser legível pelo Plasma, que então mostra a capa na barra de tarefas.
+    env["TMPDIR"] = str(SOCKET_DIR / "tmp")
     env["KONSTELA_SANDBOXED"] = "1"
     env["NO_AT_BRIDGE"] = "1"
     env.update(extra_env or {})
@@ -555,6 +558,10 @@ def main():
                  "KONSTELA_NO_SANDBOX=1 konstela")
     SOCKET_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(SOCKET_DIR, 0o700)
+    # Diretório temporário do motor, compartilhado com o host no MESMO caminho (SOCKET_DIR já entra
+    # na sandbox por um bind rw). O Chromium grava aqui a capa da mídia (mpris:artUrl); assim o
+    # Plasma, no host, lê o arquivo e mostra a capa no controle de mídia da barra de tarefas.
+    (SOCKET_DIR / "tmp").mkdir(mode=0o700, exist_ok=True)
     for old in SOCKET_DIR.glob("bus-*"):              # restos de execuções anteriores
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:

@@ -149,8 +149,9 @@ Rectangle {
             }
 
             add: Transition {
-                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
-                NumberAnimation { property: "scale"; from: 0.85; to: 1; duration: Kirigami.Units.longDuration; easing.type: Easing.OutBack }
+                // Só um fade suave ao abrir a aba. O "estouro" de escala (OutBack) parecia um clique
+                // falso na aba vizinha ao adicionar uma nova.
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
             }
             remove: Transition {
                 NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration }
@@ -206,7 +207,9 @@ Rectangle {
                     id: drag
                     target: null
                     acceptedButtons: Qt.LeftButton
-                    dragThreshold: Kirigami.Units.gridUnit * 0.6
+                    // Limiar maior: um clique com micro-movimento não vira mais arrasto (a aba
+                    // clicada deixava de "pular"/piscar ao selecionar)
+                    dragThreshold: Kirigami.Units.gridUnit * 1.3
                     onActiveChanged: {
                         if (active) {
                             strip.selected(tabItem.index)
@@ -257,7 +260,9 @@ Rectangle {
                          : tabItem.incognito ? Qt.alpha(strip.incognitoColor, hover.hovered ? 0.25 : 0.15)
                          : hover.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.08) : "transparent"
                     border.color: tabItem.current ? (tabItem.incognito ? Qt.alpha(strip.incognitoColor, 0.6) : Qt.alpha(Kirigami.Theme.textColor, 0.12)) : "transparent"
-                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    // Realce instantâneo ao trocar de aba: o desbotar da aba anterior parecia um
+                    // clique falso nela, e a troca fica mais responsiva sem a animação.
+                    Behavior on color { enabled: hover.hovered; ColorAnimation { duration: Kirigami.Units.shortDuration } }
                 }
 
                 HoverHandler { id: hover }
