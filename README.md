@@ -86,10 +86,10 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
 Download the package and `SHA256SUMS` from the [latest release](https://github.com/MarleyS439/konstela/releases/latest), check them and install:
 
 ```bash
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.19/konstela-1.0.19-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.19/SHA256SUMS
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.20/konstela-1.0.20-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.20/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.19-1-any.pkg.tar.zst
+sudo pacman -U konstela-1.0.20-1-any.pkg.tar.zst
 ```
 
 The package is built by GitHub Actions from the tagged source with [`packaging/PKGBUILD`](packaging/PKGBUILD); its dependencies come from the official repositories.

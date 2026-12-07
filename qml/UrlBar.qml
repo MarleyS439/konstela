@@ -5,6 +5,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import "Text.js" as T
+import "Zoom.js" as Zoom
 
 // Barra de endereço: autocompletar em linha pelo histórico, sugestões,
 // modo de busca (Ctrl+K), palavras-chave de buscador ("yt gatos") e senhas.
@@ -46,6 +47,9 @@ QQC2.TextField {
     signal unlockPasswordsRequested()
     signal sitePermissionsRequested(string origin)
     signal escaped()
+    signal zoomInRequested()
+    signal zoomOutRequested()
+    signal zoomResetRequested()
 
     placeholderText: searchMode ? "Pesquisar com " + (engineInfo.name || "")
                                 : "Pesquisar ou digitar endereço"
@@ -550,6 +554,100 @@ QQC2.TextField {
         anchors.rightMargin: Kirigami.Units.smallSpacing
         anchors.verticalCenter: parent.verticalCenter
         spacing: 0
+
+        // Zoom fora de 100%: porcentagem com lupa; clicar abre − / + / Restaurar. Ao mudar o
+        // zoom, o indicador dá um pulinho para mostrar que algo mudou.
+        QQC2.ToolButton {
+            id: zoomButton
+            readonly property real factor: field.view ? field.view.zoomFactor : 1
+            readonly property bool zoomed: !Zoom.isDefault(factor)
+            visible: !field.searchMode && field.tab !== null && !field.tab.isBlank && (zoomed || zoomPopup.opened)
+            implicitHeight: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 3
+            implicitWidth: zoomRow.implicitWidth + Kirigami.Units.smallSpacing * 3
+            padding: 0
+            flat: true
+            checked: zoomPopup.opened
+            onClicked: zoomPopup.opened ? zoomPopup.close() : zoomPopup.open()
+            QQC2.ToolTip.text: "Zoom de " + Zoom.percent(factor) + " nesta aba (Ctrl+0 restaura)"
+            QQC2.ToolTip.visible: hovered && !zoomPopup.opened
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            onFactorChanged: if (visible && Kirigami.Units.longDuration > 0) bump.restart()
+            transform: Scale {
+                id: bumpScale
+                origin.x: zoomButton.width / 2
+                origin.y: zoomButton.height / 2
+            }
+            SequentialAnimation {
+                id: bump
+                NumberAnimation { target: bumpScale; properties: "xScale,yScale"; to: 1.18; duration: 90; easing.type: Easing.OutQuad }
+                NumberAnimation { target: bumpScale; properties: "xScale,yScale"; to: 1; duration: 160; easing.type: Easing.OutBack }
+            }
+            contentItem: Item {
+                RowLayout {
+                    id: zoomRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Kirigami.Icon {
+                        source: zoomButton.factor >= 1 ? "zoom-in" : "zoom-out"
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: implicitWidth
+                    }
+                    QQC2.Label {
+                        text: Zoom.percent(zoomButton.factor)
+                        font: Kirigami.Theme.smallFont
+                    }
+                }
+            }
+
+            QQC2.Popup {
+                id: zoomPopup
+                y: zoomButton.height + Kirigami.Units.smallSpacing
+                x: zoomButton.width - width
+                padding: Kirigami.Units.smallSpacing
+                closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
+                focus: true                      // recebe o Esc
+                onClosed: if (field.view) field.view.forceActiveFocus()
+                contentItem: RowLayout {
+                    spacing: 0
+                    QQC2.ToolButton {
+                        icon.name: "zoom-out"
+                        display: QQC2.AbstractButton.IconOnly
+                        text: "Diminuir (Ctrl+−)"
+                        enabled: zoomButton.factor > Zoom.LEVELS[0] + 0.001
+                        onClicked: field.zoomOutRequested()
+                        QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: text
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    QQC2.Label {
+                        text: Zoom.percent(zoomButton.factor)
+                        horizontalAlignment: Text.AlignHCenter
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 3
+                    }
+                    QQC2.ToolButton {
+                        icon.name: "zoom-in"
+                        display: QQC2.AbstractButton.IconOnly
+                        text: "Aumentar (Ctrl++)"
+                        enabled: zoomButton.factor < Zoom.LEVELS[Zoom.LEVELS.length - 1] - 0.001
+                        onClicked: field.zoomInRequested()
+                        QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: text
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    Kirigami.Separator {
+                        Layout.fillHeight: true
+                        Layout.leftMargin: Kirigami.Units.smallSpacing
+                        Layout.rightMargin: Kirigami.Units.smallSpacing
+                    }
+                    QQC2.ToolButton {
+                        icon.name: "zoom-original"
+                        text: "Restaurar"
+                        enabled: zoomButton.zoomed
+                        onClicked: { field.zoomResetRequested(); zoomPopup.close() }
+                        QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: "Voltar a 100% (Ctrl+0)"
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                }
+            }
+        }
 
         // Escudo do bloqueador de anúncios
         QQC2.ToolButton {

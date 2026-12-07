@@ -7,6 +7,7 @@ import QtQuick.Window
 import QtWebEngine
 import org.kde.kirigami as Kirigami
 import "Text.js" as T
+import "Zoom.js" as Zoom
 
 Kirigami.ApplicationWindow {
     id: root
@@ -955,9 +956,13 @@ Kirigami.ApplicationWindow {
         }
     }
     Shortcut { sequences: [StandardKey.Find]; onActivated: { root.findVisible = true; findField.forceActiveFocus(); findField.selectAll() } }
-    Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; onActivated: if (root.currentView) root.currentView.zoomFactor = Math.min(5, root.currentView.zoomFactor + 0.1) }
-    Shortcut { sequences: [StandardKey.ZoomOut]; onActivated: if (root.currentView) root.currentView.zoomFactor = Math.max(0.25, root.currentView.zoomFactor - 0.1) }
-    Shortcut { sequence: "Ctrl+0"; onActivated: if (root.currentView) root.currentView.zoomFactor = 1.0 }
+    // Zoom da aba atual, pelos níveis padrão (Zoom.js); o indicador na barra de endereço mostra
+    function zoomIn() { if (root.currentView) root.currentView.zoomFactor = Zoom.bigger(root.currentView.zoomFactor) }
+    function zoomOut() { if (root.currentView) root.currentView.zoomFactor = Zoom.smaller(root.currentView.zoomFactor) }
+    function zoomReset() { if (root.currentView) root.currentView.zoomFactor = 1.0 }
+    Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; onActivated: root.zoomIn() }
+    Shortcut { sequences: [StandardKey.ZoomOut]; onActivated: root.zoomOut() }
+    Shortcut { sequence: "Ctrl+0"; onActivated: root.zoomReset() }
     Shortcut { sequence: "F11"; onActivated: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
     Shortcut { sequences: ["Ctrl+B", "Ctrl+Shift+O"]; onActivated: root.showSidebar("bookmarks") }
     Shortcut { sequence: "Ctrl+H"; onActivated: root.showSidebar("history") }
@@ -1143,6 +1148,9 @@ Kirigami.ApplicationWindow {
                         }
                         onFillRequested: (user) => root.currentTab.requestFill(user)
                         onUnlockPasswordsRequested: root.passwords.requestUnlock()
+                        onZoomInRequested: root.zoomIn()
+                        onZoomOutRequested: root.zoomOut()
+                        onZoomResetRequested: root.zoomReset()
                         onEscaped: {
                             urlBar.reset()
                             if (root.currentTab && !root.currentTab.isBlank) root.currentView.forceActiveFocus()
@@ -1312,11 +1320,49 @@ Kirigami.ApplicationWindow {
                             }
                             QQC2.MenuSeparator {}
                             HintMenuItem { hint: "Ctrl+F"; text: "Procurar na página"; icon.name: "edit-find"; onTriggered: { root.findVisible = true; findField.forceActiveFocus() } }
-                            HintMenuItem {
-                                hint: "Ctrl+0"
-                                text: "Zoom: " + Math.round((root.currentView ? root.currentView.zoomFactor : 1) * 100) + "%"
-                                icon.name: "zoom-original"
-                                onTriggered: if (root.currentView) root.currentView.zoomFactor = 1.0
+                            // Zoom: item normal do menu (clicar volta a 100%), com − porcentagem + à direita,
+                            // que mudam o zoom sem fechar o menu
+                            QQC2.MenuItem {
+                                id: zoomMenuRow
+                                readonly property real factor: root.currentView ? root.currentView.zoomFactor : 1
+                                text: "Zoom"
+                                icon.name: "zoom"
+                                enabled: root.currentView !== null
+                                onTriggered: root.zoomReset()
+                                QQC2.ToolTip.visible: hovered && !zoomOutBtn.hovered && !zoomInBtn.hovered
+                                QQC2.ToolTip.text: "Clique para voltar a 100% (Ctrl+0)"
+                                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                RowLayout {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: zoomMenuRow.rightPadding
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 0
+                                    QQC2.ToolButton {
+                                        id: zoomOutBtn
+                                        icon.name: "zoom-out"
+                                        display: QQC2.AbstractButton.IconOnly
+                                        text: "Diminuir (Ctrl+−)"
+                                        enabled: zoomMenuRow.factor > Zoom.LEVELS[0] + 0.001
+                                        onClicked: root.zoomOut()
+                                        QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: text
+                                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                    }
+                                    QQC2.Label {
+                                        text: Zoom.percent(zoomMenuRow.factor)
+                                        horizontalAlignment: Text.AlignHCenter
+                                        Layout.preferredWidth: Kirigami.Units.gridUnit * 2.8
+                                    }
+                                    QQC2.ToolButton {
+                                        id: zoomInBtn
+                                        icon.name: "zoom-in"
+                                        display: QQC2.AbstractButton.IconOnly
+                                        text: "Aumentar (Ctrl++)"
+                                        enabled: zoomMenuRow.factor < Zoom.LEVELS[Zoom.LEVELS.length - 1] - 0.001
+                                        onClicked: root.zoomIn()
+                                        QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: text
+                                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                    }
+                                }
                             }
                             HintMenuItem { hint: "F11"; text: "Tela cheia"; icon.name: "view-fullscreen"; onTriggered: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
                             QQC2.MenuSeparator {}
