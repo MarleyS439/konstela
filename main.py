@@ -44,7 +44,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.0.11"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -284,6 +284,7 @@ class Store(QObject):
 
     bookmarksChanged = Signal()
     historyChanged = Signal()
+    topSitesChanged = Signal()                 # só quando a lista de mais visitados muda de fato
     downloadHistoryChanged = Signal()
     enginesChanged = Signal()
     prefsChanged = Signal()
@@ -318,6 +319,14 @@ class Store(QObject):
         self._nam = None              # criado no primeiro pedido de sugestões
         self._suggest_reply = None
         self._suggest_cache = {}      # (buscador, termo) → sugestões; os mais antigos saem primeiro
+        # Gravação adiada: carregar uma página muda o histórico várias vezes seguidas (visita,
+        # título, favicon); o arquivo inteiro vai para o disco uma vez, logo depois.
+        self._pending_saves = set()
+        self._save_timer = QTimer(self, singleShot=True, interval=1500)
+        self._save_timer.timeout.connect(self.flush)
+        self._top = None
+        self.historyChanged.connect(self._refresh_top)
+        self.bookmarksChanged.connect(self._refresh_top)
 
     def _load(self, name, default):
         try:
@@ -328,6 +337,19 @@ class Store(QObject):
     def _save(self, name, data):
         # 0600 como permissions.json: histórico, favoritos e sessão só para o próprio usuário
         write_private(self._dir / name, json.dumps(data, ensure_ascii=False, indent=1))
+
+    def _save_later(self, name):
+        self._pending_saves.add(name)
+        self._save_timer.start()
+
+    @Slot()
+    def flush(self):
+        """Grava o que estava adiado (também ao sair do Konstela)."""
+        self._save_timer.stop()
+        files = {"history.json": lambda: self._history, "bookmarks.json": lambda: self._bookmarks}
+        for name in sorted(self._pending_saves):
+            self._save(name, files[name]())
+        self._pending_saves.clear()
 
     def _save_settings(self):
         self._save("settings.json", self._settings)
@@ -359,6 +381,18 @@ class Store(QObject):
         self._save("bookmarks.json", self._bookmarks)
         self.bookmarksChanged.emit()
 
+    @Slot("QStringList")
+    def setBookmarkOrder(self, urls):
+        """Nova ordem dos favoritos (arrastar na página inicial); os que faltarem na lista
+        ficam no fim, na ordem de antes."""
+        pos = {u: i for i, u in enumerate(urls)}
+        new = sorted(self._bookmarks, key=lambda b: (pos.get(b["url"], len(pos)), 0))
+        if [b["url"] for b in new] == [b["url"] for b in self._bookmarks]:
+            return
+        self._bookmarks = new
+        self._save("bookmarks.json", self._bookmarks)
+        self.bookmarksChanged.emit()
+
     # ---- histórico
     @Property("QVariantList", notify=historyChanged)
     def history(self):
@@ -378,7 +412,7 @@ class Store(QObject):
             "visits": (old or {}).get("visits", 0) + 1,
         }
         self._history = ([entry] + rest)[:HISTORY_LIMIT]
-        self._save("history.json", self._history)
+        self._save_later("history.json")
         self.historyChanged.emit()
 
     @Slot(str, str)
@@ -395,13 +429,45 @@ class Store(QObject):
                     item["icon"] = icon
                     hit = True
             if hit:
-                self._save(name, lst)
+                self._save_later(name)
                 sig.emit()
                 changed = True
         return changed
 
-    @Property("QVariantList", notify=historyChanged)
+    @Property(int, notify=historyChanged)
+    def historyCount(self):
+        return len(self._history)
+
+    @Slot(str, int, result="QVariantList")
+    def historyView(self, query, limit):
+        """Histórico filtrado (endereço ou título contém o termo), os `limit` mais recentes.
+        Cópia para o QML (ver downloadHistoryList)."""
+        q = (query or "").lower()
+        out = []
+        for h in self._history:
+            if not q or q in h["url"].lower() or q in str(h.get("title") or "").lower():
+                out.append(h)
+                if len(out) >= limit:
+                    break
+        return out
+
+    @Property("QVariantList", notify=topSitesChanged)
     def topSites(self):
+        if self._top is None:
+            self._top = self._compute_top()
+        return self._top
+
+    def _refresh_top(self):
+        # Avisa a página inicial só quando a lista muda: uma visita a um site que não está
+        # entre os mais visitados não recria os cartões
+        if self._top is None:
+            return                              # ninguém leu ainda
+        new = self._compute_top()
+        if new != self._top:
+            self._top = new
+            self.topSitesChanged.emit()
+
+    def _compute_top(self):
         """Sites mais visitados (um por domínio), sem os fixados e sem os escondidos."""
         hidden = set(self._settings["hiddenTopSites"])
         pinned = {strip_scheme(b["url"]).split("/")[0] for b in self._bookmarks}
@@ -446,8 +512,18 @@ class Store(QObject):
         self.clearDownloadHistory(since)
 
     # ---- histórico de downloads (só os concluídos fora da aba anônima; os arquivos ficam)
+    # No QML, cada item lido de uma lista-propriedade relê a propriedade inteira (referência do
+    # Qt 6): percorrer N itens custaria N leituras. Laços usam os slots abaixo, que entregam cópia.
     @Property("QVariantList", notify=downloadHistoryChanged)
     def downloadHistory(self):
+        return self.downloadHistoryList()
+
+    @Property(int, notify=downloadHistoryChanged)
+    def downloadHistoryCount(self):
+        return len(self._downloads)
+
+    @Slot(result="QVariantList")
+    def downloadHistoryList(self):
         out = []
         for d in self._downloads:
             e = dict(d)
@@ -5354,6 +5430,7 @@ def main():
     privacy.security_log = security_log
     security = Security()
     cleaner = DataCleaner(store, profile, passwords, permissions, data_dir)
+    app.aboutToQuit.connect(store.flush)            # gravações adiadas do histórico
     app.aboutToQuit.connect(cleaner.on_quit)
     privacy.setupProfile(incognito)
     plasma = Plasma(store)

@@ -5,6 +5,8 @@ Uso estranho, rápido e repetitivo, para achar travamentos e erros antes de quem
 ```sh
 tests/estresse/rodar.sh                    # todos os cenários (uns 10 minutos)
 tests/estresse/rodar.sh ctrlw_inicio,zoom  # só alguns
+ESTRESSE_SITE=https://g1.globo.com tests/estresse/rodar.sh home_rolar_carregando
+                                           # com um site pesado de verdade (precisa de internet)
 ```
 
 Roda o Konstela do código-fonte numa sessão isolada (KWin virtual, pastas temporárias): não

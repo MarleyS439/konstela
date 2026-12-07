@@ -325,14 +325,11 @@ Rectangle {
                             running: tabItem.loading
                             visible: running
                         }
-                        Image {
+                        FavIcon {
                             id: favicon
                             anchors.fill: parent
-                            visible: !tabItem.loading && status === Image.Ready
-                            opacity: visible ? 1 : 0
-                            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
-                            source: tabItem.page && !tabItem.blank ? tabItem.page.view.icon : ""
-                            sourceSize: Qt.size(width, height)
+                            tab: tabItem.page && !tabItem.blank ? tabItem.page : null
+                            visible: !tabItem.loading && ok
                         }
                         Kirigami.Icon {
                             anchors.fill: parent

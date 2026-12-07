@@ -220,7 +220,7 @@ Kirigami.ApplicationWindow {
         if (!background)
             currentIndex = index
         if (!target && !background)
-            Qt.callLater(() => { if (root.currentTab && root.currentTab.isBlank) root.currentTab.focusStart() })
+            if (startPage) startPage.focusSearch()   // a página já existe: o foco vai na hora
         return tabRepeater.itemAt(index)
     }
 
@@ -723,12 +723,13 @@ Kirigami.ApplicationWindow {
 
     onCurrentViewChanged: {
         if (devPanel.opened && currentTab) devPanel.attach(currentTab)   // as ferramentas seguem a aba atual
+        if (startPage) startPage.reset()            // a página inicial é uma só: limpa a busca da outra aba
         // Troca de aba: a barra sempre mostra o endereço da aba nova, mesmo se estava com foco
         urlBar.reset()
         // (a barra só enxerga a aba nova no próximo ciclo)
         Qt.callLater(() => { if (!urlBar.activeFocus || (root.currentTab && root.currentTab.isBlank)) urlBar.reset() })
         if (currentTab && currentTab.isBlank)
-            Qt.callLater(() => { if (root.currentTab && root.currentTab.isBlank) root.currentTab.focusStart() })
+            Qt.callLater(() => { if (root.currentTab && root.currentTab.isBlank && root.startPage) root.startPage.focusSearch() })
         if (findVisible && currentView)
             currentView.findText("")
     }
@@ -810,6 +811,26 @@ Kirigami.ApplicationWindow {
     }
 
     // ---------------------------------------------------------- página
+    // Página inicial: uma só por janela, montada junto com ela e encaixada na aba vazia que
+    // estiver na frente. Abrir aba nova não cria página nenhuma (nada de cartões surgindo).
+    // (criada assim que a janela recebe o store; síncrona: aparece inteira, de uma vez)
+    readonly property var startPage: startLoader.item
+    Loader {
+        id: startLoader
+        active: root.store !== null
+        parent: root.currentTab && root.currentTab.showsStart ? root.currentTab : startPark
+        anchors.fill: parent
+        z: 1
+        visible: parent !== startPark
+        sourceComponent: StartPage {
+            store: root.store
+            incognito: root.currentTab ? root.currentTab.incognito : root.incognitoWindow
+            onOpenRequested: (target) => { if (root.currentTab) root.currentTab.load(target) }
+            onOpenInNewTabRequested: (target) => root.newTab(target, true, root.currentTab ? root.currentTab.incognito : false)
+        }
+    }
+    Item { id: startPark; visible: false }
+
     property Kirigami.Page mainPage: Kirigami.Page {
         padding: 0
         globalToolBarStyle: Kirigami.ApplicationHeaderStyle.None
@@ -990,7 +1011,7 @@ Kirigami.ApplicationWindow {
                         icon.color: marked ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
                         onClicked: if (enabled) root.store.toggleBookmark(root.currentView.url.toString(),
                                                                           root.currentView.title,
-                                                                          root.currentView.icon.toString())
+                                                                          root.currentTab.iconUrl)
                         tip: marked ? "Remover dos favoritos" : "Adicionar aos favoritos (Ctrl+D)"
                     }
                     NavButton {
@@ -1309,6 +1330,7 @@ Kirigami.ApplicationWindow {
 
                 Sidebar {
                     id: sidebar
+                    shown: sidebarHolder.shown
                     width: root.sidebarWidth
                     height: parent.height
                     x: sidebarHolder.width - width          // entra deslizando da esquerda

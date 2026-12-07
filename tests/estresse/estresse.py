@@ -111,6 +111,8 @@ IGNORE = ("Failed to connect to the bus", "kwallet", "KWallet", "portal", "Could
 
 
 def handler(mode, ctx, msg):
+    if (ctx.file or "").startswith(("http:", "https:")) or (ctx.category or "") == "js":
+        return                                   # console dos sites: não é erro do Konstela
     if mode in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
         if not any(i.lower() in msg.lower() for i in IGNORE):
             MESSAGES.append(msg.strip()[:300])
@@ -343,6 +345,92 @@ def s_focus():
         if got != "busca%d" % i:
             MESSAGES.append(f"foco: digitei 'busca{i}', o campo com foco tem '{got}'")
     yield 300
+
+
+def wheel(dy=-120):
+    """Uma volta da roda do mouse no meio da janela."""
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtCore import QPointF, QPoint
+    pos = QPointF(W.width() / 2, W.height() * 0.6)
+    QGuiApplication.sendEvent(W, QWheelEvent(pos, W.mapToGlobal(pos), QPoint(), QPoint(0, dy), Qt.NoButton,
+                                             Qt.NoModifier, Qt.NoScrollPhase, False))
+
+
+class PyCost:
+    """Soma o tempo gasto (thread principal) em funções Python escolhidas, durante a medição."""
+    def __init__(self, targets):
+        self.cost, self.calls, self.orig = {}, {}, []
+        for owner, name in targets:
+            f = owner.__dict__.get(name)
+            if f is None or isinstance(f, property):
+                continue
+            self.orig.append((owner, name, f))
+            setattr(owner, name, self._wrap(f, f"{owner.__name__}.{name}"))
+
+    def _wrap(self, f, label):
+        def wrap(*a, **k):                      # sem argumentos com padrão: o PySide chama métodos virtuais pela assinatura
+            t0 = time.perf_counter()
+            try:
+                return f(*a, **k)
+            finally:
+                self.cost[label] = self.cost.get(label, 0) + (time.perf_counter() - t0) * 1000
+                self.calls[label] = self.calls.get(label, 0) + 1
+        return wrap
+
+    def report(self):
+        for k, v in sorted(self.cost.items(), key=lambda x: -x[1]):
+            print(f"     {k:<34} {self.calls[k]:>5}×  {v:>7.1f} ms", flush=True)
+
+    def restore(self):
+        for owner, name, f in self.orig:
+            setattr(owner, name, f)
+
+
+SITE = os.environ.get("ESTRESSE_SITE", "")       # ex.: https://g1.globo.com (precisa de internet)
+
+
+@scenario("home_rolar_carregando", "Site pesado carregando em outra aba; rola a página inicial com a roda (16 ms) por 6 s")
+def s_home_scroll_loading():
+    reset_tabs(); yield 500
+    store = ev("root.store")
+    # histórico realista: 1500 visitas em 60 sites (a página inicial mostra os mais visitados)
+    store._history = [{"url": f"https://site{i % 60}.example/p{i}", "title": f"Página {i}", "icon": "",
+                       "time": 1700000000 + i, "visits": 1 + i % 7} for i in range(1500)]
+    store.historyChanged.emit(); yield 600
+    cost = PyCost([(m.Store, "addHistory"), (m.Store, "updateIcon"), (m.Store, "_save"),
+                   (m.AdBlocker, "interceptRequest"), (m.Store, "cosmeticFor") if hasattr(m.Store, "cosmeticFor") else (m.AdBlocker, "cosmeticFor")])
+    target = SITE or f"{SRV}/pesada"
+    ev(f"root.newTab('{target}', true)"); yield 50     # em segundo plano: a página inicial continua na frente
+    MON.start()
+    for i in range(375):                               # 6 s
+        wheel(-120 if (i // 40) % 2 == 0 else 120)
+        yield 16
+    MON.stop()
+    cost.report()                                  # (fica embrulhado até o fim: restaurar no meio derruba o PySide)
+
+
+@scenario("custo_historico", "Avisar que o histórico mudou (1500 visitas) custa pouco, com o painel fechado e aberto")
+def s_history_cost():
+    reset_tabs(); yield 500
+    store = ev("root.store")
+    store._history = [{"url": f"https://site{i % 60}.example/p{i}", "title": f"Página {i}", "icon": "",
+                       "time": 1700000000 + i * 3000, "visits": 1 + i % 7} for i in range(1500)]
+    clk = QElapsedTimer()
+
+    def measure(label):
+        best = []
+        for _ in range(3):
+            clk.start(); store.historyChanged.emit(); best.append(clk.elapsed())
+        print(f"     {label:<32} {min(best):>5} ms", flush=True)
+        if min(best) > 100:
+            MESSAGES.append(f"{label}: {min(best)} ms")
+    store.historyChanged.emit(); yield 300          # primeira vez compila os bindings
+    measure("historyChanged (painel fechado)"); yield 300
+    ev("root.openSidebar('history')"); yield 800
+    measure("historyChanged (painel aberto)"); yield 300
+    ev("root.openSidebar('downloads')"); yield 500
+    ev("root.sidebarVisible = false"); yield 300
+    MON.start(); yield 10
 
 
 @scenario("perfil_endereco", "Separa o custo da barra de endereço: focar, digitar, Enter")

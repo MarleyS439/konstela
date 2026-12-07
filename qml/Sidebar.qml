@@ -7,6 +7,7 @@ import QtQuick.Layouts
 import QtWebEngine
 import org.kde.kirigami as Kirigami
 import "Text.js" as T
+import "Days.js" as Days
 
 // Painel lateral fixo: favoritos, histórico, downloads, senhas e buscadores.
 Rectangle {
@@ -21,6 +22,7 @@ Rectangle {
     property var securityLog: null
     property string permissionFilter: ""
     property string section: "bookmarks"
+    property bool shown: true           // fechada, as listas pesadas (histórico) nem são montadas
 
     signal openUrl(string url, bool newTab)
     signal closeRequested()
@@ -100,16 +102,8 @@ Rectangle {
     }
     function hostOf(u) { const m = /^[a-z]+:\/\/([^\/?#]+)/i.exec(u || ""); return m ? m[1] : "" }
 
-    function dayLabel(ts) {
-        const d = new Date(ts * 1000)
-        const today = new Date(); today.setHours(0, 0, 0, 0)
-        const day = new Date(d); day.setHours(0, 0, 0, 0)
-        const diff = Math.round((today - day) / 86400000)
-        if (diff === 0) return "Hoje"
-        if (diff === 1) return "Ontem"
-        if (diff < 7) return d.toLocaleDateString(Qt.locale(), "dddd")
-        return d.toLocaleDateString(Qt.locale(), "d 'de' MMMM 'de' yyyy")
-    }
+    // Rótulo do dia, com cache por dia (Days.js)
+    function dayLabel(ts) { return Days.label(ts) }
 
     ColumnLayout {
         anchors.fill: parent
@@ -230,8 +224,11 @@ Rectangle {
                         id: historyList
                         clip: true
                         model: {
+                            // Só com o painel aberto: cada página carregada muda o histórico
+                            if (!side.shown || side.section !== "history") return []
                             const q = historySearch.text.toLowerCase()
-                            const items = side.store.history.filter(h => !q || h.url.toLowerCase().includes(q) || h.title.toLowerCase().includes(q)).slice(0, 500)
+                            // (historyCount: só para refazer a lista quando o histórico muda)
+                            const items = (side.store.historyCount, side.store.historyView(q, 500))
                             const out = []
                             let last = ""
                             for (const h of items) {
@@ -282,7 +279,7 @@ Rectangle {
                     Layout.margins: Kirigami.Units.largeSpacing
                     text: "Limpar histórico"
                     icon.name: "edit-clear-history"
-                    enabled: side.store.history.length > 0
+                    enabled: side.store.historyCount > 0
                     onClicked: side.confirm("Limpar todo o histórico?",
                                             "Todo o histórico de navegação será apagado. Isso não pode ser desfeito.",
                                             () => side.store.clearHistory())
@@ -304,7 +301,9 @@ Rectangle {
                     for (const d of sess)
                         if (d.state === WebEngineDownloadRequest.DownloadCompleted)      // só anônimos chegam aqui
                             out.push({ kind: "private", d: d, group: "Baixados · " + side.dayLabel(now) })
-                    for (const r of (side.store ? side.store.downloadHistory : []))
+                    const done = !side.store || !side.shown || side.section !== "downloads" ? []
+                               : (side.store.downloadHistoryCount, side.store.downloadHistoryList())
+                    for (const r of done)
                         out.push({ kind: "done", r: r, group: "Baixados · " + side.dayLabel(r.time) })
                     return out
                 }
@@ -448,7 +447,7 @@ Rectangle {
                     QQC2.Button {
                         text: "Limpar lista"
                         icon.name: "edit-clear-history"
-                        enabled: side.store && side.store.downloadHistory.length > 0
+                        enabled: side.store && side.store.downloadHistoryCount > 0
                         onClicked: side.confirm("Limpar a lista de downloads?",
                                                 "Os arquivos continuam na pasta; só a lista é apagada.",
                                                 () => { side.store.clearDownloadHistory(0); if (side.profiles) side.profiles.clearDownloads() })

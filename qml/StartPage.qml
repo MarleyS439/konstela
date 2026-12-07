@@ -26,10 +26,18 @@ Rectangle {
     readonly property int columns: Math.max(1, Math.min(5, Math.floor((width - Kirigami.Units.gridUnit * 4 + cardSpacing) / (cardWidth + cardSpacing))))
     readonly property real gridWidth: columns * cardWidth + (columns - 1) * cardSpacing
 
-    function focusSearch(typed) {
-        if (typed) search.insert(search.cursorPosition, typed)     // digitado enquanto a página montava
+    function focusSearch() {
         search.forceActiveFocus()
     }
+    // A mesma página serve todas as abas vazias da janela: ao trocar de aba, volta ao começo
+    function reset() {
+        page.closeCardMenu()
+        search.text = ""
+        keywordEngine = ""
+        remote = []
+        scroller.contentItem.contentY = 0
+    }
+    onVisibleChanged: if (!visible) closeCardMenu()
     // Buscador escolhido por atalho ("yt" + espaço): vale só para esta pesquisa
     property string keywordEngine: ""
     readonly property var keywordInfo: page.store.engines, (keywordEngine ? page.store.engine(keywordEngine) : ({}))
@@ -89,8 +97,6 @@ Rectangle {
     }
 
     color: Kirigami.Theme.backgroundColor
-    opacity: visible ? 1 : 0
-    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutQuad } }
 
     QQC2.ScrollView {
         id: scroller
@@ -356,9 +362,24 @@ Rectangle {
                     + "são apagados. Downloads e favoritos continuam salvos. Isso não esconde você do seu provedor nem dos sites."
             }
 
-            // ---- fixados
-            SectionTitle { text: "Fixados"; visible: page.pinned.length > 0 }
-            CardGrid { model: page.pinned; isPinned: true; visible: page.pinned.length > 0 }
+            // ---- fixados: uma linha só; arraste um cartão para mudar a ordem
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: page.gridWidth
+                Layout.maximumWidth: page.gridWidth
+                Layout.topMargin: Kirigami.Units.gridUnit * 2
+                Layout.bottomMargin: Kirigami.Units.largeSpacing
+                visible: page.pinned.length > 0
+                Kirigami.Heading { text: "Fixados"; level: 4; opacity: 0.8 }
+                Item { Layout.fillWidth: true }
+                QQC2.Label {
+                    visible: page.pinned.length > 1
+                    text: "Arraste para organizar"
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.5
+                }
+            }
+            PinnedRow { visible: page.pinned.length > 0 }
 
             // ---- mais visitados
             SectionTitle { text: "Mais visitados"; visible: page.topList.length > 0 }
@@ -401,6 +422,232 @@ Rectangle {
         opacity: 0.8
     }
 
+    // ---------------------------------------------------------------- menu dos cartões
+    // Um menu só para todos os cartões (antes, cada cartão criava o seu). Como o QMenu do KDE:
+    // modal sem escurecer, então o clique fora só fecha o menu e não chega pela metade ao que
+    // está embaixo (um botão que recebia o "apertou" sem o "soltou" ficava preso e o menu
+    // reabria ou não fechava). Também fecha com Esc, ao trocar de janela ou de aba.
+    QQC2.Menu {
+        id: cardMenu
+        property var site: ({})
+        property bool pinned: false
+        property Item opener: null
+        property var queued: null                // pedido feito enquanto o anterior fechava
+        popupType: QQC2.Popup.Item
+        modal: true
+        dim: false
+        closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
+        onClosed: if (queued) { const q = queued; queued = null; page.showCardMenu(q) }
+
+        QQC2.MenuItem {
+            text: "Abrir em nova aba"
+            icon.name: "tab-new"
+            onTriggered: page.openInNewTabRequested(cardMenu.site.url)
+        }
+        QQC2.MenuItem {
+            text: cardMenu.pinned ? "Desafixar (remover dos favoritos)" : "Fixar nos favoritos"
+            icon.name: cardMenu.pinned ? "starred-symbolic" : "bookmark-new"
+            onTriggered: page.togglePin(cardMenu.site, cardMenu.pinned)
+        }
+        QQC2.MenuItem {
+            text: "Copiar endereço"
+            icon.name: "edit-copy"
+            onTriggered: page.store.copyText(cardMenu.site.url)
+        }
+        QQC2.MenuSeparator { visible: !cardMenu.pinned; height: visible ? implicitHeight : 0 }
+        QQC2.MenuItem {
+            visible: !cardMenu.pinned
+            height: visible ? implicitHeight : 0
+            text: "Não mostrar aqui"
+            icon.name: "view-hidden"
+            onTriggered: page.store.hideTopSite(cardMenu.site.url)
+        }
+    }
+    // menuWasOpen: o menu deste botão estava aberto quando ele foi pressionado. Esse mesmo
+    // aperto já fechou o menu (clique fora), então o clique só fecha, não reabre.
+    function openCardMenu(site, pinned, opener, menuWasOpen, mouseX, mouseY) {
+        if (menuWasOpen) return
+        // Sempre a partir da página (o menu não muda de pai): abaixo do botão ou no ponteiro
+        const p = mouseX === undefined ? opener.mapToItem(page, 0, opener.height)
+                                       : opener.mapToItem(page, mouseX, mouseY)
+        const req = { site: site, pinned: pinned, opener: opener, x: p.x, y: p.y }
+        if (cardMenu.visible) {                  // o de outro cartão ainda está saindo: abre em seguida
+            cardMenu.queued = req
+            if (cardMenu.opened) cardMenu.dismiss()
+            return
+        }
+        showCardMenu(req)
+    }
+    function closeCardMenu() {
+        cardMenu.queued = null
+        cardMenu.dismiss()
+    }
+    function showCardMenu(req) {
+        cardMenu.site = req.site
+        cardMenu.pinned = req.pinned
+        cardMenu.opener = req.opener
+        cardMenu.popup(req.x, req.y)
+    }
+    function togglePin(site, pinned) {
+        if (pinned) page.store.removeBookmark(site.url)
+        else page.store.toggleBookmark(site.url, site.title || site.host || site.url, site.icon || "")
+    }
+    Connections {
+        target: scroller.contentItem
+        function onContentYChanged() { page.closeCardMenu() }
+    }
+    Connections {
+        target: page.Window.window
+        function onActiveChanged() { if (!page.Window.window.active) page.closeCardMenu() }
+    }
+
+    // ---------------------------------------------------------------- fixados (uma linha)
+    // Cópia local da lista (ListModel) para o arraste mover os cartões na hora; a nova ordem
+    // vai para os favoritos quando o cartão é solto.
+    ListModel { id: pinModel }
+    property bool pinDragging: false
+    function syncPins() {
+        if (pinDragging) return                      // atualiza ao soltar
+        const src = page.pinned
+        let same = src.length === pinModel.count
+        for (let i = 0; same && i < src.length; i++) {
+            const m = pinModel.get(i)
+            same = m.url === src[i].url && m.title === (src[i].title || "") && m.icon === (src[i].icon || "")
+        }
+        if (same) return
+        pinModel.clear()
+        for (const b of src) pinModel.append({ url: b.url, title: b.title || "", icon: b.icon || "" })
+    }
+    onPinnedChanged: syncPins()
+    Component.onCompleted: syncPins()
+    function commitPins() {
+        const urls = []
+        for (let i = 0; i < pinModel.count; i++) urls.push(pinModel.get(i).url)
+        page.store.setBookmarkOrder(urls)
+        syncPins()
+    }
+
+    component PinnedRow: Item {
+        id: row
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredWidth: page.gridWidth
+        Layout.preferredHeight: page.cardHeight
+        readonly property bool overflow: pinList.contentWidth > pinList.width + 1
+
+        ListView {
+            id: pinList
+            anchors.fill: parent
+            orientation: ListView.Horizontal
+            spacing: page.cardSpacing
+            clip: row.overflow
+            interactive: false                       // arrastar = reordenar; a roda rola a página
+            boundsBehavior: Flickable.StopAtBounds
+            model: pinModel
+            cacheBuffer: page.cardWidth * 4
+            Behavior on contentX {
+                enabled: !page.pinDragging
+                NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+            }
+            moveDisplaced: Transition {
+                NumberAnimation { properties: "x"; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
+            }
+            delegate: Item {
+                id: slot
+                required property int index
+                required property string url
+                required property string title
+                required property string icon
+                width: page.cardWidth
+                height: page.cardHeight
+
+                SiteCard {
+                    id: pcard
+                    width: page.cardWidth
+                    height: page.cardHeight
+                    site: ({ url: slot.url, title: slot.title, icon: slot.icon })
+                    isPinned: true
+                    dragging: pinDrag.moved
+                    Drag.active: pinDrag.moved
+                    Drag.source: slot
+                    Drag.hotSpot.x: width / 2
+                    Drag.hotSpot.y: height / 2
+                    states: State {
+                        when: pinDrag.moved
+                        ParentChange { target: pcard; parent: row }
+                    }
+                    DragHandler {
+                        id: pinDrag
+                        yAxis.enabled: false
+                        // Sobre a estrela ou o "…" não arrasta: o clique é do botão
+                        enabled: moved || !pcard.overButtons
+                        cursorShape: moved ? Qt.ClosedHandCursor : undefined
+                        // O motor às vezes ativa o arraste num simples clique num botão do cartão
+                        // (sem mover nada): só vale como arraste quando o cartão anda de verdade
+                        property bool moved: false
+                        onActiveTranslationChanged: if (active && !moved && activeTranslation.x !== 0) {
+                            moved = true
+                            page.pinDragging = true
+                            page.closeCardMenu()
+                        }
+                        onActiveChanged: if (!active && moved) {
+                            moved = false
+                            pcard.x = 0
+                            pcard.y = 0
+                            page.pinDragging = false
+                            page.commitPins()
+                        }
+                    }
+                }
+                DropArea {
+                    anchors.fill: parent
+                    onEntered: (ev) => {
+                        const from = ev.source ? ev.source.index : -1
+                        if (from >= 0 && from !== slot.index) pinModel.move(from, slot.index, 1)
+                    }
+                }
+            }
+        }
+        // Cartão arrastado perto da borda: a linha anda sozinha
+        Timer {
+            interval: 16
+            repeat: true
+            running: page.pinDragging && row.overflow
+            onTriggered: {
+                for (let i = 0; i < row.children.length; i++) {
+                    const c = row.children[i]
+                    if (c.dragging) {
+                        const step = Kirigami.Units.gridUnit * 0.6
+                        if (c.x < page.cardWidth * 0.3) pinList.contentX = Math.max(0, pinList.contentX - step)
+                        else if (c.x > row.width - page.cardWidth * 1.3)
+                            pinList.contentX = Math.min(pinList.contentWidth - pinList.width, pinList.contentX + step)
+                    }
+                }
+            }
+        }
+        // Mais favoritos do que cabem: setas para correr a linha
+        QQC2.RoundButton {
+            anchors.right: parent.left
+            anchors.rightMargin: Kirigami.Units.smallSpacing
+            anchors.verticalCenter: parent.verticalCenter
+            visible: row.overflow && pinList.contentX > 1
+            icon.name: "go-previous"
+            onClicked: pinList.contentX = Math.max(0, pinList.contentX - pinList.width + page.cardWidth / 2)
+            QQC2.ToolTip.text: "Anteriores"
+            QQC2.ToolTip.visible: hovered
+        }
+        QQC2.RoundButton {
+            anchors.left: parent.right
+            anchors.leftMargin: Kirigami.Units.smallSpacing
+            anchors.verticalCenter: parent.verticalCenter
+            visible: row.overflow && pinList.contentX < pinList.contentWidth - pinList.width - 1
+            icon.name: "go-next"
+            onClicked: pinList.contentX = Math.min(pinList.contentWidth - pinList.width,
+                                                   pinList.contentX + pinList.width - page.cardWidth / 2)
+            QQC2.ToolTip.text: "Próximos"
+            QQC2.ToolTip.visible: hovered
+        }
+    }
+
     // Grade de cartões de tamanho fixo, centralizada
     component CardGrid: Flow {
         id: grid
@@ -422,14 +669,20 @@ Rectangle {
     // Cartão de site: favicon, nome, endereço, estrela e menu de ações.
     component SiteCard: Kirigami.AbstractCard {
         id: card
+        objectName: "siteCard"
         property var site: ({})
         property bool isPinned: false
-        readonly property string host: site.host || site.url.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]
+        property bool dragging: false
+        readonly property bool overButtons: starButton.hovered || moreButton.hovered
+        readonly property string host: site.host || (site.url || "").replace(/^https?:\/\/(www\.)?/, "").split("/")[0]
 
         width: page.cardWidth
         height: page.cardHeight
         showClickFeedback: true
         hoverEnabled: true
+        z: dragging ? 10 : 0
+        scale: dragging ? 1.04 : 1
+        Behavior on scale { NumberAnimation { duration: Kirigami.Units.shortDuration } }
         onClicked: page.openRequested(site.url)
 
         TapHandler {
@@ -437,12 +690,16 @@ Rectangle {
             onTapped: page.openInNewTabRequested(card.site.url)
         }
         TapHandler {
+            id: rightTap
             acceptedButtons: Qt.RightButton
-            onTapped: moreMenu.popup()
+            property bool menuWasOpen: false
+            onPressedChanged: if (pressed) menuWasOpen = cardMenu.visible && cardMenu.opener === card
+            onTapped: (point) => page.openCardMenu(card.site, card.isPinned, card, menuWasOpen,
+                                                   point.position.x, point.position.y)
         }
-        QQC2.ToolTip.visible: hovered && !moreMenu.visible
+        QQC2.ToolTip.visible: hovered && !dragging && !(cardMenu.visible && cardMenu.opener === moreButton)
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay * 2
-        QQC2.ToolTip.text: site.url
+        QQC2.ToolTip.text: site.url || ""
 
         contentItem: RowLayout {
             spacing: Kirigami.Units.mediumSpacing
@@ -459,7 +716,7 @@ Rectangle {
                     height: width
                     source: card.site.icon || ""
                     sourceSize: Qt.size(width * 2, height * 2)
-                    visible: status === Image.Ready
+                    visible: status === Image.Ready && implicitWidth > 0
                 }
                 QQC2.Label {
                     anchors.centerIn: parent
@@ -493,48 +750,24 @@ Rectangle {
 
             // Estrela: fixar/desafixar direto (aparece ao passar o mouse; sempre visível se fixado)
             QQC2.ToolButton {
+                id: starButton
                 icon.name: card.isPinned ? "starred-symbolic" : "non-starred-symbolic"
                 opacity: card.isPinned || card.hovered || hovered ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
-                onClicked: card.isPinned ? page.store.removeBookmark(card.site.url)
-                                         : page.store.toggleBookmark(card.site.url, card.site.title || card.host, card.site.icon || "")
+                onClicked: page.togglePin(card.site, card.isPinned)
                 QQC2.ToolTip.text: card.isPinned ? "Desafixar (remover dos favoritos)" : "Fixar nos favoritos"
                 QQC2.ToolTip.visible: hovered
             }
             QQC2.ToolButton {
                 id: moreButton
+                objectName: "cardMore"
                 icon.name: "overflow-menu"
-                onClicked: moreMenu.visible ? moreMenu.close() : moreMenu.popup(moreButton, 0, moreButton.height)
+                checked: cardMenu.visible && cardMenu.opener === moreButton
+                property bool menuWasOpen: false
+                onPressed: menuWasOpen = cardMenu.visible && cardMenu.opener === moreButton
+                onClicked: page.openCardMenu(card.site, card.isPinned, moreButton, menuWasOpen)
                 QQC2.ToolTip.text: "Mais ações"
-                QQC2.ToolTip.visible: hovered
-            }
-        }
-
-        QQC2.Menu {
-            id: moreMenu
-            QQC2.MenuItem {
-                text: "Abrir em nova aba"
-                icon.name: "tab-new"
-                onTriggered: page.openInNewTabRequested(card.site.url)
-            }
-            QQC2.MenuItem {
-                text: card.isPinned ? "Desafixar (remover dos favoritos)" : "Fixar nos favoritos"
-                icon.name: card.isPinned ? "starred-symbolic" : "bookmark-new"
-                onTriggered: card.isPinned ? page.store.removeBookmark(card.site.url)
-                                           : page.store.toggleBookmark(card.site.url, card.site.title || card.host, card.site.icon || "")
-            }
-            QQC2.MenuItem {
-                text: "Copiar endereço"
-                icon.name: "edit-copy"
-                onTriggered: page.store.copyText(card.site.url)
-            }
-            QQC2.MenuSeparator { visible: !card.isPinned }
-            QQC2.MenuItem {
-                visible: !card.isPinned
-                height: visible ? implicitHeight : 0
-                text: "Não mostrar aqui"
-                icon.name: "view-hidden"
-                onTriggered: page.store.hideTopSite(card.site.url)
+                QQC2.ToolTip.visible: hovered && !checked
             }
         }
     }

@@ -130,12 +130,12 @@ QQC2.ToolButton {
                                 fillMode: Image.PreserveAspectCrop
                                 visible: status === Image.Ready
                             }
-                            Image {
+                            FavIcon {
                                 anchors.centerIn: parent
                                 width: Kirigami.Units.iconSizes.smallMedium
                                 height: width
                                 visible: !art.visible
-                                source: row.tab ? row.tab.view.icon : ""
+                                tab: row.tab
                             }
                         }
                         ColumnLayout {

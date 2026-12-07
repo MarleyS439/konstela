@@ -56,18 +56,20 @@ Item {
             lazyUrl = ""
             return
         }
-        // Aba em branco fica sem processo: ele volta sozinho quando você abrir um endereço
+        // Aba vazia segue congelada: load() a reativa quando você abrir um endereço
         if (web.lifecycleState !== WebEngineView.LifecycleState.Active && !isBlank)
             web.lifecycleState = WebEngineView.LifecycleState.Active
     }
 
-    // A página inicial é QML: a aba em branco não precisa do processo do Chromium (~20 MB).
-    // Sem histórico para voltar ou avançar, ele sai da memória; abrir um endereço o traz de volta.
+    // A página inicial é QML: a aba em branco em segundo plano não precisa do processo do
+    // Chromium rodando (~18 MB). Fica congelada, e o compressor (sandbox.py) leva a memória dela
+    // para o zram. Descartar ("Discarded") seria mais leve, mas a página descartada nunca mais
+    // recebe favicon (defeito do QtWebEngine 6.12): toda aba aberta a partir dela ficaria sem ícone.
     Timer {
         interval: 1500
         running: tab.isBlank && !web.loading && !web.canGoBack && !web.canGoForward
                  && web.lifecycleState === WebEngineView.LifecycleState.Active
-        onTriggered: if (tab.isBlank && !web.visible) web.lifecycleState = WebEngineView.LifecycleState.Discarded
+        onTriggered: if (tab.isBlank && !web.visible) web.lifecycleState = WebEngineView.LifecycleState.Frozen
     }
     // Texto digitado e não enviado se perderia ao descartar: confere enquanto a aba está ativa
     // (no mundo isolado do Konstela, que a página não enxerga)
@@ -252,6 +254,8 @@ Item {
             certError = null
             err.rejectCertificate()
         }
+        if (web.lifecycleState !== WebEngineView.LifecycleState.Active)       // aba vazia congelada
+            web.lifecycleState = WebEngineView.LifecycleState.Active
         web.url = target
         web.forceActiveFocus()
     }
@@ -566,43 +570,12 @@ Item {
         }
     }
 
-    // A página inicial monta em segundo plano (Loader assíncrono): o foco pedido antes de ela
-    // existir é entregue assim que terminar de carregar
-    property bool startFocusPending: false
-    function focusStart() {
-        if (startLoader.item) { startLoader.item.focusSearch(); return }
-        startFocusPending = true
-        startKeys.text = ""
-        startKeys.forceActiveFocus()               // guarda o que for digitado até a página ficar pronta
-    }
-    TextInput {
-        id: startKeys
-        visible: false
-        enabled: tab.startFocusPending
-        width: 0; height: 0
-    }
-
-    Loader {
-        id: startLoader
-        anchors.fill: parent
-        active: tab.isBlank && tab.netError === null
-        asynchronous: true                     // abrir aba vazia não trava a janela
-        onLoaded: if (tab.startFocusPending) {
-            const typed = startKeys.activeFocus ? startKeys.text : ""
-            const hadFocus = startKeys.activeFocus
-            tab.startFocusPending = false
-            if (hadFocus) item.focusSearch(typed)         // o foco não foi para outro lugar nesse meio-tempo
-        }
-        visible: active
-        sourceComponent: Component {
-            StartPage {
-                store: tab.store
-                incognito: tab.incognito
-                onOpenRequested: (target) => tab.load(target)
-                onOpenInNewTabRequested: (target) => tab.openInNewTabRequested(target)
-            }
-        }
-    }
+    // A página inicial é uma só por janela (Main.qml): ela se encaixa na aba vazia que estiver
+    // na frente. Assim, abrir uma aba nova não monta página nenhuma.
+    readonly property bool showsStart: isBlank && netError === null
+    // Melhor ícone conhecido (o do motor ou o guardado para a página), para favoritos
+    readonly property string iconUrl: web.icon.toString() !== "" ? web.icon.toString()
+                                    : /^https?:/i.test(pageUrl) ? "image://favicon/" + pageUrl : ""
 
     // As telas abaixo só existem enquanto aparecem (Loader): cada aba não carrega
     // a página inicial, as de erro e a de alerta à toa, o que economiza memória por aba.
