@@ -241,7 +241,7 @@ Rectangle {
                     id: halo
                     z: -1
                     anchors.fill: parent
-                    opacity: ambient.opacity * 0.5          // metade da força: presente, sem chamar demais
+                    opacity: ambient.opacity * 0.25         // um quarto da força: presente, sem chamar atenção
                     visible: ambient.visible
                     property real breath: 0          // 0 a 1
                     SequentialAnimation on breath {
