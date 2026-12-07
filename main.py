@@ -44,7 +44,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.14"
+APP_VERSION = "1.0.15"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -1050,6 +1050,17 @@ class Store(QObject):
     @Slot(bool)
     def setForceDark(self, on):
         self._settings["forceDark"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    # ---- constelação na página inicial parada
+    @Property(bool, notify=prefsChanged)
+    def idleSky(self):
+        return self._settings.get("idleSky", True) is not False
+
+    @Slot(bool)
+    def setIdleSky(self, on):
+        self._settings["idleSky"] = bool(on)
         self._save_settings()
         self.prefsChanged.emit()
 

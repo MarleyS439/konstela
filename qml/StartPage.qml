@@ -36,8 +36,27 @@ Rectangle {
         keywordEngine = ""
         remote = []
         scroller.contentItem.contentY = 0
+        poke()
     }
-    onVisibleChanged: if (!visible) closeCardMenu()
+    onVisibleChanged: { if (!visible) closeCardMenu(); poke() }
+
+    // ---- parada: depois de alguns segundos sem mexer, a constelação aparece devagar;
+    // qualquer movimento a esconde na hora. Só com a página visível, a janela ativa, as
+    // animações do Plasma ligadas e a opção ligada nas configurações.
+    readonly property bool ambientAllowed: page.visible && Window.active && Kirigami.Units.longDuration > 0
+                                           && page.store.idleSky
+    property bool idle: false
+    function poke() {
+        idle = false
+        if (ambientAllowed) idleTimer.restart(); else idleTimer.stop()
+    }
+    onAmbientAllowedChanged: poke()
+    Timer { id: idleTimer; interval: 8000; onTriggered: page.idle = page.ambientAllowed }
+    HoverHandler {
+        id: idleHover
+        readonly property point pos: point.position
+        onPosChanged: page.poke()
+    }
     // Buscador escolhido por atalho ("yt" + espaço): vale só para esta pesquisa
     property string keywordEngine: ""
     readonly property var keywordInfo: page.store.engines, (keywordEngine ? page.store.engine(keywordEngine) : ({}))
@@ -97,6 +116,15 @@ Rectangle {
     }
 
     color: Kirigami.Theme.backgroundColor
+
+    IdleSky {
+        id: sky
+        anchors.fill: parent
+        opacity: page.idle ? 1 : 0
+        visible: opacity > 0
+        running: visible
+        Behavior on opacity { NumberAnimation { duration: page.idle ? 1800 : 150; easing.type: Easing.InOutSine } }
+    }
 
     QQC2.ScrollView {
         id: scroller
@@ -196,6 +224,24 @@ Rectangle {
                 border.width: search.activeFocus ? 2 : 1
                 border.color: search.activeFocus ? Kirigami.Theme.focusColor : Qt.alpha(Kirigami.Theme.textColor, 0.2)
                 Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+
+                // Halo leve que respira com a constelação (atrás da caixa)
+                Kirigami.ShadowedRectangle {
+                    z: -1
+                    anchors.fill: parent
+                    radius: parent.radius
+                    color: parent.color
+                    opacity: sky.opacity
+                    visible: sky.visible
+                    shadow.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.45)
+                    shadow.size: Kirigami.Units.gridUnit * 0.6
+                    SequentialAnimation on shadow.size {
+                        running: sky.running
+                        loops: Animation.Infinite
+                        NumberAnimation { to: Kirigami.Units.gridUnit * 1.4; duration: 2000; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: Kirigami.Units.gridUnit * 0.6; duration: 2000; easing.type: Easing.InOutSine }
+                    }
+                }
 
                 RowLayout {
                     anchors.fill: parent
@@ -312,7 +358,7 @@ Rectangle {
                             page.keywordEngine = e.id
                             text = m[2]
                         }
-                        onTextChanged: page.updateRemote()
+                        onTextChanged: { page.updateRemote(); page.poke() }
                         onActiveFocusChanged: if (!activeFocus) page.remote = []
                         Keys.onEscapePressed: {
                             if (page.remote.length > 0) page.remote = []

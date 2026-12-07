@@ -242,6 +242,9 @@ Kirigami.ApplicationWindow {
             if (n > 1) {
                 close.accepted = false
                 closeConfirm.count = n
+                // Fechar pela barra de tarefas com outro programa em foco: traz a janela para a
+                // frente, senão a pergunta fica numa janela de fundo, sem teclado
+                root.raiseWindow()
                 if (!closeConfirm.opened) closeConfirm.open()
                 return
             }
