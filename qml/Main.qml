@@ -1015,6 +1015,7 @@ Kirigami.ApplicationWindow {
                 currentIndex: root.currentIndex
                 activeColor: navBar.Kirigami.Theme.backgroundColor
                 audioWaves: !!(root.store && root.store.audioWaves)
+                audioWaveStyle: root.store ? root.store.audioWaveStyle : 0
                 onSelected: (index) => root.currentIndex = index
                 onCloseRequested: (index) => root.closeTab(index)
                 onNewTabRequested: root.newTab("")
@@ -1536,6 +1537,7 @@ Kirigami.ApplicationWindow {
                     currentIndex: root.currentIndex
                     activeColor: navBar.Kirigami.Theme.backgroundColor
                     audioWaves: !!(root.store && root.store.audioWaves)
+                    audioWaveStyle: root.store ? root.store.audioWaveStyle : 0
                     onSelected: (index) => root.currentIndex = index
                     onCloseRequested: (index) => root.closeTab(index)
                     onNewTabRequested: root.newTab("")

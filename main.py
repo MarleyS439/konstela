@@ -1086,6 +1086,17 @@ class Store(QObject):
         self._save_settings()
         self.prefsChanged.emit()
 
+    # Estilo da onda: 0 = linhas, 1 = gauss (curva gaussiana). Padrão gauss.
+    @Property(int, notify=prefsChanged)
+    def audioWaveStyle(self):
+        return 1 if int(self._settings.get("audioWaveStyle", 1)) else 0
+
+    @Slot(int)
+    def setAudioWaveStyle(self, style):
+        self._settings["audioWaveStyle"] = 1 if int(style) else 0
+        self._save_settings()
+        self.prefsChanged.emit()
+
     # ---- desempenho: abas paradas em repouso
     # discardMinutes 0 = só tira abas da memória quando ela aperta de verdade (pressão/PSI), nunca por
     # relógio. Congelar (freezeMinutes) continua: pausa a CPU sem recarregar. Assim o navegador cuida

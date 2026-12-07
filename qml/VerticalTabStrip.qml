@@ -17,6 +17,7 @@ Rectangle {
     property int currentIndex: 0
     property color activeColor: Kirigami.Theme.backgroundColor
     property bool audioWaves: false            // onda de áudio na aba que está tocando
+    property int audioWaveStyle: 0             // 0 = linhas, 1 = gauss
     readonly property color incognitoColor: "#8e44ad"
 
     signal selected(int index)
@@ -116,6 +117,7 @@ Rectangle {
                     anchors.margins: 2
                     visible: strip.audioWaves && tabItem.audible && !tabItem.muted && tabItem.page
                     level: tabItem.page ? tabItem.page.audioLevel : 0
+                    style: strip.audioWaveStyle
                     opacity: tabItem.current ? 0.95 : 0.7
                 }
 
