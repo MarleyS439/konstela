@@ -58,11 +58,13 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
    * **Sincronização com o Nextcloud** de favoritos e senhas, **cifrada de ponta a ponta**: você entra pela página do seu Nextcloud, o servidor só guarda dados embaralhados e mantém um backup cifrado por dia (os 7 últimos), que você restaura ou exclui nas configurações. O formato do backup é versionado e documentado em [FORMATO-DO-COFRE.md](FORMATO-DO-COFRE.md), para continuar valendo nas próximas versões. A foto, o nome e o e-mail da conta aparecem no menu.
 5. **Leve na memória**
    * Abas paradas **congelam** (sem usar processador) depois de 5 minutos e **saem da memória** depois de 1 hora; os dois tempos podem ser mudados. Congeladas, elas são **comprimidas no zram** do sistema: a memória delas cai para quase nada e a aba volta na hora, sem recarregar.
-   * Quando a memória aperta (memória livre ou a pressão PSI do kernel), as abas paradas mais antigas saem primeiro. Abas tocando som ou vídeo, usando câmera, microfone ou tela, carregando ou com texto não enviado nunca entram em repouso.
+   * Quando a memória aperta (memória livre ou a pressão PSI do kernel), sai primeiro a aba que mais vale tirar: a que libera mais memória, está parada há mais tempo e é menos usada (o uso soma a cada visita e cai pela metade a cada 30 minutos, então as abas a que você sempre volta ficam). Abas tocando som ou vídeo, usando câmera, microfone ou tela, carregando ou com texto não enviado nunca entram em repouso.
+   * Quando falta processador (a pressão PSI do kernel), uma aba de fundo que continua gastando CPU congela antes, e a aba que você usa fica com o processador. Nada é limitado com valores fixos.
+   * **Páginas leves**: as regras do bloqueador que escondem anúncios entram no instante em que a página nasce, antes de ter conteúdo, então o navegador nunca precisa refazer o estilo de uma página pronta; a detecção de formulários de login só olha o que acabou de entrar na página, sem forçar o layout; a sessão e o histórico só são gravados quando mudam.
    * **Restaurar a sessão sem carregar tudo**: só a aba visível carrega; as outras, quando você abrir.
    * **Um processo por site**: abas do mesmo site dividem um processo (sites diferentes continuam isolados).
    * **Gerenciador de tarefas** (Shift+Esc): memória e processador de cada aba, em todas as janelas, com Ir para, Tirar da memória e Fechar.
-   * Decodificação de vídeo pela placa de vídeo (VA-API) pelo Qt WebEngine, e a opção de pedir ao **YouTube VP9 em vez de AV1**, para placas que não decodificam AV1.
+   * Decodificação de vídeo pela placa de vídeo (VA-API) pelo Qt WebEngine, e a opção de **vídeo mais leve no YouTube**: sem AV1 e, se a placa de vídeo não decodificar VP9 (o próprio motor informa), H.264, o formato mais leve para o processador.
 6. **Abas e janelas**
    * Arraste abas entre janelas, ou para fora da janela para abrir uma nova.
    * Reabrir abas fechadas, sites fixados e mais visitados na página inicial, buscadores com atalhos.

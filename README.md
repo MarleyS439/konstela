@@ -58,11 +58,13 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
    * **Nextcloud sync** for bookmarks and passwords, **end-to-end encrypted**: you sign in on your own Nextcloud page, the server only stores scrambled data and keeps a daily encrypted backup (last 7) that you can restore or delete in Settings. The backup format is versioned and documented in [FORMATO-DO-COFRE.md](FORMATO-DO-COFRE.md) so it keeps working in future versions. Your account photo, name and email appear in the menu.
 5. **Light on memory**
    * Idle tabs **freeze** (no CPU) after 5 minutes and **leave memory** after 1 hour; both times can be changed. Frozen tabs are **compressed into the system's zram**: their memory drops to almost nothing and the tab comes back instantly, without reloading.
-   * When memory gets tight (free memory or the kernel's PSI pressure), the oldest idle tabs leave memory first. Tabs playing audio or video, using the camera, microphone or screen, loading or with unsent text are never put to sleep.
+   * When memory gets tight (free memory or the kernel's PSI pressure), the tab that is most worth unloading leaves first: the one that frees the most memory, has been idle longest and is used least (usage counts each visit and halves every 30 minutes, so tabs you keep coming back to stay). Tabs playing audio or video, using the camera, microphone or screen, loading or with unsent text are never put to sleep.
+   * When the computer is short on CPU (the kernel's PSI pressure), a background tab that keeps burning the processor freezes early, so the tab you are using gets the CPU. Nothing is throttled with fixed limits.
+   * **Light pages**: the ad blocker's hiding rules are applied the moment a page starts, before it has content, so the browser never has to restyle a finished page; spotting login forms only looks at what was just added to the page, never forcing a layout; the session file and history are only written when they change.
    * **Session restore without loading everything**: only the visible tab loads; the others load when you open them.
    * **One process per site**: tabs of the same site share a renderer process (sites stay isolated from each other).
    * **Task manager** (Shift+Esc): memory and CPU of every tab, in all windows, with Go to, Unload and Close.
-   * Hardware video decoding (VA-API) through Qt WebEngine, and an option to ask **YouTube for VP9 instead of AV1**, for GPUs that do not decode AV1.
+   * Hardware video decoding (VA-API) through Qt WebEngine, and an option for **lighter YouTube video**: no AV1 and, when the GPU does not decode VP9 (the engine says so), H.264, the cheapest format for the processor.
 6. **Tabs and windows**
    * Drag tabs between windows, or out of the window to open a new one.
    * Reopen closed tabs, pinned sites and most visited sites on the start page, search engines with shortcuts.

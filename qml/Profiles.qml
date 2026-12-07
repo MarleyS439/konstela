@@ -12,6 +12,7 @@ Item {
 
     required property var passwords
     property var store: null                // definido por main.py (preferência de AV1)
+    property var adblock: null              // definido por main.py (filtro cosmético)
     property var privacy: null              // definido por main.py
     property var security: null             // definido por main.py
 
@@ -97,6 +98,11 @@ Item {
     // "Evitar AV1 no YouTube" (Desempenho): ligar/desligar troca os scripts na hora; vale para
     // páginas do YouTube abertas ou recarregadas depois disso.
     property bool avoidAv1: store ? store.resourcePrefs.avoidAv1 === true : false
+    // Listas, regras próprias ou exceções mudaram: o filtro cosmético vale nas próximas páginas
+    Connections {
+        target: profiles.adblock
+        function onCosmeticScriptChanged() { if (browserProfile) { installScripts(browserProfile); installScripts(incognitoProfile) } }
+    }
     onAvoidAv1Changed: if (browserProfile) { installScripts(browserProfile); installScripts(incognitoProfile) }
 
     function installScripts(profile) {
@@ -126,6 +132,13 @@ Item {
             name: "konstela-passwords",
             sourceCode: passwords.script(),          // com a tag secreta da sessão
             injectionPoint: WebEngineScript.DocumentReady,
+            worldId: WebEngineScript.ApplicationWorld,
+            runsOnSubFrames: false,
+        }, {
+            // Filtro cosmético: a folha entra no nascimento do documento (ver AdBlocker)
+            name: "konstela-cosmetic",
+            sourceCode: adblock ? adblock.cosmeticScript() : "",
+            injectionPoint: WebEngineScript.DocumentCreation,
             worldId: WebEngineScript.ApplicationWorld,
             runsOnSubFrames: false,
         }, {

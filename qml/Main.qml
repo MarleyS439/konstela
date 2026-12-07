@@ -318,12 +318,14 @@ Kirigami.ApplicationWindow {
     // A cada 15 s: aba parada há "freezeMinutes" congela; há "discardMinutes" (ou já, se a
     // memória apertar) sai da memória. Só o que o motor recomenda (recommendedState) e nunca a
     // aba atual, nem as que tocam som/vídeo, usam câmera/microfone/tela, carregam ou têm texto
-    // digitado não enviado. Memória apertada (< 20% livre): uma aba parada há 30 s por vez, a
-    // mais antiga; crítica (< 10%): todas as paradas há 5 s. A cada medição, não só a cada 15 s.
+    // digitado não enviado. Memória apertada (< 20% livre): uma aba parada há 30 s por vez, a que
+    // mais vale tirar (memória liberada × tempo parada ÷ uso recente); crítica (< 10%): todas as
+    // paradas há 5 s. A cada medição, não só a cada 15 s. Aba de fundo gastando processador há
+    // 30 s congela antes, quando o computador disputa CPU ou ela come meio núcleo.
     property var lastCurrentTab: null
     onCurrentTabChanged: {
         if (lastCurrentTab && lastCurrentTab !== currentTab) lastCurrentTab.lastActive = Date.now()
-        if (currentTab) currentTab.wake()
+        if (currentTab) { currentTab.touchUse(Date.now()); currentTab.wake() }
         lastCurrentTab = currentTab
     }
     function manageTabs(force) {
@@ -335,6 +337,31 @@ Kirigami.ApplicationWindow {
         const Frozen = WebEngineView.LifecycleState.Frozen
         const Discarded = WebEngineView.LifecycleState.Discarded
         const sleepers = []
+        // Processador: abas de fundo que gastam CPU há 30 s (duas medições) congelam já, sem
+        // esperar "freezeMinutes", se o computador está disputando processador (PSI) ou se a aba
+        // sozinha come meio núcleo. A aba atual fica com a CPU, sem limite fixo para nada.
+        const pidOf = t => (t && !t.pending) ? Number(t.view.renderProcessPid) || 0 : 0
+        const shared = {}, busyPids = {}
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i), pid = pidOf(t)
+            if (!pid || t.view.lifecycleState === Discarded) continue
+            shared[pid] = (shared[pid] || 0) + 1
+            if (i === currentIndex || !t.canSleep) busyPids[pid] = true      // a CPU desse processo é de quem está em uso
+        }
+        const background = []
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (i !== currentIndex && t && !t.pending && t.canSleep && t.view.lifecycleState === Active && pidOf(t))
+                background.push(t)
+        }
+        const cpu = (resources && background.length) ? resources.cpuOf(background.map(pidOf)) : ({})
+        const cpuBusy = resources && background.length ? resources.cpuPressure() >= 10 : false
+        for (const t of background) {
+            const pid = pidOf(t)
+            const pct = busyPids[pid] ? 0 : (cpu[String(pid)] || 0) / (shared[pid] || 1)
+            t.hotChecks = (pct >= 25 || (cpuBusy && pct >= 10)) ? t.hotChecks + 1 : 0
+            t.hotNow = pct >= 50 || cpuBusy
+        }
         for (let i = 0; i < tabs.count; i++) {
             const t = tabRepeater.itemAt(i)
             if (!t || t.pending) continue
@@ -346,12 +373,21 @@ Kirigami.ApplicationWindow {
             // apertada não dá para esperar: qualquer aba que ele aceite pôr em repouso serve.
             const restable = t.view.recommendedState !== Active
             if (t.view.lifecycleState === Active && restable
-                    && (idle > prefs.freezeMinutes * 60000 || (pressure >= 1 && idle > 5000)))
+                    && (idle > prefs.freezeMinutes * 60000 || (pressure >= 1 && idle > 5000)
+                        || (t.hotChecks >= 2 && t.hotNow && idle > 60000)))
                 t.view.lifecycleState = Frozen
             if (t.view.lifecycleState !== Discarded && restable && !t.hasUnsavedInput)
                 sleepers.push(t)
         }
-        sleepers.sort((a, b) => a.lastActive - b.lastActive)
+        // Ordem de saída: mais memória liberada, mais tempo parada e menos uso primeiro. Sem aperto
+        // a ordem pouco importa (cada uma sai no seu prazo), então a memória só é medida com aperto.
+        const mem = (resources && sleepers.length > 1 && (pressure >= 1 || force)) ? resources.memOf(sleepers.map(pidOf)) : ({})
+        const worth = t => {
+            const pid = pidOf(t)
+            const mb = mem[String(pid)] !== undefined ? mem[String(pid)] / (shared[pid] || 1) : 100
+            return (mb + 50) * ((now - t.lastActive) / 60000 + 1) / (1 + 3 * t.useValue(now))
+        }
+        sleepers.sort((a, b) => worth(b) - worth(a))
         for (const t of sleepers) {
             const idle = now - t.lastActive
             const byTime = prefs.discardMinutes > 0 && idle > prefs.discardMinutes * 60000
@@ -389,18 +425,33 @@ Kirigami.ApplicationWindow {
         request.openIn(item.view)
     }
 
+    function sidebarItem() { return root.loadNow(sidebarLoader) }
     function openSidebar(section) {
-        sidebar.section = section
+        sidebarItem().section = section
         sidebarVisible = true
     }
 
     function showSidebar(section) {
-        if (sidebarVisible && sidebar.section === section) {
+        if (sidebarVisible && sidebarLoader.item && sidebarLoader.item.section === section) {
             sidebarVisible = false
             return
         }
-        sidebar.section = section
+        sidebarItem().section = section
         sidebarVisible = true
+    }
+    // Tamanhos e tempos dos downloads (também usados pelo painel lateral)
+    function formatBytes(n) {
+        if (n < 0) return "?"
+        const units = ["B", "KB", "MB", "GB", "TB"]
+        let i = 0
+        while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
+        return Number(n).toLocaleString(Qt.locale(), "f", i === 0 ? 0 : 1) + " " + units[i]
+    }
+    function formatEta(s) {
+        s = Math.round(s)
+        if (s < 60) return s + " s"
+        if (s < 3600) return Math.floor(s / 60) + " min " + (s % 60 ? (s % 60) + " s" : "")
+        return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min"
     }
 
     // Revogação pedida pelo main.py (desligar, recarregar após "desta vez", fechar o site…)
@@ -549,24 +600,29 @@ Kirigami.ApplicationWindow {
         else if (action === "never") store.addNeverSave(l.host)
     }
 
-    ClearDataDialog {
-        id: clearDialog
-        store: root.store
-        cleaner: root.cleaner
+    // Diálogos, menu da página, gerenciador de tarefas e painel lateral só nascem na primeira vez
+    // que são usados: criá-los com cada janela custava ~250 ms (mais num processador simples)
+    Loader {
+        id: clearLoader
+        active: false
+        sourceComponent: Component { ClearDataDialog { store: root.store; cleaner: root.cleaner } }
     }
+    function clearItem() { clearLoader.active = true; return clearLoader.item }
     Connections {
         target: root.cleaner
         ignoreUnknownSignals: true
         function onDone(text) { if (root.active) root.showPassiveNotification(text) }
     }
-    Shortcut { sequences: ["Ctrl+Shift+Del", "Ctrl+Shift+Backspace"]; onActivated: clearDialog.open() }
+    Shortcut { sequences: ["Ctrl+Shift+Del", "Ctrl+Shift+Backspace"]; onActivated: root.clearItem().open() }
 
-    MasterPasswordDialog {
-        id: masterDialog
-        passwords: root.passwords
+    Loader {
+        id: masterLoader
+        active: false
+        sourceComponent: Component { MasterPasswordDialog { passwords: root.passwords } }
     }
-    function askMasterPassword(mode) { masterDialog.ask(mode) }
-    function openClearDialog() { clearDialog.open() }
+    function masterItem() { masterLoader.active = true; return masterLoader.item }
+    function askMasterPassword(mode) { masterItem().ask(mode) }
+    function openClearDialog() { clearItem().open() }
 
     QrDialog { id: qrDialog }
 
@@ -602,19 +658,50 @@ Kirigami.ApplicationWindow {
     }
     Shortcut { sequence: StandardKey.Print; onActivated: root.printPage(root.currentTab) }
     Shortcut { sequence: StandardKey.Save; onActivated: if (root.currentTab && !root.currentTab.isBlank) root.currentView.triggerWebAction(WebEngineView.SavePage) }
-    PageMenu {
-        id: pageMenu
-        store: root.store
-        plasma: root.plasma
-        onOpenInNewTab: (url, incognito) => root.newTab(url, true, incognito)
-        onQrRequested: (url, title) => qrDialog.show(url, title)
-        onPrintRequested: root.printPage(pageMenu.tab)
-        onBlockElementRequested: (x, y) => pageMenu.tab.pickElement(x, y)
-        onNotify: (message) => root.showPassiveNotification(message, "short")
+    Loader {
+        id: pageMenuLoader
+        active: false
+        sourceComponent: Component {
+            PageMenu {
+                id: pageMenu
+                store: root.store
+                plasma: root.plasma
+                onOpenInNewTab: (url, incognito) => root.newTab(url, true, incognito)
+                onQrRequested: (url, title) => qrDialog.show(url, title)
+                onPrintRequested: root.printPage(pageMenu.tab)
+                onBlockElementRequested: (x, y) => pageMenu.tab.pickElement(x, y)
+                onNotify: (message) => root.showPassiveNotification(message, "short")
+            }
+        }
     }
-    TaskManager { id: taskManager; windows: root.windows; resources: root.resources }
-    function openTaskManager() { taskManager.open() }
-    Shortcut { sequence: "Shift+Esc"; onActivated: taskManager.open() }
+    function pageMenuItem() { return root.loadNow(pageMenuLoader) }
+    // Liga um Loader e devolve o item já pronto; se ele estava sendo pré-carregado aos poucos,
+    // termina a criação agora
+    function loadNow(loader) {
+        loader.asynchronous = false
+        loader.active = true
+        return loader.item
+    }
+    // Painel lateral e menu da página são pré-carregados aos pedaços, sem travar, alguns segundos
+    // depois de a janela aparecer: a janela abre mais rápido e o primeiro uso não engasga
+    Timer {
+        interval: 3000
+        running: true
+        onTriggered: {
+            for (const loader of [sidebarLoader, pageMenuLoader]) {
+                if (loader.active) continue
+                loader.asynchronous = true
+                loader.active = true
+            }
+        }
+    }
+    Loader {
+        id: taskManagerLoader
+        active: false
+        sourceComponent: Component { TaskManager { windows: root.windows; resources: root.resources } }
+    }
+    function openTaskManager() { taskManagerLoader.active = true; taskManagerLoader.item.open() }
+    Shortcut { sequence: "Shift+Esc"; onActivated: root.openTaskManager() }
 
     // Para o gerenciador de tarefas (main.py junta as abas de todas as janelas)
     function tabsInfo() {
@@ -687,7 +774,7 @@ Kirigami.ApplicationWindow {
 
     Connections {
         target: root.passwords
-        function onUnlockRequested() { if (!masterDialog.opened) masterDialog.ask() }
+        function onUnlockRequested() { if (!masterLoader.item || !masterLoader.item.opened) root.masterItem().ask() }
         function onCredentialsReady(requestId, host, creds) {
             if (requestId !== root.loginCheckId || !root.loginCandidate) return
             root.loginCheckId = -1
@@ -889,11 +976,11 @@ Kirigami.ApplicationWindow {
                                                                                 : root.sidebarVisible = !root.sidebarVisible
                         tip: activeDownloads > 0
                              ? (activeDownloads === 1 ? "Baixando 1 arquivo" : "Baixando " + activeDownloads + " arquivos") + "\n"
-                               + sidebar.formatBytes(root.profiles.activeReceived)
-                               + (root.profiles.activeTotal > 0 ? " de " + sidebar.formatBytes(root.profiles.activeTotal) : "")
-                               + (root.profiles.totalSpeed > 0 ? " · " + sidebar.formatBytes(root.profiles.totalSpeed) + "/s" : "")
+                               + root.formatBytes(root.profiles.activeReceived)
+                               + (root.profiles.activeTotal > 0 ? " de " + root.formatBytes(root.profiles.activeTotal) : "")
+                               + (root.profiles.totalSpeed > 0 ? " · " + root.formatBytes(root.profiles.totalSpeed) + "/s" : "")
                                + (root.profiles.activeTotal > 0 && root.profiles.totalSpeed > 0
-                                  ? " · " + sidebar.formatEta((root.profiles.activeTotal - root.profiles.activeReceived) / root.profiles.totalSpeed).trim() + " restantes" : "")
+                                  ? " · " + root.formatEta((root.profiles.activeTotal - root.profiles.activeReceived) / root.profiles.totalSpeed).trim() + " restantes" : "")
                              : "Favoritos, histórico, downloads, senhas e mais (Ctrl+B)"
                         // Progresso total dos downloads, numa barra fina na base do botão
                         Rectangle {
@@ -978,7 +1065,7 @@ Kirigami.ApplicationWindow {
                         onManageEnginesRequested: root.showSidebar("engines")
                         onManagePasswordsRequested: root.showSidebar("passwords")
                         onSitePermissionsRequested: (origin) => {
-                            sidebar.permissionFilter = origin
+                            root.sidebarItem().permissionFilter = origin
                             root.openSidebar("permissions")
                         }
                         onFillRequested: (user) => root.currentTab.requestFill(user)
@@ -998,7 +1085,7 @@ Kirigami.ApplicationWindow {
                         permissions: root.permissions
                         capture: root.capture
                         onSitePermissionsRequested: (origin) => {
-                            sidebar.permissionFilter = origin
+                            root.sidebarItem().permissionFilter = origin
                             root.openSidebar("permissions")
                         }
                     }
@@ -1165,7 +1252,7 @@ Kirigami.ApplicationWindow {
                             HintMenuItem { hint: "Ctrl+S"; text: "Salvar página como…"; icon.name: "document-save-as"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentView.triggerWebAction(WebEngineView.SavePage) }
                             HintMenuItem { hint: "Ctrl+P"; text: "Imprimir…"; icon.name: "document-print"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.printPage(root.currentTab) }
                             HintMenuItem { hint: "Ctrl+U"; text: "Ver código-fonte"; icon.name: "text-html"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentTab.viewSource() }
-                            HintMenuItem { hint: "Ctrl+Shift+Del"; text: "Apagar dados de navegação…"; icon.name: "edit-clear-history"; onTriggered: clearDialog.open() }
+                            HintMenuItem { hint: "Ctrl+Shift+Del"; text: "Apagar dados de navegação…"; icon.name: "edit-clear-history"; onTriggered: root.clearItem().open() }
                             QQC2.MenuSeparator { visible: root.defaultBrowser && !root.defaultBrowser.isDefault }
                             QQC2.MenuItem {
                                 visible: root.defaultBrowser && !root.defaultBrowser.isDefault
@@ -1175,7 +1262,7 @@ Kirigami.ApplicationWindow {
                                 onTriggered: root.makeDefaultBrowser()
                             }
                             QQC2.MenuSeparator {}
-                            HintMenuItem { hint: "Shift+Esc"; text: "Gerenciador de tarefas"; icon.name: "speedometer"; onTriggered: taskManager.open() }
+                            HintMenuItem { hint: "Shift+Esc"; text: "Gerenciador de tarefas"; icon.name: "speedometer"; onTriggered: root.openTaskManager() }
                             HintMenuItem { hint: "Ctrl+Shift+,"; text: "Configurar Konstela…"; icon.name: "configure"; onTriggered: settingsView.open() }
                             QQC2.MenuItem { text: "Sobre o Konstela"; icon.name: "help-about"; onTriggered: settingsView.open("about") }
                         }
@@ -1328,6 +1415,13 @@ Kirigami.ApplicationWindow {
                         NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
                     }
 
+                    onShownChanged: if (shown) root.loadNow(sidebarLoader)
+
+                Loader {
+                    id: sidebarLoader
+                    active: false
+                    anchors.fill: parent
+                    sourceComponent: Component {
                 Sidebar {
                     id: sidebar
                     shown: sidebarHolder.shown
@@ -1344,8 +1438,10 @@ Kirigami.ApplicationWindow {
                     permissions: root.permissions
                     securityLog: root.securityLog
                     onOpenUrl: (url, newTab) => root.navigate(url, newTab)
-                    onMasterPasswordRequested: (mode) => masterDialog.ask(mode)
+                    onMasterPasswordRequested: (mode) => root.masterItem().ask(mode)
                     onCloseRequested: root.sidebarVisible = false
+                }
+                    }
                 }
                 }
 
@@ -1406,7 +1502,7 @@ Kirigami.ApplicationWindow {
                             onCloseRequested: root.closeTab(index)
                             onLoginSubmitted: (host, user, password) => root.onLoginSubmitted(host, user, password)
                             onInspectRequested: fromMenu => root.inspect(tabDelegate, fromMenu)
-                            onContextMenuRequested: info => pageMenu.show(tabDelegate, info)
+                            onContextMenuRequested: info => root.pageMenuItem().show(tabDelegate, info)
                             onElementBlocked: rule => rule
                                 ? root.showPassiveNotification("Elemento escondido em " + tabDelegate.host, 6000,
                                       "Desfazer", () => { root.store.removeUserRule(rule); tabDelegate.view.reload() })

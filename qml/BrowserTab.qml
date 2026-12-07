@@ -43,6 +43,16 @@ Item {
     // ---- repouso (gerenciado por Main.qml): congelada = sem processador; descartada = fora da
     // memória, recarrega ao voltar para ela
     property real lastActive: Date.now()
+    // Quanto a aba é usada: cada vez que vira a atual soma 1, e o total cai pela metade a cada
+    // 30 min sem uso (frequência com decaimento, como nos caches LRFU). Abas a que você volta
+    // sempre valem mais e são as últimas a sair da memória.
+    property real useScore: 0
+    property real useAt: Date.now()
+    property int hotChecks: 0          // medições seguidas gastando processador em segundo plano
+    property bool hotNow: false
+    readonly property real useHalfLife: 30 * 60000
+    function useValue(now) { return useScore * Math.pow(0.5, (now - useAt) / useHalfLife) }
+    function touchUse(now) { useScore = useValue(now) + 1; useAt = now; hotChecks = 0 }
     property bool hasUnsavedInput: false
     readonly property bool sleeping: pending || (!isBlank && web.lifecycleState !== WebEngineView.LifecycleState.Active)
     readonly property bool discarded: pending || (!isBlank && web.lifecycleState === WebEngineView.LifecycleState.Discarded)
@@ -536,16 +546,6 @@ Item {
         id: bridge
         WebChannel.id: "konstela"
 
-        // Filtro cosmético do bloqueador (uma vez por documento)
-        function cosmetic() {
-            const css = tab.adblock ? tab.adblock.cosmeticFor(tab.host) : ""
-            if (!css) return
-            web.runJavaScript("(function(c){if(document.getElementById('konstela-ab'))return;"
-                + "const a=()=>{if(document.getElementById('konstela-ab'))return;const s=document.createElement('style');s.id='konstela-ab';"
-                + "s.textContent=c;(document.head||document.documentElement).appendChild(s)};"
-                + "if(document.documentElement)a();else new MutationObserver((_, o)=>{if(document.documentElement){o.disconnect();a()}})"
-                + ".observe(document,{childList:true})})(" + JSON.stringify(css) + ")", WebEngineScript.ApplicationWorld)
-        }
         // "Bloquear elemento": o seletor já foi escondido na página; aqui vira regra permanente
         function blockElement(selector) {
             if (typeof selector !== "string" || selector.length > 512) return

@@ -466,6 +466,24 @@ def s_profile():
         print(f"     {k:<26} mediana {v[len(v)//2]:>4} ms   máx {v[-1]:>4} ms", flush=True)
 
 
+@scenario("perfil_janela", "Mede quanto custa abrir uma janela nova (síncrono, em ms)")
+def s_profile_window():
+    reset_tabs(); yield 800
+    clk = QElapsedTimer()
+    times = []
+    for _ in range(6):
+        before = set(QGuiApplication.topLevelWindows())
+        clk.start(); ev("windows.open([], false, -1, -1, 0, 0)"); times.append(clk.elapsed()); yield 1500
+        for w in set(QGuiApplication.topLevelWindows()) - before:
+            if w.isVisible() and w.transientParent() is None:
+                w.close()
+        yield 800
+        W.requestActivate(); yield 300
+    MON.start(); yield 10
+    times.sort()
+    print(f"     {'abrir janela':<26} mediana {times[len(times)//2]:>4} ms   máx {times[-1]:>4} ms", flush=True)
+
+
 # ---------------------------------------------------------------- execução
 RESULTS = []
 

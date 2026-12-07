@@ -160,17 +160,62 @@
         capture(passwordFields(b.form || document).find((p) => p.value), e);
     }, true);
 
-    // Avisa o navegador quando surge um campo de senha (só para acender a chave da barra)
+    // Avisa o navegador quando surge um campo de senha (só para acender a chave da barra).
+    // Barato mesmo em páginas que mudam o tempo todo: cada mudança só olha os elementos que
+    // acabaram de entrar (nunca a página inteira) e a visibilidade vem de um IntersectionObserver,
+    // que não força o navegador a recalcular o layout. Campos presentes mas escondidos
+    // (opacidade, fora da tela) são conferidos de novo no máximo uma vez por segundo.
     let asked = false;
-    const observer = new MutationObserver(check);
-    function check() {
-        if (asked || passwordFields().length === 0) return;
+    const seen = new WeakSet();
+    const hidden = new Set();
+    let recheck = 0;
+    const PW = "input[type=password]";
+    function found() {
+        if (asked) return;
         asked = true;
         observer.disconnect();
+        sight.disconnect();
+        hidden.clear();
+        clearTimeout(recheck);
         call("needFill");
     }
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-    check();
+    function recheckHidden() {
+        recheck = 0;
+        if (asked || hidden.size === 0) return;
+        if (document.visibilityState === "visible")
+            for (const el of hidden) {
+                if (!el.isConnected || el.type !== "password") hidden.delete(el);
+                else if (visible(el)) return found();
+            }
+        if (hidden.size) recheck = setTimeout(recheckHidden, 1000);
+    }
+    // Margem enorme: "à vista" quer dizer desenhado com tamanho, mesmo abaixo da dobra
+    const sight = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+            if (!e.isIntersecting) { hidden.delete(e.target); continue; }
+            if (visible(e.target)) return found();
+            hidden.add(e.target);
+        }
+        if (hidden.size && !recheck) recheck = setTimeout(recheckHidden, 1000);
+    }, { rootMargin: "100000px" });
+    function watch(el) {
+        if (seen.has(el)) return;
+        seen.add(el);
+        sight.observe(el);
+    }
+    function scan(node) {
+        if (node.nodeType !== 1) return;
+        if (node.matches(PW)) watch(node);
+        else if (node.firstElementChild) for (const el of node.querySelectorAll(PW)) watch(el);
+    }
+    const observer = new MutationObserver((records) => {
+        for (const r of records) {
+            if (r.type === "attributes") { if (r.target.matches && r.target.matches(PW)) watch(r.target); }
+            else for (const n of r.addedNodes) scan(n);
+        }
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["type"] });
+    for (const el of document.querySelectorAll(PW)) watch(el);
 
     const setValue = (el, value) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;

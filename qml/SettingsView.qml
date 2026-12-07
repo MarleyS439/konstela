@@ -766,6 +766,8 @@ Item {
                     onClicked: { view.resources.freeNow(); refreshLater.start() }
                 }
                 Timer { id: refreshLater; interval: 2500; onTriggered: view.resources.refresh() }
+                // O número só é medido enquanto esta tela está à vista
+                Timer { interval: 15000; repeat: true; running: perfPage.visible && view.resources !== null; onTriggered: view.resources.refresh() }
                 FormCard.FormDelegateSeparator {}
                 FormCard.FormButtonDelegate {
                     text: "Gerenciador de tarefas"
@@ -819,8 +821,8 @@ Item {
             FormCard.FormHeader { title: "Vídeo" }
             FormCard.FormCard {
                 FormCard.FormSwitchDelegate {
-                    text: "Evitar AV1 no YouTube"
-                    description: "O YouTube passa a enviar VP9, que a placa de vídeo decodifica: menos processador, calor e bateria. A qualidade é a mesma. Vale para vídeos abertos depois de mudar."
+                    text: "Vídeo mais leve no YouTube"
+                    description: "O YouTube passa a enviar um formato que a placa de vídeo decodifica: sem AV1 e, se a placa não decodificar VP9, H.264. Menos processador, calor e bateria. Vale para vídeos abertos depois de mudar."
                     checked: perfPage.prefs.avoidAv1 === true
                     onToggled: view.store.setResourcePref("avoidAv1", checked)
                 }

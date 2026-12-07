@@ -170,6 +170,51 @@ def ua_quirk_script():
 COSMETIC_FORBIDDEN = ("{", "}", ";", "@", "\\", "url(", "/*", "*/", "<", "expression(")
 
 
+# Monta e insere a folha do filtro cosmético no nascimento do documento (ver AdBlocker)
+COSMETIC_SCRIPT = r"""(function () {
+    "use strict";
+    if (window.__konstelaCosmetic) return;
+    window.__konstelaCosmetic = true;
+    const host = location.hostname.toLowerCase();
+    if (!host) return;
+    const D = JSON.parse(@DATA@), SITES = @SITES@, USERSITES = @USERSITES@;
+    const parts = host.split(".");
+    for (let i = 0; i < parts.length; i++) if (D.allow.includes(parts.slice(i).join("."))) return;
+    const sufs = [];
+    for (let i = 0; i < parts.length - 1; i++) sufs.push(parts.slice(i).join("."));
+    if (parts.length === 1) sufs.push(host);
+    const out = new Set();
+    for (const s of sufs) for (const t of [D.x, D.ux]) for (const x of (t[s] || [])) out.add(x);
+    const sels = [];
+    const ge = Object.keys(D.ge).length ? D.ge : null;
+    if (out.size === 0 && !ge) sels.push(...D.g);
+    else for (const x of D.g) if (!out.has(x) && !(ge && ge[x] && sufs.some(s => ge[x].includes(s)))) sels.push(x);
+    function site(blob) {
+        for (const s of sufs) {
+            const i = blob.indexOf("\u0001" + s + "\u0002");
+            if (i < 0) continue;
+            const start = i + s.length + 2, end = blob.indexOf("\u0001", start);
+            for (const x of blob.slice(start, end).split("\u0003")) if (!out.has(x)) sels.push(x);
+        }
+    }
+    site(SITES);
+    for (const x of D.ug) if (!out.has(x)) sels.push(x);
+    site(USERSITES);
+    if (!sels.length) return;
+    // Blocos pequenos: um seletor inválido só anula o próprio bloco, não a folha toda
+    let css = "";
+    for (let i = 0; i < sels.length; i += 50) css += sels.slice(i, i + 50).join(",") + "{display:none!important}\n";
+    const style = document.createElement("style");
+    style.className = "konstela-ab";
+    style.textContent = css;
+    const put = () => document.documentElement.appendChild(style);
+    if (document.documentElement) put();
+    else new MutationObserver((_, o) => { if (document.documentElement) { o.disconnect(); put(); } })
+        .observe(document, { childList: true });
+})();
+"""
+
+
 def cosmetic_selector_ok(sel):
     s = sel.lower()
     return len(sel) <= 512 and not any(x in s for x in COSMETIC_FORBIDDEN)
@@ -339,8 +384,12 @@ class Store(QObject):
         write_private(self._dir / name, json.dumps(data, ensure_ascii=False, indent=1))
 
     def _save_later(self, name):
+        # Favoritos: 1,5 s. Histórico (o arquivo inteiro a cada página visitada): junta as visitas
+        # de 10 s numa gravação só, poupando o disco. Ao sair, tudo é gravado na hora (flush).
         self._pending_saves.add(name)
-        self._save_timer.start()
+        interval = 10000 if self._pending_saves == {"history.json"} else 1500
+        if not self._save_timer.isActive() or interval < self._save_timer.remainingTime():
+            self._save_timer.start(interval)
 
     @Slot()
     def flush(self):
@@ -1505,8 +1554,6 @@ class Passwords(QObject):
         try { new QWebChannel(qt.webChannelTransport, function (ch) { resolve(ch.objects.konstela || null); }); }
         catch (e) { resolve(null); }
     });
-    // Filtro cosmético do bloqueador: um pedido por documento, só daqui (a página não forja)
-    window.__konstelaBridge.then(function (b) { if (b && b.cosmetic) b.cosmetic(); });
 })();
 """
 
@@ -2659,6 +2706,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
     """
 
     statsChanged = Signal()
+    cosmeticScriptChanged = Signal()
     _listsReady = Signal(object, str)
 
     def __init__(self, store: Store, cache_dir: Path):
@@ -2669,7 +2717,6 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         self._paths, self._paths3p, self._path_re = {}, {}, {}
         self._generic, self._generic_except = [], {}
         self._cosmetic, self._cosmetic_except = {}, {}
-        self._css_cache = {}
         self._counts, self._total, self._updated = {}, 0, 0
         self._status = "Carregando listas…"
         self._updating = False
@@ -2679,8 +2726,11 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         self._emit.timeout.connect(self.statsChanged)
         self._listsReady.connect(self._apply, Qt.QueuedConnection)
         self._user = self.parse("")
+        self._script = None
+        self._script_key = (store.adblockEnabled, tuple(store.adblockAllow))
         self._load_user()
         store.userRulesChanged.connect(self._load_user)
+        store.prefsChanged.connect(self._prefs_changed)
         store.adblockListsChanged.connect(self._lists_changed)
         self._cache_lists = None
         fresh = self._load_cache()
@@ -2692,7 +2742,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         """Regras próprias (as de "Bloquear elemento" e as que você escrever): valem na hora."""
         self._user = self.parse("\n".join(self._store.userRules))
         self._user_re = {}
-        self._css_cache = {}
+        self._script_stale()
         self.statsChanged.emit()
 
     def _lists_changed(self):
@@ -2708,7 +2758,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         self._generic_except = {k: set(v) for k, v in d.get("genericExcept", {}).items()}
         self._cosmetic = d.get("cosmetic", {})
         self._cosmetic_except = d.get("cosmeticExcept", {})
-        self._css_cache = {}
+        self._script_stale()
 
     def _load_cache(self):
         try:
@@ -2940,9 +2990,8 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             self._emit.start()
 
     def forget_private(self):
-        """Fim da sessão anônima: contadores e CSS por site guardam quais sites foram abertos."""
+        """Fim da sessão anônima: os contadores por site guardam quais sites foram abertos."""
         self._counts.clear()
-        self._css_cache.clear()
         self._emit.start()
 
     @Slot(result=str)
@@ -2951,37 +3000,58 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             self._picker = (BASE_DIR / "js" / "picker.js").read_text(encoding="utf-8")
         return self._picker
 
-    # ---- cosmético: CSS que esconde as caixas de anúncio de um site
-    @Slot(str, result=str)
-    def cosmeticFor(self, host):
-        host = (host or "").lower()
-        if not host or not self._store.adblockEnabled or self._store.isAdblockAllowed(host):
-            return ""
-        css = self._css_cache.get(host)
-        if css is not None:
-            return css
-        sufs = self._suffixes(host) + ([host] if "." not in host else [])
-        excepted = set()
-        for h in sufs:
-            excepted.update(self._cosmetic_except.get(h, ()))
-        sels = [x for x in self._generic
-                if x not in excepted and not (x in self._generic_except
-                                             and any(h in self._generic_except[x] for h in sufs))]
-        for h in sufs:
-            sels.extend(x for x in self._cosmetic.get(h, ()) if x not in excepted)
+    # ---- cosmético: CSS que esconde as caixas de anúncio que sobram nas páginas
+    # Inserir uma folha de estilo obriga o navegador a refazer o estilo e o layout da página
+    # inteira, e o custo cresce com o tamanho dela (centenas de ms numa página grande, mesmo com
+    # uma regra só). Por isso o CSS entra uma vez, no instante em que o documento nasce, ainda
+    # vazio: um script do perfil traz as regras e monta a folha do site ali mesmo, sem ida e volta
+    # ao navegador. As regras genéricas vão como lista; as de cada site, numa string só, onde o
+    # script procura o domínio atual sem interpretar o resto.
+    def _prefs_changed(self):
+        key = (self._store.adblockEnabled, tuple(self._store.adblockAllow))
+        if key != self._script_key:
+            self._script_key = key
+            self._script_stale()
+
+    def _script_stale(self):
+        if self._script is not None:
+            self._script = None
+            self.cosmeticScriptChanged.emit()
+
+    @Slot(result=str)
+    def cosmeticScript(self):
+        if self._script is None:
+            self._script = self._build_script()
+        return self._script
+
+    def _build_script(self):
+        if not self._store.adblockEnabled:
+            return "/* Konstela: bloqueador desligado */"
+        ok = cosmetic_selector_ok
+        sep = ("\u0001", "\u0002", "\u0003")
+
+        def blob(table):
+            # "\1dominio\2seletor\3seletor\1dominio…": achar um domínio é um indexOf
+            parts = [""]
+            for host, sels in table.items():
+                good = [x for x in sels if ok(x) and not any(c in x for c in sep)]
+                if good and not any(c in host for c in sep):
+                    parts.append(host + "\u0002" + "\u0003".join(good))
+            return "\u0001".join(parts) + "\u0001"
+
         u = self._user
-        uexc = set().union(*(u["cosmeticExcept"].get(h, set()) for h in sufs))
-        sels.extend(x for x in u["generic"] if x not in uexc)
-        for h in sufs:
-            sels.extend(x for x in u["cosmetic"].get(h, ()) if x not in uexc)
-        sels = [x for x in sels if x not in uexc and cosmetic_selector_ok(x)]      # também barra caches antigos
-        # Blocos pequenos: um seletor inválido só anula o próprio bloco, não a folha toda
-        css = "\n".join(",".join(sels[i:i + 50]) + "{display:none!important}"
-                        for i in range(0, len(sels), 50))
-        if len(self._css_cache) > 64:
-            self._css_cache.clear()
-        self._css_cache[host] = css
-        return css
+        data = {
+            "g": [x for x in self._generic if ok(x)],
+            "ge": {k: sorted(v) for k, v in self._generic_except.items()},
+            "x": {k: list(v) for k, v in self._cosmetic_except.items()},
+            "ug": [x for x in u["generic"] if ok(x)],
+            "ux": {k: list(v) for k, v in u["cosmeticExcept"].items()},
+            "allow": list(self._store.adblockAllow),
+        }
+        # JSON.parse de uma string é bem mais rápido que um literal JavaScript do mesmo tamanho
+        return COSMETIC_SCRIPT.replace("@DATA@", json.dumps(json.dumps(data, ensure_ascii=False))) \
+            .replace("@SITES@", json.dumps(blob(self._cosmetic), ensure_ascii=False)) \
+            .replace("@USERSITES@", json.dumps(blob(u["cosmetic"]), ensure_ascii=False))
 
     # ---- estado para o QML
     @Property(str, notify=statsChanged)
@@ -4266,7 +4336,9 @@ class ResourceMonitor(QObject):
             if ratio < (self.CRITICAL if self._pressure == 2 else self.LOW) + self.MARGIN:
                 level = self._pressure
         self._ticks += 1
-        if self._ticks % 3 == 1:            # uso do próprio Konstela: a cada 15 s
+        # Uso do próprio Konstela (lê o mapa de memória de todos os processos): a cada 15 s, e só
+        # enquanto alguém mostra o número (Configurações → Desempenho pede com refresh())
+        if self._ticks % 3 == 1 and time.monotonic() < getattr(self, "_watch_until", 0):
             self._mine = self._konstela_rss()
         # Memória começando a apertar: confere a cada 2 s (com folga, a cada 5 s)
         self._timer.setInterval(2000 if ratio < self.LOW + self.MARGIN or some > 1 else 5000)
@@ -4312,6 +4384,7 @@ class ResourceMonitor(QObject):
 
     @Slot()
     def refresh(self):
+        self._watch_until = time.monotonic() + 40
         self._mine = self._konstela_rss()
         self._ticks = 1
         self.changed.emit()
@@ -4352,6 +4425,40 @@ class ResourceMonitor(QObject):
             return int(fields[11]) + int(fields[12])           # utime + stime
         except (OSError, ValueError, IndexError):
             return None
+
+    # ---- escolha de abas (Main.qml, manageTabs)
+    @Slot(result=float)
+    def cpuPressure(self):
+        """% do tempo, nos últimos 10 s, em que programas esperaram por processador (PSI do kernel).
+        Acima de ~10% o computador está disputando CPU: abas de fundo gulosas congelam mais cedo."""
+        found = self._psi("/proc/pressure/cpu")
+        return found[0] if found else 0.0
+
+    def _wanted(self, pids):
+        mine = CaptureMonitor._descendants()
+        return {int(p) for p in pids if isinstance(p, (int, float)) and int(p) in mine}
+
+    @Slot("QVariantList", result="QVariantMap")
+    def cpuOf(self, pids):
+        """Processador (% de um núcleo desde a última consulta) dos processos de aba pedidos. Só lê
+        /proc/<pid>/stat, que é barato; o gerenciador de tarefas tem a própria contagem."""
+        now, hz = time.monotonic(), os.sysconf("SC_CLK_TCK")
+        prev = getattr(self, "_tab_cpu_prev", {})
+        cur, out = {}, {}
+        for pid in self._wanted(pids):
+            ticks = self._proc_ticks(pid)
+            if ticks is None:
+                continue
+            cur[pid] = (ticks, now)
+            if pid in prev and now > prev[pid][1]:
+                out[str(pid)] = round(max(0.0, (ticks - prev[pid][0]) / hz / (now - prev[pid][1]) * 100), 1)
+        self._tab_cpu_prev = cur
+        return out
+
+    @Slot("QVariantList", result="QVariantMap")
+    def memOf(self, pids):
+        """Memória (MB, PSS) dos processos de aba pedidos, para descarregar primeiro o que mais libera."""
+        return {str(pid): self._proc_mem(pid) // 2**20 for pid in self._wanted(pids)}
 
     @Slot("QVariantList", result="QVariantMap")
     def processStats(self, pids):
@@ -4877,8 +4984,13 @@ class Windows(QObject):
     @Slot(QObject, "QVariantList", int, "QVariantList")
     def update(self, win, urls, current, titles):
         pairs = [(u, t if isinstance(t, str) else "") for u, t in zip(urls, list(titles) + [""] * len(urls)) if u]
-        self._snap[win] = {"urls": [u for u, _ in pairs], "titles": [t[:300] for _, t in pairs],
-                           "current": current, "activity": self._activity_of.get(win, "")}
+        snap = {"urls": [u for u, _ in pairs], "titles": [t[:300] for _, t in pairs],
+                "current": current, "activity": self._activity_of.get(win, "")}
+        # A janela manda o estado a cada 3 s; só grava quando algo mudou (num HD, cada gravação
+        # é um acesso ao disco; parado, o arquivo não era tocado de verdade 28 mil vezes por dia)
+        if self._snap.get(win) == snap:
+            return
+        self._snap[win] = snap
         self._save_timer.start()
 
     def _open_restored(self, w, win=None):
@@ -4912,8 +5024,12 @@ class Windows(QObject):
         c = store.clearOnExit
         windows = [] if (c.get("enabled") and c.get("history")) else \
             [v for v in self._snap.values() if v["urls"]] + self._other
+        text = json.dumps({"windows": windows})
+        if text == getattr(self, "_session_written", None):
+            return
         try:
-            write_private(self._session_file, json.dumps({"windows": windows}))
+            write_private(self._session_file, text)
+            self._session_written = text
         except OSError:
             pass
 
@@ -5409,7 +5525,7 @@ def main():
     engine.setNetworkAccessManagerFactory(engine._nam_factory)
     # Perfis compartilhados por todas as janelas (normal em disco, anônimo em memória)
     pcomp = QQmlComponent(engine, QUrl.fromLocalFile(str(BASE_DIR / "qml" / "Profiles.qml")))
-    profiles = pcomp.createWithInitialProperties({"passwords": passwords, "store": store})
+    profiles = pcomp.createWithInitialProperties({"passwords": passwords, "store": store, "adblock": adblock})
     if profiles is None:
         for e in pcomp.errors():
             print(e.toString(), file=sys.stderr)
