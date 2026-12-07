@@ -185,8 +185,8 @@ Item {
                 FormCard.FormComboBoxDelegate {
                     visible: wavesSwitch.checked
                     text: "Estilo da onda"
-                    description: "Linhas: senoides finas. Gauss: uma curva gaussiana macia que pulsa."
-                    model: ["Linhas", "Gauss"]
+                    description: "Linhas: senoides finas. Gauss: curva gaussiana macia. Partículas: pontos que sobem e pulsam com o som. A cor vem do tema do KDE e muda com graves/agudos."
+                    model: ["Linhas", "Gauss", "Partículas"]
                     currentIndex: view.store ? view.store.audioWaveStyle : 1
                     onActivated: (i) => view.store.setAudioWaveStyle(i)
                 }

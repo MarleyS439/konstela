@@ -274,6 +274,7 @@ Rectangle {
                     anchors.bottomMargin: 0
                     visible: strip.audioWaves && tabItem.audible && !tabItem.muted && tabItem.page
                     level: tabItem.page ? tabItem.page.audioLevel : 0
+                    tone: tabItem.page ? tabItem.page.audioTone : 0
                     style: strip.audioWaveStyle
                     opacity: tabItem.current ? 0.95 : 0.7
                 }

@@ -11,6 +11,7 @@ Item {
     id: wave
 
     property real level: 0           // 0..1, alimentado de fora (já vem pulsante da página)
+    property real tone: 0            // 0 = grave, 1 = agudo (desloca a cor)
     property int style: 0            // 0 = linhas, 1 = gauss
     property bool animating: visible  // só gasta quadros quando aparece
     readonly property color colorA: Kirigami.Theme.highlightColor
@@ -35,6 +36,7 @@ Item {
         property real time: clock.elapsedTime
         property real level: wave.level
         property real style: wave.style
+        property real tone: wave.tone
         property color colorA: wave.colorA
         property color colorB: wave.colorB
 

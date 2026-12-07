@@ -1086,14 +1086,16 @@ class Store(QObject):
         self._save_settings()
         self.prefsChanged.emit()
 
-    # Estilo da onda: 0 = linhas, 1 = gauss (curva gaussiana). Padrão gauss.
+    # Estilo da onda: 0 = linhas, 1 = gauss, 2 = partículas. Padrão gauss.
     @Property(int, notify=prefsChanged)
     def audioWaveStyle(self):
-        return 1 if int(self._settings.get("audioWaveStyle", 1)) else 0
+        v = int(self._settings.get("audioWaveStyle", 1))
+        return v if 0 <= v <= 2 else 1
 
     @Slot(int)
     def setAudioWaveStyle(self, style):
-        self._settings["audioWaveStyle"] = 1 if int(style) else 0
+        v = int(style)
+        self._settings["audioWaveStyle"] = v if 0 <= v <= 2 else 1
         self._save_settings()
         self.prefsChanged.emit()
 

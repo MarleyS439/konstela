@@ -2,7 +2,7 @@
 Type=Application
 Name=Konstela (sem isolamento)
 GenericName=Navegador Web
-Comment=Abre o Konstela SEM a sandbox bwrap (por sua conta e risco; o tema segue o KDE ao vivo)
+Comment=Sem o isolamento bwrap: menos proteção se um site explorar o navegador. Útil se algo não funcionar na sandbox; o tema segue o KDE ao vivo.
 Exec=env KONSTELA_NO_SANDBOX=1 /usr/bin/python3 -I "@DIR@/sandbox.py" -- %U
 Icon=konstela
 Terminal=false
