@@ -1076,7 +1076,10 @@ class Store(QObject):
         self.prefsChanged.emit()
 
     # ---- desempenho: abas paradas em repouso
-    RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 60, "avoidAv1": True, "compress": True}
+    # discardMinutes 0 = só tira abas da memória quando ela aperta de verdade (pressão/PSI), nunca por
+    # relógio. Congelar (freezeMinutes) continua: pausa a CPU sem recarregar. Assim o navegador cuida
+    # da memória sozinho sem derrubar a máquina e sem ficar recarregando abas à toa.
+    RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 0, "avoidAv1": True, "compress": True}
 
     @Property("QVariantMap", notify=prefsChanged)
     def resourcePrefs(self):

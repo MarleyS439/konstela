@@ -836,7 +836,7 @@ Item {
                 FormCard.FormDelegateSeparator {}
                 FormCard.FormComboBoxDelegate {
                     text: "Tirar da memória depois de"
-                    description: "A aba recarrega quando você voltar para ela. Com memória apertada, isso acontece antes."
+                    description: "A aba recarrega quando você voltar para ela. O padrão é só quando a memória aperta de verdade: até lá as abas paradas ficam congeladas (sem processador) e comprimidas, sem recarregar à toa."
                     enabled: perfPage.prefs.enabled === true
                     model: ["30 minutos", "1 hora", "3 horas", "Só quando faltar memória"]
                     currentIndex: Math.max(0, perfPage.discardOptions.indexOf(perfPage.prefs.discardMinutes))
