@@ -52,7 +52,7 @@ Rectangle {
         QQC2.ToolButton {
             Layout.fillWidth: true
             flat: true
-            icon.name: strip.collapsed ? "sidebar-expand-left" : "sidebar-collapse-left"
+            icon.name: strip.collapsed ? "arrow-right-double" : "arrow-left-double"
             text: strip.expanded ? (strip.collapsed ? "Fixar painel" : "Recolher") : ""
             display: strip.expanded ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
             onClicked: strip.collapseToggled()
