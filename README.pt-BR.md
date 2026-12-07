@@ -86,10 +86,10 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
 Baixe o pacote e o `SHA256SUMS` da [versão mais recente](https://github.com/MarleyS439/konstela/releases/latest), confira e instale:
 
 ```bash
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.21/konstela-1.0.21-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.21/SHA256SUMS
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.22/konstela-1.0.22-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.22/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.21-1-any.pkg.tar.zst
+sudo pacman -U konstela-1.0.22-1-any.pkg.tar.zst
 ```
 
 O pacote é gerado pelo GitHub Actions a partir do código da tag, com o [`packaging/PKGBUILD`](packaging/PKGBUILD); as dependências vêm dos repositórios oficiais.

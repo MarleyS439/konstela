@@ -173,12 +173,6 @@ Item {
                     checked: view.store ? view.store.forceDark : false
                     onToggled: view.store.setForceDark(checked)
                 }
-                FormCard.FormSwitchDelegate {
-                    text: "Pulso na busca da nova aba"
-                    description: "Depois de alguns segundos parado na página inicial, a caixa de busca pulsa na cor de destaque. Some ao mexer o mouse ou digitar."
-                    checked: view.store ? view.store.idleSky : true
-                    onToggled: view.store.setIdleSky(checked)
-                }
             }
 
             FormCard.FormHeader { title: "Janelas" }
