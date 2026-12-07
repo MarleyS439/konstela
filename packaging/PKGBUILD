@@ -1,6 +1,6 @@
 # Maintainer: MarleyS439 <https://github.com/MarleyS439>
 pkgname=konstela
-pkgver=1.0.11
+pkgver=1.0.12
 pkgrel=1
 pkgdesc="Private, sandboxed web browser for KDE Plasma (Qt WebEngine / Kirigami)"
 arch=('any')

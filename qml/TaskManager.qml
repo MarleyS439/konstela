@@ -30,6 +30,13 @@ Kirigami.Dialog {
         Kirigami.Action { text: "Fechar"; icon.name: "dialog-close"; onTriggered: dialog.close() }
     ]
 
+    // Colunas de largura fixa, as mesmas no cabeçalho e nas linhas (nada estica com o conteúdo)
+    readonly property real colMem: Kirigami.Units.gridUnit * 5
+    readonly property real colCpu: Kirigami.Units.gridUnit * 3.5
+    readonly property real colActions: actionProbe.implicitWidth * 3
+    readonly property real colIcon: Kirigami.Units.iconSizes.small
+    readonly property real colSpacing: Kirigami.Units.largeSpacing
+
     readonly property var stateText: ({
         active: "", frozen: "Em repouso", discarded: "Fora da memória", pending: "Ainda não carregada"
     })
@@ -58,20 +65,13 @@ Kirigami.Dialog {
     Timer { id: ticker; interval: 2000; repeat: true; onTriggered: dialog.refresh() }
     Timer { id: later; interval: 1500; onTriggered: dialog.refresh() }
 
+    // (o diálogo dá a largura ao primeiro filho do conteúdo: este layout tem de ser o único)
     ColumnLayout {
         spacing: 0
 
-        // Cabeçalho das colunas
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.largeSpacing
-            Layout.bottomMargin: Kirigami.Units.smallSpacing
-            QQC2.Label { text: "Aba"; Layout.fillWidth: true; font.bold: true }
-            QQC2.Label { text: "Memória"; font.bold: true; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: Kirigami.Units.gridUnit * 5 }
-            QQC2.Label { text: "CPU"; font.bold: true; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
-            Item { Layout.preferredWidth: Kirigami.Units.gridUnit * 6 }
-        }
-        Kirigami.Separator { Layout.fillWidth: true }
+        // Medidas do estilo (invisíveis, fora do layout): largura de um botão e recuo das linhas
+        QQC2.ToolButton { id: actionProbe; visible: false; icon.name: "tab-close"; display: QQC2.AbstractButton.IconOnly }
+        QQC2.ItemDelegate { id: rowProbe; visible: false }
 
         QQC2.ScrollView {
             Layout.fillWidth: true
@@ -81,11 +81,45 @@ Kirigami.Dialog {
                 clip: true
                 model: dialog.rows
                 delegate: row
+                // Cabeçalho dentro da lista: mesmo recuo e mesma barra de rolagem das linhas
+                headerPositioning: ListView.OverlayHeader
+                header: QQC2.Control {
+                    z: 2
+                    width: list.width
+                    leftPadding: rowProbe.leftPadding
+                    rightPadding: rowProbe.rightPadding
+                    topPadding: Kirigami.Units.largeSpacing
+                    bottomPadding: Kirigami.Units.smallSpacing
+                    background: Rectangle {
+                        color: Kirigami.Theme.backgroundColor
+                        Kirigami.Separator { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
+                    }
+                    contentItem: RowLayout {
+                        spacing: dialog.colSpacing
+                        QQC2.Label {
+                            text: "Aba"; font.bold: true; Layout.fillWidth: true
+                            Layout.leftMargin: dialog.colIcon + dialog.colSpacing      // alinhado ao título, depois do ícone
+                        }
+                        QQC2.Label {
+                            text: "Memória"; font.bold: true; horizontalAlignment: Text.AlignRight
+                            Layout.preferredWidth: dialog.colMem; Layout.minimumWidth: dialog.colMem; Layout.maximumWidth: dialog.colMem
+                        }
+                        QQC2.Label {
+                            text: "CPU"; font.bold: true; horizontalAlignment: Text.AlignRight
+                            Layout.preferredWidth: dialog.colCpu; Layout.minimumWidth: dialog.colCpu; Layout.maximumWidth: dialog.colCpu
+                        }
+                        Item { Layout.preferredWidth: dialog.colActions; Layout.minimumWidth: dialog.colActions }
+                    }
+                }
             }
         }
         Kirigami.Separator { Layout.fillWidth: true }
         QQC2.Label {
+            // Largura preferida 0 + fillWidth: o texto quebra na largura do diálogo. Sem isso, a
+            // largura do texto numa linha só esticava o layout para fora do diálogo e as colunas
+            // Memória e CPU (alinhadas à direita) ficavam cortadas.
             Layout.fillWidth: true
+            Layout.preferredWidth: 0
             Layout.margins: Kirigami.Units.largeSpacing
             wrapMode: Text.WordWrap
             opacity: 0.8
@@ -107,12 +141,12 @@ Kirigami.Dialog {
             hoverEnabled: true
             onClicked: if (!fixed) { dialog.windows.tabCommand(r.id, "show"); dialog.close() }
             contentItem: RowLayout {
-                spacing: Kirigami.Units.smallSpacing
+                spacing: dialog.colSpacing
                 Kirigami.Icon {
                     source: d.fixed ? "konstela" : d.r.incognito ? "view-private" : d.r.audible ? "audio-volume-high" : "tab-new"
                     fallback: "applications-internet"
-                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    Layout.preferredWidth: dialog.colIcon
+                    Layout.preferredHeight: dialog.colIcon
                     opacity: d.idle ? 0.5 : 1
                 }
                 ColumnLayout {
@@ -144,19 +178,23 @@ Kirigami.Dialog {
                 QQC2.Label {
                     text: d.r.mb > 0 ? d.r.mb + " MB" : "—"
                     horizontalAlignment: Text.AlignRight
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 5
+                    Layout.preferredWidth: dialog.colMem; Layout.minimumWidth: dialog.colMem; Layout.maximumWidth: dialog.colMem
                     color: d.r.mb > 400 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     text: d.r.mb > 0 || d.fixed ? Math.round(d.r.cpu) + "%" : "—"
                     horizontalAlignment: Text.AlignRight
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 3
+                    Layout.preferredWidth: dialog.colCpu; Layout.minimumWidth: dialog.colCpu; Layout.maximumWidth: dialog.colCpu
                     color: d.r.cpu > 50 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                 }
+                // Sempre ocupa a coluna (vazia na linha do motor): as outras colunas não andam
                 RowLayout {
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+                    Layout.preferredWidth: dialog.colActions
+                    Layout.minimumWidth: dialog.colActions
+                    Layout.maximumWidth: dialog.colActions
                     spacing: 0
-                    visible: !d.fixed
+                    opacity: d.fixed ? 0 : 1
+                    enabled: !d.fixed
                     QQC2.ToolButton {
                         icon.name: "go-jump"
                         display: QQC2.AbstractButton.IconOnly
