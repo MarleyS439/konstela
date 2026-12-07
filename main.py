@@ -1075,6 +1075,17 @@ class Store(QObject):
         self._save_settings()
         self.prefsChanged.emit()
 
+    # ---- onda de áudio atrás da barra de endereço (reage ao nível da saída de áudio da página)
+    @Property(bool, notify=prefsChanged)
+    def audioWaves(self):
+        return self._settings.get("audioWaves", False) is True
+
+    @Slot(bool)
+    def setAudioWaves(self, on):
+        self._settings["audioWaves"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
     # ---- desempenho: abas paradas em repouso
     # discardMinutes 0 = só tira abas da memória quando ela aperta de verdade (pressão/PSI), nunca por
     # relógio. Congelar (freezeMinutes) continua: pausa a CPU sem recarregar. Assim o navegador cuida

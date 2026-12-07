@@ -173,6 +173,13 @@ Item {
                     checked: view.store ? view.store.forceDark : false
                     onToggled: view.store.setForceDark(checked)
                 }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: "Onda de áudio na barra de endereço"
+                    description: "Uma onda discreta atrás da barra reage ao som que está tocando. Só anima com áudio e a janela em foco. Mídia protegida (ex.: Spotify) ou de outro site sem CORS mostra só o repouso."
+                    checked: view.store ? view.store.audioWaves : false
+                    onToggled: view.store.setAudioWaves(checked)
+                }
             }
 
             FormCard.FormHeader { title: "Janelas" }

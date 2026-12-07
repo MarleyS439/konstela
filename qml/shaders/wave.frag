@@ -1,0 +1,43 @@
+#version 440
+
+// Onda reativa ao nível da saída de áudio (atrás da barra de endereço).
+// uniforms custom (time, level, colorA, colorB) são preenchidos pelo ShaderEffect por nome.
+layout(location = 0) in vec2 qt_TexCoord0;
+layout(location = 0) out vec4 fragColor;
+layout(std140, binding = 0) uniform buf {
+    mat4 qt_Matrix;
+    float qt_Opacity;
+    float time;      // segundos, sempre correndo (dá o movimento)
+    float level;     // 0..1 nível de áudio (dá a amplitude)
+    vec4 colorA;     // cor de destaque
+    vec4 colorB;     // cor secundária
+};
+
+void main() {
+    vec2 uv = qt_TexCoord0;
+    float t = time;
+    float lvl = clamp(level, 0.0, 1.0);
+
+    // Amplitude: uma base pequena (sempre viva de leve) + reação ao áudio.
+    float amp = 0.05 + lvl * 0.40;
+
+    // Três linhas senoidais com frequências/velocidades diferentes, centradas na vertical.
+    float line1 = 0.5 + sin(uv.x * 11.0 + t * 2.0) * amp * (0.45 + 0.55 * lvl);
+    float line2 = 0.5 + sin(uv.x * 7.5 - t * 1.3 + 1.0) * amp * 0.8;
+    float line3 = 0.5 + sin(uv.x * 16.0 + t * 2.7 + 2.0) * amp * 0.6;
+
+    // Brilho: perto da linha acende, com queda suave (glow).
+    float g1 = smoothstep(0.07, 0.0, abs(uv.y - line1));
+    float g2 = smoothstep(0.055, 0.0, abs(uv.y - line2));
+    float g3 = smoothstep(0.045, 0.0, abs(uv.y - line3));
+
+    vec3 c = colorA.rgb * (g1 + 0.6 * g3) + colorB.rgb * g2;
+    float alpha = g1 + g2 * 0.8 + g3 * 0.6;
+
+    // Some quando não há som; nunca ofusca a barra.
+    alpha *= (0.22 + 0.78 * lvl);
+    alpha = clamp(alpha, 0.0, 1.0) * qt_Opacity * 0.85;
+
+    // Qt Quick usa alfa pré-multiplicado.
+    fragColor = vec4(c * alpha, alpha);
+}

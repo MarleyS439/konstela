@@ -1041,6 +1041,20 @@ Kirigami.ApplicationWindow {
                 topPadding: Kirigami.Units.smallSpacing
                 bottomPadding: Kirigami.Units.smallSpacing
 
+                // Fundo da barra + onda de áudio atrás dos controles (opt-in). A barra de endereço e os
+                // botões ficam por cima; a onda reage ao nível da saída de áudio da aba aberta.
+                background: Item {
+                    Rectangle { anchors.fill: parent; color: Kirigami.Theme.backgroundColor }
+                    AudioWave {
+                        anchors.fill: parent
+                        anchors.topMargin: 1
+                        anchors.bottomMargin: 1
+                        visible: !!(root.store && root.store.audioWaves) && !root.webFullScreen
+                        level: root.currentTab ? root.currentTab.audioLevel : 0
+                    }
+                    Kirigami.Separator { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } }
+                }
+
                 RowLayout {
                     anchors.fill: parent
                     spacing: Kirigami.Units.smallSpacing
@@ -1654,6 +1668,9 @@ Kirigami.ApplicationWindow {
                             security: root.security
                             adblock: root.adblock
                             incognito: model.incognito
+                            // Onda de áudio: só a aba aberta, com a janela em foco e as waves ligadas, mede o nível.
+                            waveActive: !!(root.store && root.store.audioWaves) && index === root.currentIndex
+                                        && Window.active && !root.webFullScreen
                             onOpenInNewTabRequested: (target) => root.newTab(target, true, model.incognito)
                             profile: model.incognito ? root.incognitoProfile : root.browserProfile
                             initialUrl: model.initialUrl

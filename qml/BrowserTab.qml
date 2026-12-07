@@ -274,6 +274,13 @@ Item {
     property bool hasMedia: false
     property var media: ({})       // {count, playing, title, artist, art, time, duration}
 
+    // Nível da saída de áudio (0..1) para a onda atrás da barra de endereço. Medido DENTRO da página
+    // pela Web Audio, ligada ao próprio elemento que toca — é a saída real do que você ouve (vale
+    // até para DRM? não: mídia protegida/cross-origin sem CORS fica zerada, e a onda mostra o repouso).
+    property real audioLevel: 0
+    property bool waveActive: false        // Main liga quando: waves ligadas + é a aba aberta + janela em foco
+    onWaveActiveChanged: { waveSetup(waveActive); if (!waveActive) audioLevel = 0 }
+
     // srcObject entra na conta: chamadas WebRTC (WhatsApp, Meet…) usam MediaStream sem src — sem
     // isto o botão de mídia pisca (some e volta) conforme o áudio da voz vai e vem na chamada.
     readonly property string mediaStateJs: "(function(){const m=[...document.querySelectorAll('video,audio')].filter(e=>e.currentSrc||e.src||e.srcObject);"
@@ -342,6 +349,41 @@ Item {
             + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.loop=" + (on ? "true" : "false") + "})()",
             r => refreshMedia())
     }
+
+    // Liga/desliga o medidor de nível de áudio da página. Trava de origem (safe): só liga a Web Audio
+    // em elementos do mesmo site, com CORS, ou MSE/blob/WebRTC — nunca em mídia cross-origin crua, que
+    // a Web Audio silenciaria. Assim ligar a onda JAMAIS deixa um site sem som. Roda no sandbox do
+    // renderizador e não grava áudio do sistema. Idempotente: define o controlador uma vez só.
+    function waveSetup(on) {
+        if (isBlank) return
+        web.runJavaScript("(function(on){try{var L=location.origin;"
+            + "function safe(e){try{if(e.crossOrigin==='anonymous'||e.crossOrigin==='use-credentials')return true;"
+            + "var s=e.currentSrc||e.src||'';if(!s)return !!e.srcObject;"
+            + "if(/^(blob:|data:|mediasource:)/i.test(s))return true;"
+            + "try{return new URL(s,L).origin===L;}catch(_){return false;}}catch(_){return false;}}"
+            + "if(!window.__kWave){var AC=window.AudioContext||window.webkitAudioContext;"
+            + "var W={on:false,loop:false,ac:null,nodes:[],hooked:(window.WeakSet?new WeakSet():null),level:0};"
+            + "W.ensure=function(){if(AC){if(!W.ac)W.ac=new AC();if(W.ac.state==='suspended')W.ac.resume().catch(function(){});}return W.ac;};"
+            + "W.hook=function(e){if(!AC||!W.hooked||W.hooked.has(e)||!safe(e))return;try{W.ensure();"
+            + "var s=W.ac.createMediaElementSource(e);var a=W.ac.createAnalyser();a.fftSize=256;a.smoothingTimeConstant=0.5;"
+            + "s.connect(a);a.connect(W.ac.destination);W.hooked.add(e);W.nodes.push({a:a,b:new Uint8Array(a.fftSize),e:e});}"
+            + "catch(_){if(W.hooked)W.hooked.add(e);}};"
+            + "W.tick=function(){if(!W.on){W.level=0;W.loop=false;return;}"
+            + "var pl=[].slice.call(document.querySelectorAll('video,audio')).filter(function(e){return !e.paused&&!e.muted&&e.volume>0&&e.readyState>0;});"
+            + "if(pl.length){W.ensure();pl.forEach(W.hook);}var pk=0;"
+            + "for(var i=0;i<W.nodes.length;i++){var n=W.nodes[i];if(n.e.paused||n.e.muted)continue;"
+            + "n.a.getByteTimeDomainData(n.b);var mx=0;for(var j=0;j<n.b.length;j++){var v=Math.abs(n.b[j]-128)/128;if(v>mx)mx=v;}if(mx>pk)pk=mx;}"
+            + "W.level=pk>W.level?pk:(W.level*0.82+pk*0.18);requestAnimationFrame(W.tick);};"
+            + "W.start=function(){if(!W.loop){W.loop=true;requestAnimationFrame(W.tick);}};window.__kWave=W;}"
+            + "window.__kWave.on=!!on;if(on)window.__kWave.start();}catch(_){}})(" + (on ? "true" : "false") + ")")
+    }
+    // Lê o nível medido na página (~18x/s) só enquanto a onda está ativa na aba aberta e em foco.
+    Timer {
+        interval: 55; repeat: true; running: tab.waveActive && !tab.isBlank
+        onTriggered: web.runJavaScript("window.__kWave?window.__kWave.level:0",
+            r => tab.audioLevel = (typeof r === "number" && isFinite(r)) ? Math.max(0, Math.min(1, r)) : 0)
+    }
+
     Connections {
         target: web
         function onRecentlyAudibleChanged() {
