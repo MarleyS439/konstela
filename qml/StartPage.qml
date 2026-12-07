@@ -225,21 +225,36 @@ Rectangle {
                 border.color: search.activeFocus ? Kirigami.Theme.focusColor : Qt.alpha(Kirigami.Theme.textColor, 0.2)
                 Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
 
-                // Halo leve que respira com a constelação (atrás da caixa)
-                Kirigami.ShadowedRectangle {
+                // Halo que respira com a constelação: brilho difuso e um anel na cor de destaque,
+                // que crescem e acendem juntos (atrás da caixa, só quando a página está parada)
+                Item {
+                    id: halo
                     z: -1
                     anchors.fill: parent
-                    radius: parent.radius
-                    color: parent.color
                     opacity: sky.opacity
                     visible: sky.visible
-                    shadow.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.45)
-                    shadow.size: Kirigami.Units.gridUnit * 0.6
-                    SequentialAnimation on shadow.size {
+                    property real breath: 0          // 0 a 1
+                    SequentialAnimation on breath {
                         running: sky.running
                         loops: Animation.Infinite
-                        NumberAnimation { to: Kirigami.Units.gridUnit * 1.4; duration: 2000; easing.type: Easing.InOutSine }
-                        NumberAnimation { to: Kirigami.Units.gridUnit * 0.6; duration: 2000; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 1; duration: 2000; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 0; duration: 2000; easing.type: Easing.InOutSine }
+                    }
+                    Kirigami.ShadowedRectangle {
+                        anchors.fill: parent
+                        radius: searchBox.radius
+                        color: searchBox.color
+                        shadow.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.55 + 0.45 * halo.breath)
+                        shadow.size: Kirigami.Units.gridUnit * (0.9 + 1.3 * halo.breath)
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -Kirigami.Units.smallSpacing
+                        radius: searchBox.radius + Kirigami.Units.smallSpacing
+                        color: "transparent"
+                        border.width: 3
+                        border.color: Kirigami.Theme.highlightColor
+                        opacity: 0.4 + 0.6 * halo.breath
                     }
                 }
 

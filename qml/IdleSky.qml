@@ -22,7 +22,7 @@ Item {
         while (out.length < 18) {
             const x = 0.04 + rnd() * 0.92, y = 0.05 + rnd() * 0.9
             if (x > 0.26 && x < 0.74 && y < 0.78) continue
-            out.push({ x: x, y: y, size: 2 + Math.round(rnd() * 2), time: 2400 + Math.round(rnd() * 1800), delay: Math.round(rnd() * 2400) })
+            out.push({ x: x, y: y, size: 3 + Math.round(rnd() * 2), time: 2400 + Math.round(rnd() * 1800), delay: Math.round(rnd() * 2400) })
         }
         return out
     }
@@ -56,16 +56,16 @@ Item {
             x: p.x * sky.width
             y: p.y * sky.height
             width: Math.hypot(dx, dy)
-            height: 1
+            height: 1.5
             transformOrigin: Item.Left
             rotation: Math.atan2(dy, dx) * 180 / Math.PI
             color: sky.accent
-            opacity: 0.1
+            opacity: 0.25
             function flash() { spark.restart() }
             SequentialAnimation {
                 id: spark
-                NumberAnimation { target: line; property: "opacity"; to: 0.5; duration: 900; easing.type: Easing.OutSine }
-                NumberAnimation { target: line; property: "opacity"; to: 0.1; duration: 1600; easing.type: Easing.InOutSine }
+                NumberAnimation { target: line; property: "opacity"; to: 0.85; duration: 900; easing.type: Easing.OutSine }
+                NumberAnimation { target: line; property: "opacity"; to: 0.25; duration: 1600; easing.type: Easing.InOutSine }
             }
         }
     }
@@ -87,11 +87,11 @@ Item {
             y: modelData.y * sky.height - height / 2
             width: r * 6
             height: width
-            opacity: 0.3
+            opacity: 0.45
             Rectangle {
                 anchors.centerIn: parent
                 width: parent.width; height: width; radius: width / 2
-                color: Qt.alpha(sky.accent, 0.18)
+                color: Qt.alpha(sky.accent, 0.3)
             }
             Rectangle {
                 anchors.centerIn: parent
@@ -102,8 +102,8 @@ Item {
                 running: sky.running
                 loops: Animation.Infinite
                 PauseAnimation { duration: star.modelData.delay }
-                NumberAnimation { to: 0.9; duration: star.modelData.time / 2; easing.type: Easing.InOutSine }
-                NumberAnimation { to: 0.3; duration: star.modelData.time / 2; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 1; duration: star.modelData.time / 2; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0.45; duration: star.modelData.time / 2; easing.type: Easing.InOutSine }
             }
         }
     }
