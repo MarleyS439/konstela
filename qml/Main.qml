@@ -191,8 +191,61 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // Fechar uma janela com várias abas: pergunta antes (como o Konsole e o Dolphin), a menos
+    // que a pessoa tenha desligado a pergunta ou a sessão do Plasma esteja terminando
+    property bool closeConfirmed: false
+    function openTabCount() {
+        let n = 0
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabRepeater.itemAt(i)
+            if (t && !t.isBlank) n++
+        }
+        return n
+    }
+    Kirigami.PromptDialog {
+        id: closeConfirm
+        parent: root.overlay
+        property int count: 0
+        title: "Fechar " + count + " abas?"
+        subtitle: root.incognitoWindow
+            ? "Esta janela anônima tem " + count + " abas abertas. Ao fechar, os dados desta sessão anônima são apagados."
+            : "Esta janela tem " + count + " abas abertas."
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: "Fechar abas"
+                icon.name: "tab-close"
+                onTriggered: {
+                    if (dontAsk.checked) root.store.setConfirmCloseTabs(false)
+                    root.closeConfirmed = true
+                    closeConfirm.close()
+                    root.close()
+                }
+            },
+            Kirigami.Action {
+                text: "Cancelar"
+                icon.name: "dialog-cancel"
+                onTriggered: closeConfirm.close()
+            }
+        ]
+        QQC2.CheckBox {
+            id: dontAsk
+            text: "Não perguntar de novo"
+        }
+        onOpened: dontAsk.checked = false
+    }
+
     // Fechar a janela: libera as abas (e a contagem de abas anônimas) e avisa o main.py
-    onClosing: {
+    onClosing: (close) => {
+        if (!closeConfirmed && store.confirmCloseTabs && !windows.isEnding()) {
+            const n = openTabCount()
+            if (n > 1) {
+                close.accepted = false
+                closeConfirm.count = n
+                if (!closeConfirm.opened) closeConfirm.open()
+                return
+            }
+        }
         saveSession()
         devPanel.close()
         for (let i = 0; i < tabs.count; i++)
@@ -621,7 +674,17 @@ Kirigami.ApplicationWindow {
         sourceComponent: Component { MasterPasswordDialog { passwords: root.passwords } }
     }
     function masterItem() { masterLoader.active = true; return masterLoader.item }
-    function askMasterPassword(mode) { masterItem().ask(mode) }
+    // Onde abrir um diálogo: na janela de configurações, se é ela que está na frente (senão o
+    // diálogo nasceria aqui, atrás dela), ou nesta janela
+    function dialogHost() {
+        const cfg = settingsView.configWindow
+        return cfg && cfg.visible && cfg.active ? cfg.overlay : root.overlay
+    }
+    function askMasterPassword(mode) {
+        const d = masterItem()
+        d.parent = dialogHost()
+        d.ask(mode)
+    }
     function openClearDialog() { clearItem().open() }
 
     QrDialog { id: qrDialog }
@@ -774,7 +837,14 @@ Kirigami.ApplicationWindow {
 
     Connections {
         target: root.passwords
-        function onUnlockRequested() { if (!masterLoader.item || !masterLoader.item.opened) root.masterItem().ask() }
+        function onUnlockRequested() {
+            // Todas as janelas recebem o pedido: só a que está na frente abre a caixa (uma só)
+            if (root.windows.dialogOwner() !== root) return
+            if (masterLoader.item && masterLoader.item.opened) return
+            const d = root.masterItem()
+            d.parent = root.dialogHost()
+            d.ask()
+        }
         function onCredentialsReady(requestId, host, creds) {
             if (requestId !== root.loginCheckId || !root.loginCandidate) return
             root.loginCheckId = -1

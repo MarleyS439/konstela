@@ -27,6 +27,9 @@ Item {
     property var compactor: null
     property var sync
     property var appInfo: ({})
+    // Janela própria das configurações (no desktop), para os diálogos abrirem nela
+    readonly property var configWindow: config.configViewItem && config.configViewItem.overlay !== undefined
+                                        ? config.configViewItem : null
 
     function open(moduleId) {
         // Já aberta: o ConfigurationView só traz a janela para a frente; troca a página aqui
@@ -171,6 +174,16 @@ Item {
                     onToggled: view.store.setForceDark(checked)
                 }
             }
+
+            FormCard.FormHeader { title: "Janelas" }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    text: "Confirmar antes de fechar várias abas"
+                    description: "Pergunta antes de fechar uma janela com mais de uma aba aberta"
+                    checked: view.store ? view.store.confirmCloseTabs : true
+                    onToggled: view.store.setConfirmCloseTabs(checked)
+                }
+            }
         }
     }
 
@@ -180,6 +193,9 @@ Item {
         FormCard.FormCardPage {
             id: sp
             readonly property var s: view.sync
+            // Sobreposição da janela onde a página está (a de configurações). O Kirigami.Dialog
+            // abriria por padrão em applicationWindow(), a janela principal: atrás desta.
+            readonly property Item dialogHost: QQC2.Overlay.overlay
             readonly property string st: s ? s.state : "off"
             readonly property var prof: s ? s.profile : ({})
 
@@ -447,6 +463,7 @@ Item {
             }
             Kirigami.PromptDialog {
                 id: restoreConfirm
+                parent: sp.dialogHost
                 title: "Restaurar o backup de " + (backupCard.pending ? backupCard.dateText(backupCard.pending.substring(7, 17)) : "") + "?"
                 subtitle: "Favoritos e senhas voltam a ser exatamente os do backup, neste computador e no Nextcloud "
                           + "(os outros computadores recebem na próxima sincronização). O que foi criado depois some. "
@@ -456,6 +473,7 @@ Item {
             }
             Kirigami.PromptDialog {
                 id: deleteBackupConfirm
+                parent: sp.dialogHost
                 title: "Excluir o backup de " + (backupCard.pending ? backupCard.dateText(backupCard.pending.substring(7, 17)) : "") + "?"
                 subtitle: "O arquivo é apagado do Nextcloud. Isso não pode ser desfeito."
                 standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
@@ -473,6 +491,7 @@ Item {
             }
             Kirigami.PromptDialog {
                 id: disconnectConfirm
+                parent: sp.dialogHost
                 title: "Desconectar do Nextcloud?"
                 subtitle: "A sincronização para neste computador. Nada é apagado."
                 standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel

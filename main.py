@@ -44,7 +44,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.13"
+APP_VERSION = "1.0.14"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -1050,6 +1050,17 @@ class Store(QObject):
     @Slot(bool)
     def setForceDark(self, on):
         self._settings["forceDark"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    # ---- confirmar antes de fechar uma janela com várias abas
+    @Property(bool, notify=prefsChanged)
+    def confirmCloseTabs(self):
+        return self._settings.get("confirmCloseTabs", True) is not False
+
+    @Slot(bool)
+    def setConfirmCloseTabs(self, on):
+        self._settings["confirmCloseTabs"] = bool(on)
         self._save_settings()
         self.prefsChanged.emit()
 
@@ -4980,6 +4991,28 @@ class Windows(QObject):
     def first(self):
         return self._windows[0] if self._windows else None
 
+    # Fim da sessão do Plasma (sair, desligar): as janelas fecham sem perguntar nada,
+    # senão a confirmação de "fechar abas" seguraria o logout
+    ending = False
+
+    @Slot()
+    def sessionEnding(self):
+        Windows.ending = True
+
+    @Slot(result=bool)
+    def isEnding(self):
+        return Windows.ending
+
+    @Slot(result=QObject)
+    def dialogOwner(self):
+        """A janela do Konstela que mostra um diálogo do aplicativo inteiro (senha mestra): a que
+        tem o foco, ou a dona da janela com foco (configurações); sem foco, a primeira. Assim só
+        uma janela abre a caixa, na frente de quem está usando."""
+        w = QGuiApplication.focusWindow()
+        while w is not None and w not in self._windows:
+            w = w.transientParent()
+        return w or self.first()
+
     # ---- sessão
     @Slot(QObject, "QVariantList", int, "QVariantList")
     def update(self, win, urls, current, titles):
@@ -5546,6 +5579,7 @@ def main():
     privacy.security_log = security_log
     security = Security()
     cleaner = DataCleaner(store, profile, passwords, permissions, data_dir)
+    app.commitDataRequest.connect(lambda _manager: windows.sessionEnding())
     app.aboutToQuit.connect(store.flush)            # gravações adiadas do histórico
     app.aboutToQuit.connect(cleaner.on_quit)
     privacy.setupProfile(incognito)
