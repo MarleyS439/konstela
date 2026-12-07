@@ -20,9 +20,9 @@ Rectangle {
     property int audioWaveStyle: 0             // 0 = linhas, 1 = gauss
     readonly property color incognitoColor: "#8e44ad"
 
-    // Recolhido = só favicons. Passar o mouse por cima expande temporariamente (gesto de abrir).
+    // Recolhido = só favicons. Abre/fecha só pelo botão no topo (sem auto-expandir por hover).
     property bool collapsed: false
-    readonly property bool expanded: !collapsed || stripHover.hovered
+    readonly property bool expanded: !collapsed
     readonly property real collapsedWidth: rowHeight + Kirigami.Units.smallSpacing * 2
 
     signal selected(int index)
@@ -35,9 +35,6 @@ Rectangle {
     Kirigami.Theme.colorSet: Kirigami.Theme.Header
     Kirigami.Theme.inherit: false
     color: Kirigami.Theme.backgroundColor
-
-    // Detecta o mouse sobre o painel para expandir quando está recolhido.
-    HoverHandler { id: stripHover }
 
     readonly property int rowHeight: Math.round(Kirigami.Units.gridUnit * 2.1)
 
