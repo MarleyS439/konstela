@@ -233,6 +233,9 @@ Kirigami.ApplicationWindow {
         const wasIncognito = tabs.get(index).incognito
         if (item && !item.isBlank && !wasIncognito)
             closedUrls = closedUrls.concat([item.pageUrl]).slice(-20)
+        // Só a página inicial vazia aberta: Ctrl+W não tem o que fechar (recriar a aba a cada
+        // toque travava a janela à toa)
+        if (tabs.count === 1 && item && item.isBlank && !incognitoWindow && !item.pending) return
         if (tabs.count === 1) {
             // Janela anônima: fechar a última aba fecha a janela (o onClosing desconta a aba e,
             // se for a última anônima de todas, a sessão é destruída). Abrir uma aba vazia aqui

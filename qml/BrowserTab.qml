@@ -566,12 +566,33 @@ Item {
         }
     }
 
-    function focusStart() { if (startLoader.item) startLoader.item.focusSearch() }
+    // A página inicial monta em segundo plano (Loader assíncrono): o foco pedido antes de ela
+    // existir é entregue assim que terminar de carregar
+    property bool startFocusPending: false
+    function focusStart() {
+        if (startLoader.item) { startLoader.item.focusSearch(); return }
+        startFocusPending = true
+        startKeys.text = ""
+        startKeys.forceActiveFocus()               // guarda o que for digitado até a página ficar pronta
+    }
+    TextInput {
+        id: startKeys
+        visible: false
+        enabled: tab.startFocusPending
+        width: 0; height: 0
+    }
 
     Loader {
         id: startLoader
         anchors.fill: parent
         active: tab.isBlank && tab.netError === null
+        asynchronous: true                     // abrir aba vazia não trava a janela
+        onLoaded: if (tab.startFocusPending) {
+            const typed = startKeys.activeFocus ? startKeys.text : ""
+            const hadFocus = startKeys.activeFocus
+            tab.startFocusPending = false
+            if (hadFocus) item.focusSearch(typed)         // o foco não foi para outro lugar nesse meio-tempo
+        }
         visible: active
         sourceComponent: Component {
             StartPage {

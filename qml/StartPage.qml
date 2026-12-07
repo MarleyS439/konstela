@@ -26,7 +26,8 @@ Rectangle {
     readonly property int columns: Math.max(1, Math.min(5, Math.floor((width - Kirigami.Units.gridUnit * 4 + cardSpacing) / (cardWidth + cardSpacing))))
     readonly property real gridWidth: columns * cardWidth + (columns - 1) * cardSpacing
 
-    function focusSearch() {
+    function focusSearch(typed) {
+        if (typed) search.insert(search.cursorPosition, typed)     // digitado enquanto a página montava
         search.forceActiveFocus()
     }
     // Buscador escolhido por atalho ("yt" + espaço): vale só para esta pesquisa
