@@ -10,7 +10,7 @@ Categories=Network;WebBrowser;Qt;KDE;
 MimeType=text/html;application/xhtml+xml;application/x-mimearchive;x-scheme-handler/http;x-scheme-handler/https;
 StartupWMClass=konstela
 Keywords=web;browser;internet;navegador;
-Actions=new-window;new-private;no-sandbox;
+Actions=new-window;new-private;
 
 [Desktop Action new-window]
 Name=Nova janela
@@ -20,8 +20,3 @@ Exec=/usr/bin/python3 -I "@DIR@/sandbox.py" -n
 Name=Nova janela anônima
 Icon=view-private
 Exec=/usr/bin/python3 -I "@DIR@/sandbox.py" -n -p
-
-[Desktop Action no-sandbox]
-Name=Abrir sem isolamento (sandbox desligada)
-Icon=security-low
-Exec=env KONSTELA_NO_SANDBOX=1 /usr/bin/python3 -I "@DIR@/sandbox.py" -n

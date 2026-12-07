@@ -59,7 +59,7 @@ refresh_caches() {
 if [ "$ACTION" = "uninstall" ]; then
   say "Removing Konstela from $DIR"
   rm -rf "$DIR" "$DIR.novo"
-  rm -f "$APPS/konstela.desktop" "$ICONS/konstela.svg" "$RUNNERS/konstela.desktop" \
+  rm -f "$APPS/konstela.desktop" "$APPS/konstela-no-sandbox.desktop" "$ICONS/konstela.svg" "$RUNNERS/konstela.desktop" \
         "$SERVICES/org.kde.konstela.krunner.service"
   if [ -f "$BIN/konstela" ] && grep -q "Konstela" "$BIN/konstela"; then rm -f "$BIN/konstela"; fi
   refresh_caches
@@ -139,7 +139,7 @@ mkdir -p "$APPS" "$ICONS" "$BIN" "$RUNNERS" "$SERVICES"
 if [ "$SRC" != "$DIR" ]; then
   rm -rf "$DIR.novo"
   mkdir -p "$DIR.novo"
-  for item in main.py sandbox.py qml js icons krunner konstela.desktop install.sh LICENSE THIRD-PARTY-NOTICES.md; do
+  for item in main.py sandbox.py qml js icons krunner konstela.desktop konstela-no-sandbox.desktop install.sh LICENSE THIRD-PARTY-NOTICES.md; do
     [ -e "$SRC/$item" ] && cp -a "$SRC/$item" "$DIR.novo/"
   done
   find "$DIR.novo" -name __pycache__ -type d -prune -exec rm -rf {} +
@@ -152,6 +152,7 @@ if [ "$SRC" != "$DIR" ]; then
 fi
 
 sed "s|@DIR@|$DIR|g" "$DIR/konstela.desktop" > "$APPS/konstela.desktop"
+sed "s|@DIR@|$DIR|g" "$DIR/konstela-no-sandbox.desktop" > "$APPS/konstela-no-sandbox.desktop"
 cp "$DIR/icons/konstela.svg" "$ICONS/konstela.svg"
 rm -f "$APPS/navegador-kde.desktop"
 
