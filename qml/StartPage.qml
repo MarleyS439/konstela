@@ -244,11 +244,28 @@ Rectangle {
                     opacity: ambient.opacity * 0.25         // um quarto da força: presente, sem chamar atenção
                     visible: ambient.visible
                     property real breath: 0          // 0 a 1
-                    SequentialAnimation on breath {
-                        running: ambient.running
-                        loops: Animation.Infinite
-                        NumberAnimation { to: 1; duration: 2000; easing.type: Easing.InOutSine }
-                        NumberAnimation { to: 0; duration: 2000; easing.type: Easing.InOutSine }
+                    // Econômico: animação contínua faz o Qt redesenhar a janela 60 vezes por segundo
+                    // (≈10% de CPU na interface parada). Aqui são 15 quadros por segundo (num ciclo
+                    // lento de 4 s não se nota) e só no primeiro minuto parado; depois o brilho fica
+                    // fixo e nada mais é redesenhado.
+                    property real phase: 0
+                    property int frames: 0
+                    readonly property int maxFrames: 60 * 15
+                    Timer {
+                        interval: 66
+                        repeat: true
+                        running: ambient.running && halo.frames < halo.maxFrames
+                        onTriggered: {
+                            halo.frames++
+                            halo.phase += 66 / 4000 * 2 * Math.PI
+                            // no último quadro, para no meio do ciclo (brilho médio fixo)
+                            halo.breath = halo.frames >= halo.maxFrames ? 0.5 : (1 - Math.cos(halo.phase)) / 2
+                        }
+                    }
+                    // Mexeu: na próxima parada o pulso recomeça do zero
+                    Connections {
+                        target: ambient
+                        function onRunningChanged() { if (!ambient.running) { halo.frames = 0; halo.phase = 0; halo.breath = 0 } }
                     }
                     Kirigami.ShadowedRectangle {
                         anchors.fill: parent
