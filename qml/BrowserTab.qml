@@ -274,12 +274,31 @@ Item {
     property bool hasMedia: false
     property var media: ({})       // {count, playing, title, artist, art, time, duration}
 
-    readonly property string mediaStateJs: "(function(){const m=[...document.querySelectorAll('video,audio')].filter(e=>e.currentSrc||e.src);"
+    // srcObject entra na conta: chamadas WebRTC (WhatsApp, Meet…) usam MediaStream sem src — sem
+    // isto o botão de mídia pisca (some e volta) conforme o áudio da voz vai e vem na chamada.
+    readonly property string mediaStateJs: "(function(){const m=[...document.querySelectorAll('video,audio')].filter(e=>e.currentSrc||e.src||e.srcObject);"
         + "const md=navigator.mediaSession&&navigator.mediaSession.metadata;"
-        + "const p=m.find(e=>!e.paused)||(window.__konstelaLast&&m.includes(window.__konstelaLast)?window.__konstelaLast:m.slice().sort((a,b)=>(b.duration||0)-(a.duration||0))[0]);"
-        + "return {count:m.length,playing:m.some(e=>!e.paused),title:md&&md.title?String(md.title):'',artist:md&&md.artist?String(md.artist):'',"
-        + "art:md&&md.artwork&&md.artwork.length?String(md.artwork[md.artwork.length-1].src):'',"
-        + "time:p?p.currentTime:0,duration:p&&isFinite(p.duration)?p.duration:0,video:!!(p&&p.tagName==='VIDEO')}})()"
+        // Capa: escolhe a maior resolução do artwork e busca a imagem na rede DENTRO da página
+        // (fetch→blob→dataURL), guardando embutida em window.__konstelaArt. O chrome nunca vai à
+        // rede; só recebe data:image. Imagem grande demais (>4 MB) é ignorada.
+        + "const aw=md&&md.artwork?md.artwork.slice().sort((a,b)=>(parseInt(a.sizes)||0)-(parseInt(b.sizes)||0)):[];"
+        + "const asrc=aw.length?String(aw[aw.length-1].src):'';"
+        + "if(asrc!==window.__konstelaArtSrc){window.__konstelaArtSrc=asrc;window.__konstelaArt='';"
+        + "if(/^data:image\\//i.test(asrc))window.__konstelaArt=asrc;"
+        + "else if(/^https?:/i.test(asrc))fetch(asrc).then(r=>r.ok?r.blob():null).then(b=>{if(b&&/^image\\//.test(b.type)&&b.size<4e6){const fr=new FileReader();fr.onload=()=>{window.__konstelaArt=fr.result};fr.readAsDataURL(b)}}).catch(()=>{});}"
+        + "const live=m.filter(e=>!e.paused&&e.readyState>0);"
+        // o elemento certo: o que toca com áudio; senão qualquer um tocando; senão o último que
+        // você comandou (se ainda existe); senão o de maior duração. Evita pegar prévia muda/anúncio.
+        + "const p=live.filter(e=>!e.muted&&e.volume>0)[0]||live[0]"
+        + "||(window.__konstelaLast&&m.includes(window.__konstelaLast)?window.__konstelaLast:null)"
+        + "||m.slice().sort((a,b)=>(b.duration||0)-(a.duration||0))[0];"
+        + "const dur=p&&isFinite(p.duration)&&p.duration>0?p.duration:0;"      // duração ao vivo (Infinity) vira 0 → sem barra
+        + "const t=p?Math.max(0,Math.min(p.currentTime||0,dur||Infinity)):0;"   // tempo nunca passa da duração
+        + "return {count:m.length,playing:live.length>0,title:md&&md.title?String(md.title):'',artist:md&&md.artist?String(md.artist):'',"
+        + "album:md&&md.album?String(md.album):'',"
+        + "art:window.__konstelaArt||'',"
+        + "time:t,duration:dur,video:!!(p&&p.tagName==='VIDEO'),"
+        + "canSeek:!!(p&&dur>0),loop:!!(p&&p.loop)}})()"
 
     function refreshMedia() {
         if (isBlank) return
@@ -315,6 +334,13 @@ Item {
     function mediaPause() {
         web.runJavaScript("document.querySelectorAll('video,audio').forEach(e=>{if(!e.paused){window.__konstelaLast=e;e.pause()}})",
                           r => refreshMedia())
+    }
+    // Repetir: liga/desliga o loop do elemento que está tocando (recurso genérico, vale em qualquer
+    // site com <video>/<audio> — independe de o site ter controles de playlist próprios)
+    function mediaSetLoop(on) {
+        web.runJavaScript("(function(){const m=[...document.querySelectorAll('video,audio')];"
+            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.loop=" + (on ? "true" : "false") + "})()",
+            r => refreshMedia())
     }
     Connections {
         target: web

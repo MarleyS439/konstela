@@ -81,9 +81,16 @@ Kirigami.Dialog {
         QQC2.ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // Altura máxima da área de lista: sem este teto, o implicitHeight do ListView cresce
+            // com o número de abas e estica o diálogo inteiro (em vez de rolar). Com o teto, muitas
+            // abas passam a rolar dentro desta área.
+            Layout.preferredHeight: Kirigami.Units.gridUnit * 20
+            Layout.maximumHeight: Kirigami.Units.gridUnit * 20
+            contentWidth: availableWidth
             ListView {
                 id: list
                 clip: true
+                reuseItems: true
                 model: dialog.rows
                 delegate: row
                 // Cabeçalho dentro da lista: mesmo recuo e mesma barra de rolagem das linhas

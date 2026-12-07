@@ -1976,7 +1976,9 @@ class NextcloudSync(QObject):
             else:
                 self._set("ready")
                 self._every.start()
-                QTimer.singleShot(20000, self.syncNow)
+                # Sincroniza assim que o navegador abre (só um respiro para não disputar com a
+                # primeira pintura da janela), deixando tudo atualizado desde o início.
+                QTimer.singleShot(1500, self.syncNow)
         self._pw._submit(op, done)
 
     @Slot(str)
@@ -4697,39 +4699,50 @@ class Plasma(QObject):
                "paused": False, "done": False}
         self._jobs[key] = job
         download.destroyed.connect(lambda *_a, k=key: self._forget(k))
-        if self._store.plasmaPref("panelDownloads") and self._bus.isConnected():
-            from PySide6.QtDBus import QDBusPendingCallWatcher
-            hints = {"transient": True} if private else {}
-            call = self._bus.asyncCall(self._message(self.JOB_SERVICE, "/JobViewServer", "org.kde.JobViewServerV2",
-                                                     "requestView", [APP_ID, 3, hints]))       # 3 = cancelar + pausar
-            watcher = QDBusPendingCallWatcher(call, self)
-            watcher.finished.connect(lambda w, k=key: self._job_created(k, w))
+        if self._store.plasmaPref("panelDownloads"):
+            self._job_created(key)
         self._poll.start()
         self._tick()
 
-    def _job_created(self, key, watcher):
-        watcher.deleteLater()
+    def _request_view(self, private):
+        """Pede o JobView pela MESMA conexão (Gio) que envia update/terminate. Antes o requestView ia
+        pela QtDBus e o terminate pela Gio: remetente diferente, e o Plasma não casava o terminate ao
+        job — a notificação ficava 'Baixando' para sempre. Síncrono e curto: o GDBus manda pela thread
+        dele (não precisa de laço GLib, que um app Qt não roda); se o Plasma não responde, falha rápido.
+        Devolve o caminho D-Bus do job, ou None."""
+        try:
+            import gi
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+            if getattr(self, "_gio", None) is None:
+                self._gio = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            hints = {"transient": GLib.Variant("b", True)} if private else {}
+            reply = self._gio.call_sync(self.JOB_SERVICE, "/JobViewServer", "org.kde.JobViewServerV2",
+                                        "requestView", GLib.Variant("(sia{sv})", (APP_ID, 3, hints)),      # 3 = cancelar + pausar
+                                        GLib.VariantType.new("(o)"), Gio.DBusCallFlags.NO_AUTO_START, 1500, None)
+            path = reply.unpack()[0]
+            return path if isinstance(path, str) and path.startswith("/JobViewServer/") else None
+        except Exception:                      # noqa: BLE001  (sem painel é degradação aceitável)
+            return None
+
+    def _job_created(self, key):
         job = self._jobs.get(key)
-        if watcher.isError():
+        if job is None:                        # o download sumiu antes de pedirmos o job
             return
-        args = watcher.reply().arguments()
-        path = args[0].path() if args and hasattr(args[0], "path") else (str(args[0]) if args else "")
-        if not path.startswith("/JobViewServer/"):
+        path = self._request_view(bool(job["private"]))
+        if not path:
             return
         if not self._panel_ok:
             self._panel_ok = True
             self.panelChanged.emit()
-        if job is None:                       # o download sumiu antes de o Plasma responder
-            self._send_typed(self.JOB_SERVICE, path, "org.kde.JobViewV3", "terminate", "(usa{sv})", [1, "", {}])
-            return
         job["path"] = path
         self._by_path[path] = key
         for sig in ("cancelRequested", "suspendRequested", "resumeRequested"):
             self._bus.connect(self.JOB_SERVICE, path, "org.kde.JobViewV3", sig, self, SLOT(f"_on_{sig}(QDBusMessage)"))
         job["last"] = None                    # força o envio do estado completo
         if job["done"]:
-            # Terminou antes de o Plasma responder (ex.: "Salvar página", downloads rápidos): sem
-            # isto, a notificação ficava "Baixando" para sempre
+            # Terminou antes de criarmos o job (ex.: "Salvar página", downloads rápidos): sem isto a
+            # notificação ficava "Baixando" para sempre
             self._finish(job, job["state"], job.get("file", ""), panel_only=True)
             return
         self._tick()
@@ -4792,19 +4805,23 @@ class Plasma(QObject):
                 self._finish(job, state, job["file"])
                 continue
             if job["path"]:
-                data = {"title": "Download anônimo" if job["private"] else "Baixando",
-                        "infoMessage": "Pausado" if paused else "Baixando",
-                        "processedBytes": received, "suspended": paused,
-                        "speed": 0 if paused else int(job["speed"])}
+                # Tipos D-Bus explícitos (mesma via tipada do terminate): sem isto o percent ia como
+                # inteiro com sinal e o Plasma ignorava — notificação sem detalhes e sem progresso.
+                data = {"title": ("s", "Download anônimo" if job["private"] else "Baixando"),
+                        "infoMessage": ("s", "Pausado" if paused else "Baixando"),
+                        "processedBytes": ("t", received), "suspended": ("b", paused),
+                        "speed": ("t", 0 if paused else int(job["speed"]))}
                 if not job["private"]:
-                    data.update(descriptionLabel1="Arquivo", descriptionValue1=T_plain(name),
-                                descriptionLabel2="De", descriptionValue2=job["host"] or "—")
+                    data.update(descriptionLabel1=("s", "Arquivo"), descriptionValue1=("s", T_plain(name)),
+                                descriptionLabel2=("s", "De"), descriptionValue2=("s", job["host"] or "—"))
+                pct = None
                 if total > 0:
-                    data.update(totalBytes=total, percent=min(100, int(received * 100 / total)))
-                sig = (data.get("percent"), paused, received // (256 * 1024), name)
+                    pct = min(100, int(received * 100 / total))
+                    data.update(totalBytes=("t", total), percent=("u", pct))
+                sig = (pct, paused, received // (256 * 1024), name)
                 if sig != job["last"]:
                     job["last"] = sig
-                    self._send(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "update", [data])
+                    self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "update", "(a{sv})", [data])
         self._update_launcher()
         if not any(not j["done"] for j in self._jobs.values()):
             self._poll.stop()

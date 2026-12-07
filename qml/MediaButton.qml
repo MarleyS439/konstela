@@ -150,7 +150,7 @@ QQC2.ToolButton {
                             }
                             QQC2.Label {
                                 Layout.fillWidth: true
-                                text: (row.m.artist ? row.m.artist + " · " : "") + (row.tab ? row.tab.host : "")
+                                text: [row.m.artist || "", row.m.album || "", row.tab ? row.tab.host : ""].filter(x => x).join(" · ")
                                 elide: Text.ElideRight
                                 opacity: 0.6
                                 font: Kirigami.Theme.smallFont
@@ -193,6 +193,14 @@ QQC2.ToolButton {
                             icon.name: "media-seek-forward"
                             onClicked: row.tab.mediaSeek(10)
                             QQC2.ToolTip.text: "Avançar 10 s"; QQC2.ToolTip.visible: hovered
+                        }
+                        QQC2.ToolButton {
+                            // Repetir: destaca quando ligado
+                            icon.name: "media-playlist-repeat"
+                            checkable: true
+                            checked: row.m.loop === true
+                            onToggled: row.tab.mediaSetLoop(checked)
+                            QQC2.ToolTip.text: checked ? "Repetir ligado" : "Repetir"; QQC2.ToolTip.visible: hovered
                         }
                         QQC2.ToolButton {
                             icon.name: row.tab && row.tab.view.audioMuted ? "audio-volume-muted" : "audio-volume-high"
