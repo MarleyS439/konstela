@@ -37,6 +37,11 @@ Kirigami.Dialog {
     readonly property real colIcon: Kirigami.Units.iconSizes.small
     readonly property real colSpacing: Kirigami.Units.largeSpacing
 
+    // Memória que já merece atenção (vermelho). Uma aba com 400 MB é um site pesado; o Konstela
+    // e o motor partem de ~370–440 MB só com Qt, Kirigami e Chromium, então o limite deles é 1 GB.
+    readonly property int heavyTabMb: 400
+    readonly property int heavyEngineMb: 1024
+
     readonly property var stateText: ({
         active: "", frozen: "Em repouso", discarded: "Fora da memória", pending: "Ainda não carregada"
     })
@@ -179,7 +184,7 @@ Kirigami.Dialog {
                     text: d.r.mb > 0 ? d.r.mb + " MB" : "—"
                     horizontalAlignment: Text.AlignRight
                     Layout.preferredWidth: dialog.colMem; Layout.minimumWidth: dialog.colMem; Layout.maximumWidth: dialog.colMem
-                    color: d.r.mb > 400 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                    color: d.r.mb > (d.fixed ? dialog.heavyEngineMb : dialog.heavyTabMb) ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     text: d.r.mb > 0 || d.fixed ? Math.round(d.r.cpu) + "%" : "—"
