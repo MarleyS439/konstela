@@ -1064,6 +1064,17 @@ class Store(QObject):
         self._save_settings()
         self.prefsChanged.emit()
 
+    # ---- abas verticais (lista de abas na lateral, no lugar da faixa de cima)
+    @Property(bool, notify=prefsChanged)
+    def verticalTabs(self):
+        return self._settings.get("verticalTabs", False) is True
+
+    @Slot(bool)
+    def setVerticalTabs(self, on):
+        self._settings["verticalTabs"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
     # ---- desempenho: abas paradas em repouso
     RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 60, "avoidAv1": True, "compress": True}
 

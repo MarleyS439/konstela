@@ -184,6 +184,16 @@ Item {
                     onToggled: view.store.setConfirmCloseTabs(checked)
                 }
             }
+
+            FormCard.FormHeader { title: "Abas" }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    text: "Abas na lateral (verticais)"
+                    description: "Mostra as abas numa lista vertical à esquerda, no lugar da faixa de cima. A largura é ajustável arrastando a borda."
+                    checked: view.store ? view.store.verticalTabs : false
+                    onToggled: view.store.setVerticalTabs(checked)
+                }
+            }
         }
     }
 

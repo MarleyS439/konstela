@@ -139,6 +139,8 @@ Kirigami.ApplicationWindow {
     property bool findVisible: false
     property bool sidebarVisible: false
     property real sidebarWidth: Kirigami.Units.gridUnit * 20
+    // Largura da lista de abas verticais (quando ligada em Ajustes)
+    property real verticalTabsWidth: Kirigami.Units.gridUnit * 15
 
     readonly property var currentTab: tabRepeater.count, tabRepeater.itemAt(currentIndex)
     readonly property var currentView: currentTab ? currentTab.view : null
@@ -1007,7 +1009,7 @@ Kirigami.ApplicationWindow {
             TabStrip {
                 id: tabStrip
                 Layout.fillWidth: true
-                visible: !root.webFullScreen
+                visible: !root.webFullScreen && !(root.store && root.store.verticalTabs)
                 model: tabs
                 tabRepeater: tabRepeater
                 currentIndex: root.currentIndex
@@ -1520,6 +1522,49 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 0
+
+                // Lista de abas na lateral (modo vertical, ligado em Ajustes → Abas)
+                VerticalTabStrip {
+                    id: verticalTabStrip
+                    readonly property bool shown: root.store && root.store.verticalTabs && !root.webFullScreen
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: shown ? root.verticalTabsWidth : 0
+                    visible: shown
+                    model: tabs
+                    tabRepeater: tabRepeater
+                    currentIndex: root.currentIndex
+                    activeColor: navBar.Kirigami.Theme.backgroundColor
+                    onSelected: (index) => root.currentIndex = index
+                    onCloseRequested: (index) => root.closeTab(index)
+                    onNewTabRequested: root.newTab("")
+                    onDetachRequested: (index, gx, gy) => root.detachTab(index, gx, gy)
+                    onMoveRequested: (from, to) => {
+                        const cur = root.currentTab
+                        tabs.move(from, to, 1)
+                        for (let i = 0; i < tabs.count; i++) if (tabRepeater.itemAt(i) === cur) root.currentIndex = i
+                    }
+                }
+                // Borda arrastável para ajustar a largura da lista de abas verticais
+                Rectangle {
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    visible: verticalTabStrip.visible
+                    color: Qt.alpha(Kirigami.Theme.textColor, vtResize.containsMouse || vtResize.pressed ? 0.35 : 0.15)
+                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    MouseArea {
+                        id: vtResize
+                        anchors.fill: parent
+                        anchors.leftMargin: -4
+                        anchors.rightMargin: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        onPositionChanged: (mouse) => {
+                            if (!pressed) return
+                            const p = mapToItem(verticalTabStrip.parent, mouse.x, 0)
+                            root.verticalTabsWidth = Math.max(Kirigami.Units.gridUnit * 10, Math.min(Kirigami.Units.gridUnit * 28, p.x))
+                        }
+                    }
+                }
 
                 // O painel desliza pela esquerda; a largura anima ao abrir e fechar.
                 Item {
