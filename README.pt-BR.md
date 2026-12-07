@@ -57,7 +57,7 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
    * Guardadas no **KWallet** como entradas embaralhadas, de nomes aleatórios: quem ler a carteira não vê as senhas nem os sites.
    * **Sincronização com o Nextcloud** de favoritos e senhas, **cifrada de ponta a ponta**: você entra pela página do seu Nextcloud, o servidor só guarda dados embaralhados e mantém um backup cifrado por dia (os 7 últimos), que você restaura ou exclui nas configurações. O formato do backup é versionado e documentado em [FORMATO-DO-COFRE.md](FORMATO-DO-COFRE.md), para continuar valendo nas próximas versões. A foto, o nome e o e-mail da conta aparecem no menu.
 5. **Leve na memória**
-   * Abas paradas **congelam** (sem usar processador) depois de 5 minutos e **saem da memória** depois de 1 hora; os dois tempos podem ser mudados.
+   * Abas paradas **congelam** (sem usar processador) depois de 5 minutos e **saem da memória** depois de 1 hora; os dois tempos podem ser mudados. Congeladas, elas são **comprimidas no zram** do sistema: a memória delas cai para quase nada e a aba volta na hora, sem recarregar.
    * Quando a memória aperta (memória livre ou a pressão PSI do kernel), as abas paradas mais antigas saem primeiro. Abas tocando som ou vídeo, usando câmera, microfone ou tela, carregando ou com texto não enviado nunca entram em repouso.
    * **Restaurar a sessão sem carregar tudo**: só a aba visível carrega; as outras, quando você abrir.
    * **Um processo por site**: abas do mesmo site dividem um processo (sites diferentes continuam isolados).
@@ -84,10 +84,10 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
 Baixe o pacote e o `SHA256SUMS` da [versão mais recente](https://github.com/MarleyS439/konstela/releases/latest), confira e instale:
 
 ```bash
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.8/konstela-1.0.8-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.8/SHA256SUMS
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.9/konstela-1.0.9-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.9/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.8-1-any.pkg.tar.zst
+sudo pacman -U konstela-1.0.9-1-any.pkg.tar.zst
 ```
 
 O pacote é gerado pelo GitHub Actions a partir do código da tag, com o [`packaging/PKGBUILD`](packaging/PKGBUILD); as dependências vêm dos repositórios oficiais.

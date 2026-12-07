@@ -57,7 +57,7 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
    * Stored in **KWallet** as opaque entries with random names: anyone reading the wallet sees neither the passwords nor the sites.
    * **Nextcloud sync** for bookmarks and passwords, **end-to-end encrypted**: you sign in on your own Nextcloud page, the server only stores scrambled data and keeps a daily encrypted backup (last 7) that you can restore or delete in Settings. The backup format is versioned and documented in [FORMATO-DO-COFRE.md](FORMATO-DO-COFRE.md) so it keeps working in future versions. Your account photo, name and email appear in the menu.
 5. **Light on memory**
-   * Idle tabs **freeze** (no CPU) after 5 minutes and **leave memory** after 1 hour; both times can be changed.
+   * Idle tabs **freeze** (no CPU) after 5 minutes and **leave memory** after 1 hour; both times can be changed. Frozen tabs are **compressed into the system's zram**: their memory drops to almost nothing and the tab comes back instantly, without reloading.
    * When memory gets tight (free memory or the kernel's PSI pressure), the oldest idle tabs leave memory first. Tabs playing audio or video, using the camera, microphone or screen, loading or with unsent text are never put to sleep.
    * **Session restore without loading everything**: only the visible tab loads; the others load when you open them.
    * **One process per site**: tabs of the same site share a renderer process (sites stay isolated from each other).
@@ -84,10 +84,10 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
 Download the package and `SHA256SUMS` from the [latest release](https://github.com/MarleyS439/konstela/releases/latest), check them and install:
 
 ```bash
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.8/konstela-1.0.8-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.8/SHA256SUMS
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.9/konstela-1.0.9-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.9/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.8-1-any.pkg.tar.zst
+sudo pacman -U konstela-1.0.9-1-any.pkg.tar.zst
 ```
 
 The package is built by GitHub Actions from the tagged source with [`packaging/PKGBUILD`](packaging/PKGBUILD); its dependencies come from the official repositories.

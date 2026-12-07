@@ -24,6 +24,7 @@ Item {
     property var extensions
     property var plasma
     property var resources
+    property var compactor: null
     property var sync
     property var appInfo: ({})
 
@@ -790,6 +791,16 @@ Item {
                     model: ["1 minuto", "2 minutos", "5 minutos", "10 minutos", "30 minutos"]
                     currentIndex: Math.max(0, perfPage.freezeOptions.indexOf(perfPage.prefs.freezeMinutes))
                     onActivated: (i) => view.store.setResourcePref("freezeMinutes", perfPage.freezeOptions[i])
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: "Comprimir abas em repouso"
+                    description: view.compactor && view.compactor.available
+                        ? "A memória das abas congeladas vai para a memória comprimida do sistema (zram), ocupando bem menos. A aba volta na hora, sem recarregar."
+                        : "Indisponível: precisa do Konstela isolado (o normal) e de swap ou zram no sistema."
+                    enabled: perfPage.prefs.enabled === true && !!(view.compactor && view.compactor.available)
+                    checked: perfPage.prefs.compress !== false && !!(view.compactor && view.compactor.available)
+                    onToggled: view.store.setResourcePref("compress", checked)
                 }
                 FormCard.FormDelegateSeparator {}
                 FormCard.FormComboBoxDelegate {

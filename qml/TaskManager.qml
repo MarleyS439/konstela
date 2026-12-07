@@ -47,7 +47,7 @@ Kirigami.Dialog {
                          mb: stats.other.mb, cpu: stats.other.cpu, fixed: true }
         rows = [engine].concat(tabs.map(t => {
             const s = t.pid > 0 ? stats.procs[String(t.pid)] : null
-            return Object.assign({}, t, { mb: s ? s.mb : 0, cpu: s ? s.cpu : 0, shared: t.pid > 0 ? perPid[t.pid] : 0 })
+            return Object.assign({}, t, { mb: s ? s.mb : 0, cpu: s ? s.cpu : 0, zram: s ? (s.zram || 0) : 0, shared: t.pid > 0 ? perPid[t.pid] : 0 })
         }).sort((a, b) => (b.mb - a.mb) || (b.cpu - a.cpu)))
         other = stats.other
         totalMb = total
@@ -91,7 +91,7 @@ Kirigami.Dialog {
             opacity: 0.8
             text: "Total: cerca de " + dialog.totalMb + " MB"
                   + (dialog.resources ? " · livre no sistema: " + (dialog.resources.availableMB / 1024).toFixed(1) + " GB" : "")
-                  + ". Abas do mesmo site dividem um processo: a memória aparece em cada uma delas."
+                  + ". Abas do mesmo site dividem um processo: a memória aparece em cada uma delas. Abas em repouso comprimidas mostram só o que ficou na RAM."
         }
     }
 
@@ -135,6 +135,7 @@ Kirigami.Dialog {
                         visible: text !== ""
                         text: d.fixed ? d.r.detail : [
                             dialog.stateText[d.r.state] || "",
+                            d.r.zram >= 1 ? "comprimida: " + d.r.zram + " MB no zram" : "",
                             d.r.shared > 1 ? "processo dividido com " + (d.r.shared - 1) + (d.r.shared === 2 ? " aba" : " abas") : "",
                             dialog.rows.some(x => x.window > 1) ? "janela " + d.r.window : ""
                         ].filter(x => x).join(" · ")

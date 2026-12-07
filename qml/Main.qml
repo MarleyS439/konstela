@@ -44,6 +44,7 @@ Kirigami.ApplicationWindow {
     property var plasma: null               // definido por main.py (integração com o Plasma)
     property var appInfo: ({})              // definido por main.py (versões e proteções ativas)
     property var resources: null            // definido por main.py (memória: ResourceMonitor)
+    property var compactor: null            // definido por main.py (abas em repouso no zram)
     property bool offerRestore: false       // definido por main.py (só a primeira janela)
 
     // ---- sessão: abas normais abertas, para restaurar na próxima vez
@@ -655,6 +656,7 @@ Kirigami.ApplicationWindow {
         extensions: root.extensions
         plasma: root.plasma
         resources: root.resources
+        compactor: root.compactor
         sync: root.sync
         appInfo: root.appInfo
     }

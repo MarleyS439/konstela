@@ -12,6 +12,7 @@ import os
 import queue
 import re
 import secrets
+import stat
 import shutil
 import socket
 import ssl
@@ -43,7 +44,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -928,13 +929,13 @@ class Store(QObject):
         self.prefsChanged.emit()
 
     # ---- desempenho: abas paradas em repouso
-    RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 60, "avoidAv1": True}
+    RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 60, "avoidAv1": True, "compress": True}
 
     @Property("QVariantMap", notify=prefsChanged)
     def resourcePrefs(self):
         saved = self._settings.get("resources") if isinstance(self._settings.get("resources"), dict) else {}
         out = dict(self.RESOURCE_DEFAULTS)
-        for k in ("enabled", "avoidAv1"):
+        for k in ("enabled", "avoidAv1", "compress"):
             if isinstance(saved.get(k), bool):
                 out[k] = saved[k]
         for k in ("freezeMinutes", "discardMinutes"):
@@ -948,7 +949,7 @@ class Store(QObject):
         if key not in self.RESOURCE_DEFAULTS:
             return
         prefs = self.resourcePrefs
-        prefs[key] = bool(value) if key in ("enabled", "avoidAv1") else max(0.0, min(24 * 60.0, float(value)))
+        prefs[key] = bool(value) if key in ("enabled", "avoidAv1", "compress") else max(0.0, min(24 * 60.0, float(value)))
         self._settings["resources"] = prefs
         self._save_settings()
         self.prefsChanged.emit()
@@ -4259,6 +4260,15 @@ class ResourceMonitor(QObject):
             return 0
 
     @staticmethod
+    def _proc_swap(pid):
+        """Quanto do processo está na swap (no zram, comprimido)."""
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                return next(int(l.split()[1]) * 1024 for l in f if l.startswith("VmSwap:"))
+        except (OSError, ValueError, IndexError, StopIteration):
+            return 0
+
+    @staticmethod
     def _proc_ticks(pid):
         try:
             with open(f"/proc/{pid}/stat") as f:
@@ -4288,13 +4298,90 @@ class ResourceMonitor(QObject):
                 cpu = max(0.0, (ticks - prev[pid][0]) / hz / (now - prev[pid][1]) * 100)
             mb = self._proc_mem(pid) // 2**20
             if pid in wanted:
-                procs[str(pid)] = {"mb": mb, "cpu": round(cpu, 1)}
+                procs[str(pid)] = {"mb": mb, "cpu": round(cpu, 1), "zram": self._proc_swap(pid) // 2**20}
             else:
                 other["mb"] += mb
                 other["cpu"] += cpu
         self._cpu_prev = cur
         other["cpu"] = round(other["cpu"], 1)
         return {"procs": procs, "other": other}
+
+
+# ------------------------------------------------------ abas em repouso comprimidas no zram
+class TabCompactor(QObject):
+    """Pede ao lançador (fora da caixa de areia, ver sandbox.py) que comprima no zram a memória
+    dos processos de página cujas abas estão TODAS congeladas. A aba não recarrega: as páginas
+    voltam da swap comprimida quando ela é usada. Só existe com o lançador isolado e swap."""
+
+    changed = Signal()
+
+    def __init__(self, store):
+        super().__init__()
+        self._store, self._windows, self._fd = store, None, None
+        self._sent = {}                               # pid → (pedidos neste repouso, hora do último)
+        fd = os.environ.pop("KONSTELA_COMPACT_FD", "")   # num reinício o número já não vale
+        if fd.isdigit():
+            try:
+                if not stat.S_ISFIFO(os.fstat(int(fd)).st_mode):
+                    raise OSError("não é o pipe do lançador")
+                os.set_inheritable(int(fd), False)    # os processos do motor não herdam o pipe
+                os.set_blocking(int(fd), False)
+                self._fd = int(fd)
+            except OSError:
+                pass
+        self._timer = QTimer(self, interval=10000, timeout=self._check)
+        if self._fd is not None:
+            self._timer.start()
+
+    def attach(self, windows):
+        self._windows = windows
+
+    @Property(bool, notify=changed)
+    def available(self):
+        return self._fd is not None
+
+    def _check(self):
+        if self._windows is None or not self._store.resourcePrefs.get("compress", True):
+            return
+        active, frozen = set(), set()
+        for tab in self._windows.allTabs():
+            pid = int(tab.get("pid") or 0)
+            if pid <= 0:
+                continue
+            if tab.get("state") == "frozen" and not tab.get("current"):
+                frozen.add(pid)
+            else:
+                active.add(pid)                       # basta uma aba viva no processo
+        frozen -= active
+        now = time.monotonic()
+        for pid in sorted(frozen):
+            count, last = self._sent.get(pid, (0, 0.0))
+            # Logo depois de congelar, o motor ainda faz uma limpeza de memória que traz as
+            # páginas de volta: confere de novo depois e pede outra vez (no máximo 3 por repouso)
+            if count and (count >= 3 or now - last < 45 or self._resident(pid) < 48 * 2**20):
+                continue
+            try:
+                os.write(self._fd, b"C %d\n" % pid)
+            except BlockingIOError:
+                break
+            except OSError:                            # o auxiliar saiu
+                self._fd = None
+                self._timer.stop()
+                self.changed.emit()
+                return
+            self._sent[pid] = (count + 1, now)
+        for pid in list(self._sent):                  # acordou ou fechou: começa do zero no próximo repouso
+            if pid not in frozen:
+                del self._sent[pid]
+
+    @staticmethod
+    def _resident(pid):
+        """Memória do processo ainda na RAM (anônima, a que vai para o zram)."""
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                return next(int(l.split()[1]) * 1024 for l in f if l.startswith("RssAnon:"))
+        except (OSError, ValueError, IndexError, StopIteration):
+            return 0
 
 
 # ------------------------------------------------------ integração com o Plasma
@@ -5271,6 +5358,7 @@ def main():
     privacy.setupProfile(incognito)
     plasma = Plasma(store)
     resources = ResourceMonitor()
+    compactor = TabCompactor(store)
     profiles.setProperty("privacy", privacy)
     profiles.setProperty("security", security)
     profiles.setProperty("plasma", plasma)
@@ -5281,11 +5369,13 @@ def main():
                       {"extensions": extensions, "privacy": privacy,
                        "permissions": permissions, "security": security, "cleaner": cleaner,
                        "capture": capture, "securityLog": security_log, "plasma": plasma,
-                       "resources": resources,
+                       "resources": resources, "compactor": compactor,
                        "appInfo": app_info(),
                        "defaultBrowser": DefaultBrowser(), "printer": PortalPrinter(cache_dir),
                        "sync": NextcloudSync(store, passwords, data_dir, cache_dir)},
                       data_dir, plasma)
+
+    compactor.attach(windows)
 
     def received(req):
         tabs = [t["text"] for t in req.get("targets", []) if t.get("kind") == "tab"]

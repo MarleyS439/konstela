@@ -77,6 +77,223 @@ def instance_alive():
         return False
 
 
+# ------------------------------------------------ abas em repouso comprimidas no zram
+# O Konstela roda num escopo do systemd com cgroup delegado (sem root). Cada processo de
+# página (renderer) ganha um cgroup próprio; quando todas as abas dele estão congeladas, o
+# navegador pede, por um pipe, que a memória dele vá para a swap comprimida (zram, zstd) com
+# memory.reclaim. A aba continua viva: as páginas voltam sozinhas, sem recarregar, quando ela
+# é usada. Quem faz isso é um processo pequeno FORA da caixa de areia (dentro, /sys é só
+# leitura); ele só aceita PIDs de renderers desta mesma sessão e só sabe comprimir.
+SCOPE_PREFIX = "konstela-"
+
+
+def swap_available():
+    try:
+        with open("/proc/swaps") as f:
+            return len(f.read().strip().splitlines()) > 1
+    except OSError:
+        return False
+
+
+def enter_scope():
+    """Move este processo para um escopo novo do systemd com cgroup delegado (como o
+    systemd-run --scope faz). Falhou? O Konstela abre do mesmo jeito, só sem comprimir abas."""
+    if os.environ.get("KONSTELA_NO_COMPACT") == "1" or not swap_available():
+        return
+    try:
+        import dbus
+    except ImportError:
+        return
+    import time
+    unit = f"{SCOPE_PREFIX}{secrets.token_hex(4)}.scope"
+    props = [("PIDs", dbus.Array([dbus.UInt32(os.getpid())], signature="u")),
+             ("Delegate", dbus.Boolean(True)),
+             ("CollectMode", dbus.String("inactive-or-failed"))]
+
+    def start(conn):
+        mgr = dbus.Interface(conn.get_object("org.freedesktop.systemd1", "/org/freedesktop/systemd1", introspect=False),
+                             "org.freedesktop.systemd1.Manager")
+        mgr.StartTransientUnit(unit, "fail", props, dbus.Array([], signature="(sa(sv))"),
+                               signature="ssa(sv)a(sa(sv))", timeout=3)
+
+    private = RUNTIME / "systemd" / "private"
+    for connect in ((lambda: dbus.connection.Connection(f"unix:path={private}")) if private.exists() else None,
+                    dbus.SessionBus):
+        if connect is None:
+            continue
+        try:
+            conn = connect()
+            start(conn)
+            conn.close()
+            break
+        except Exception:                             # noqa: BLE001
+            continue
+    else:
+        return
+    for _ in range(40):                               # o systemd move o processo logo depois
+        try:
+            if Path("/proc/self/cgroup").read_text().strip().endswith("/" + unit):
+                return
+        except OSError:
+            return
+        time.sleep(0.025)
+
+
+def own_cgroup():
+    """Cgroup delegado deste escopo, já com o subgrupo "main" e o controle de memória ligado."""
+    try:
+        with open("/proc/self/cgroup") as f:
+            rel = next(l[3:].strip() for l in f if l.startswith("0::"))
+        cg = Path("/sys/fs/cgroup" + rel)
+        if not cg.name.startswith(SCOPE_PREFIX) or not os.access(cg / "cgroup.procs", os.W_OK):
+            return None
+        (cg / "main").mkdir(exist_ok=True)
+        # Todos para "main" (o filtro de D-Bus já foi criado): o kernel só liga o controle de
+        # memória dos subgrupos se a raiz do escopo ficar sem processos
+        for pid in [os.getpid()] + _procs(cg):
+            try:
+                (cg / "main" / "cgroup.procs").write_text(str(pid))
+            except OSError:
+                pass
+        (cg / "cgroup.subtree_control").write_text("+memory")
+        return cg
+    except (OSError, StopIteration):
+        return None
+
+
+def _nspid(pid):
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            line = next(l for l in f if l.startswith("NSpid:"))
+        return [int(x) for x in line.split()[1:]]
+    except (OSError, StopIteration, ValueError):
+        return []
+
+
+def _cmdline(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def _procs(d):
+    try:
+        return [int(x) for x in (d / "cgroup.procs").read_text().split()]
+    except (OSError, ValueError):
+        return []
+
+
+def compactor(read_fd, cg):
+    """Processo auxiliar: renderers em cgroups próprios; "C <pid>" comprime um deles no zram."""
+    import select
+    import time
+    last = {}                                         # cgroup → hora da última compressão
+    buf = b""
+    depth = 0                                         # nível de PID do navegador (dentro da caixa)
+
+    def scan():
+        nonlocal depth
+        for pid in _procs(cg / "main"):
+            cmd = _cmdline(pid)
+            argv = cmd.split(b"\0")
+            # O navegador: python rodando main.py (o bwrap também cita main.py nos argumentos)
+            if not depth and b"python" in argv[0] and any(a.endswith(b"/main.py") for a in argv[1:3]):
+                depth = len(_nspid(pid))
+            if b"QtWebEngineProcess" in cmd and b"--type=renderer" in cmd:
+                d = cg / f"r{pid}"
+                try:
+                    d.mkdir(exist_ok=True)
+                    (d / "cgroup.procs").write_text(str(pid))
+                except OSError:
+                    pass
+        for d in cg.glob("r[0-9]*"):                  # renderers que já fecharam
+            if not _procs(d):
+                try:
+                    d.rmdir()
+                    last.pop(d.name, None)
+                except OSError:
+                    pass
+
+    def compress(inner):
+        if not depth:
+            return
+        for d in cg.glob("r[0-9]*"):
+            procs = _procs(d)
+            ns = _nspid(procs[0]) if procs else []
+            if len(ns) < depth or ns[depth - 1] != inner:
+                continue
+            if time.monotonic() - last.get(d.name, -1e9) < 60:
+                return
+            last[d.name] = time.monotonic()
+            try:
+                amount = int((d / "memory.current").read_text())
+                free = next(int(l.split()[1]) * 1024 for l in open("/proc/meminfo") if l.startswith("SwapFree:"))
+                amount = min(amount, free // 2)       # nunca enche a swap
+                if amount < 4 * 2**20:
+                    return
+                try:
+                    (d / "memory.reclaim").write_text(f"{amount} swappiness=200")
+                except OSError as e:
+                    if e.errno == 22:                 # kernel sem "swappiness=" no reclaim
+                        (d / "memory.reclaim").write_text(str(amount))
+            except (OSError, ValueError, StopIteration):
+                pass                                  # EAGAIN: comprimiu o que deu
+            return
+
+    while True:
+        ready, _, _ = select.select([read_fd], [], [], 1.0)
+        if ready:
+            data = os.read(read_fd, 4096)
+            if not data:
+                break                                 # navegador fechou
+            buf = (buf + data)[-8192:]
+            *lines, buf = buf.split(b"\n")
+            scan()
+            for line in lines[-64:]:
+                parts = line.split()
+                if len(parts) == 2 and parts[0] == b"C" and parts[1].isdigit() and len(parts[1]) < 9:
+                    compress(int(parts[1]))
+        else:
+            scan()
+    for d in cg.glob("r[0-9]*"):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+
+
+def start_compactor(keep_fds):
+    """Inicia o auxiliar e devolve o fd de escrita para o navegador (ou None)."""
+    cg = own_cgroup()
+    if cg is None:
+        return None
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(w)
+            for fd in keep_fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                os.setsid()
+            except OSError:
+                pass
+            compactor(r, cg)
+        except BaseException:                         # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+        finally:
+            os._exit(0)
+    os.close(r)
+    os.set_inheritable(w, True)
+    return w
+
+
 def run_direct(extra_env=None):
     env = dict(os.environ, **(extra_env or {}))
     os.execve(sys.executable, [sys.executable, "-I", str(APP_DIR / "main.py")] + sys.argv[1:], env)
@@ -330,6 +547,8 @@ def main():
         print("Konstela: rodando SEM isolamento (KONSTELA_NO_SANDBOX=1).", file=sys.stderr)
         run_direct()
     missing = [p for p in ("bwrap", "xdg-dbus-proxy") if not shutil.which(p)]
+    if not missing:
+        enter_scope()
     if missing:
         sys.exit("Konstela: para rodar isolado, instale " + " e ".join(missing)
                  + " (pacman -S bubblewrap xdg-dbus-proxy). Para abrir sem isolamento, por sua conta: "
@@ -345,11 +564,14 @@ def main():
             old.unlink(missing_ok=True)
     proxy_sock = SOCKET_DIR / f"bus-{secrets.token_hex(6)}"
     sync_fd = start_dbus_proxy(proxy_sock)
+    compact_fd = start_compactor([sync_fd])
     locked = landlock_scope()
     if not locked:
         print("Konstela: kernel sem Landlock com escopo; sockets abstratos do sistema ficam alcançáveis.",
               file=sys.stderr)
     extra = dict({"KONSTELA_LANDLOCK": "1"} if locked else {}, **nextcloud_hint())
+    if compact_fd is not None:
+        extra["KONSTELA_COMPACT_FD"] = str(compact_fd)
     args = bwrap_args(proxy_sock, sync_fd, extra)
     os.set_inheritable(sync_fd, True)
     try:
