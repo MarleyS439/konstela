@@ -170,7 +170,6 @@ Kirigami.Dialog {
                         elide: Text.ElideRight
                         text: d.r.title || ""
                         font.bold: d.r.current === true
-                        font.italic: d.r.state === "discarded" || d.r.state === "pending"
                         opacity: d.idle ? 0.6 : 1
                     }
                     QQC2.Label {

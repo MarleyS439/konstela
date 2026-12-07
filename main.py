@@ -1075,6 +1075,17 @@ class Store(QObject):
         self._save_settings()
         self.prefsChanged.emit()
 
+    # Painel lateral recolhido (só favicons); passar o mouse por cima expande temporariamente.
+    @Property(bool, notify=prefsChanged)
+    def verticalTabsCollapsed(self):
+        return self._settings.get("verticalTabsCollapsed", False) is True
+
+    @Slot(bool)
+    def setVerticalTabsCollapsed(self, on):
+        self._settings["verticalTabsCollapsed"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
     # ---- onda de áudio atrás da barra de endereço (reage ao nível da saída de áudio da página)
     @Property(bool, notify=prefsChanged)
     def audioWaves(self):

@@ -1530,14 +1530,17 @@ Kirigami.ApplicationWindow {
                     id: verticalTabStrip
                     readonly property bool shown: root.store && root.store.verticalTabs && !root.webFullScreen
                     Layout.fillHeight: true
-                    Layout.preferredWidth: shown ? root.verticalTabsWidth : 0
+                    Layout.preferredWidth: shown ? (expanded ? root.verticalTabsWidth : collapsedWidth) : 0
+                    Behavior on Layout.preferredWidth { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
                     visible: shown
                     model: tabs
                     tabRepeater: tabRepeater
                     currentIndex: root.currentIndex
                     activeColor: navBar.Kirigami.Theme.backgroundColor
+                    collapsed: !!(root.store && root.store.verticalTabsCollapsed)
                     audioWaves: !!(root.store && root.store.audioWaves)
                     audioWaveStyle: root.store ? root.store.audioWaveStyle : 0
+                    onCollapseToggled: if (root.store) root.store.setVerticalTabsCollapsed(!root.store.verticalTabsCollapsed)
                     onSelected: (index) => root.currentIndex = index
                     onCloseRequested: (index) => root.closeTab(index)
                     onNewTabRequested: root.newTab("")

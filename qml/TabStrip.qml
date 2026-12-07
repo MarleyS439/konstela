@@ -373,7 +373,6 @@ Rectangle {
                         text: tabItem.title
                         elide: Text.ElideRight
                         opacity: tabItem.current ? 1 : tabItem.sleeping ? 0.45 : 0.75
-                        font.italic: tabItem.discarded
                     }
 
                     // Câmera/microfone/tela liberados para o site da aba: clique desliga na hora

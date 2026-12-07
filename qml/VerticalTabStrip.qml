@@ -20,15 +20,24 @@ Rectangle {
     property int audioWaveStyle: 0             // 0 = linhas, 1 = gauss
     readonly property color incognitoColor: "#8e44ad"
 
+    // Recolhido = só favicons. Passar o mouse por cima expande temporariamente (gesto de abrir).
+    property bool collapsed: false
+    readonly property bool expanded: !collapsed || stripHover.hovered
+    readonly property real collapsedWidth: rowHeight + Kirigami.Units.smallSpacing * 2
+
     signal selected(int index)
     signal closeRequested(int index)
     signal newTabRequested()
     signal detachRequested(int index, real globalX, real globalY)
     signal moveRequested(int from, int to)
+    signal collapseToggled()
 
     Kirigami.Theme.colorSet: Kirigami.Theme.Header
     Kirigami.Theme.inherit: false
     color: Kirigami.Theme.backgroundColor
+
+    // Detecta o mouse sobre o painel para expandir quando está recolhido.
+    HoverHandler { id: stripHover }
 
     readonly property int rowHeight: Math.round(Kirigami.Units.gridUnit * 2.1)
 
@@ -41,6 +50,18 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: Kirigami.Units.smallSpacing
         spacing: Kirigami.Units.smallSpacing
+
+        // Recolher / fixar o painel (só favicones ↔ completo)
+        QQC2.ToolButton {
+            Layout.fillWidth: true
+            flat: true
+            icon.name: strip.collapsed ? "sidebar-expand-left" : "sidebar-collapse-left"
+            text: strip.expanded ? (strip.collapsed ? "Fixar painel" : "Recolher") : ""
+            display: strip.expanded ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
+            onClicked: strip.collapseToggled()
+            QQC2.ToolTip.text: strip.collapsed ? "Fixar o painel aberto" : "Recolher para só os favicones"
+            QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
 
         ListView {
             id: list
@@ -157,49 +178,59 @@ Rectangle {
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: Kirigami.Units.smallSpacing + Kirigami.Units.smallSpacing
+                    anchors.leftMargin: strip.expanded ? Kirigami.Units.smallSpacing + Kirigami.Units.smallSpacing : 0
                     anchors.rightMargin: Kirigami.Units.smallSpacing
                     spacing: Kirigami.Units.smallSpacing
 
                     Item {
                         implicitWidth: Kirigami.Units.iconSizes.small
                         implicitHeight: implicitWidth
-                        QQC2.BusyIndicator { anchors.fill: parent; padding: 0; running: tabItem.loading; visible: running }
+                        // Recolhido: o ícone fica centralizado na faixa estreita (só favicones).
+                        Layout.fillWidth: !strip.expanded
+                        Layout.alignment: Qt.AlignVCenter
+                        QQC2.BusyIndicator {
+                            anchors.centerIn: parent
+                            width: Kirigami.Units.iconSizes.small; height: width
+                            padding: 0; running: tabItem.loading; visible: running
+                        }
                         FavIcon {
                             id: favicon
-                            anchors.fill: parent
+                            anchors.centerIn: parent
+                            width: Kirigami.Units.iconSizes.small; height: width
                             tab: tabItem.page && !tabItem.blank ? tabItem.page : null
                             visible: !tabItem.loading && ok
                         }
                         Kirigami.Icon {
-                            anchors.fill: parent
+                            anchors.centerIn: parent
+                            width: Kirigami.Units.iconSizes.small; height: width
                             visible: !tabItem.loading && !favicon.visible
                             source: tabItem.incognito && tabItem.blank ? "view-private" : tabItem.blank ? "tab-new" : "globe"
                         }
                         Kirigami.Icon {
                             visible: tabItem.incognito && !tabItem.blank
                             source: "view-private"
-                            width: parent.width * 0.7; height: width
-                            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: -width * 0.3
+                            width: favicon.width * 0.7; height: width
+                            anchors.right: favicon.right; anchors.bottom: favicon.bottom; anchors.margins: -width * 0.3
                         }
                     }
 
                     QQC2.Label {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
+                        visible: strip.expanded
                         text: tabItem.title
                         elide: Text.ElideRight
                         opacity: tabItem.current ? 1 : tabItem.sleeping ? 0.45 : 0.75
-                        font.italic: tabItem.discarded
                     }
 
                     SmallButton {
-                        visible: tabItem.audible || tabItem.muted
+                        visible: strip.expanded && (tabItem.audible || tabItem.muted)
                         icon.name: tabItem.muted ? "audio-volume-muted" : "audio-volume-high"
                         onClicked: tabItem.page.view.audioMuted = !tabItem.muted
                         QQC2.ToolTip.text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"
                     }
                     SmallButton {
+                        visible: strip.expanded
                         icon.name: "window-close"
                         opacity: tabItem.current || hover.hovered ? 1 : 0
                         onClicked: strip.closeRequested(tabItem.index)
@@ -213,7 +244,8 @@ Rectangle {
             Layout.fillWidth: true
             flat: true
             icon.name: "list-add"
-            text: "Nova aba"
+            text: strip.expanded ? "Nova aba" : ""
+            display: strip.expanded ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
             onClicked: strip.newTabRequested()
             QQC2.ToolTip.text: "Nova aba (Ctrl+T)"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
