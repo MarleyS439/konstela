@@ -26,7 +26,7 @@
   <meta name="twitter:image" content="https://marleys439.github.io/konstela/screenshots/start.png" />
 
   <link rel="icon" type="image/svg+xml" href="assets/konstela.svg" />
-  <link rel="stylesheet" href="styles.css?v=1.0.7" />
+  <link rel="stylesheet" href="styles.css?v=1.0.8" />
 </head>
 <body>
   <header class="plasma-panel" role="banner">
@@ -75,7 +75,7 @@
         <div class="hero-copy">
           <div class="hero-kicker">
             <img src="assets/konstela.svg" alt="" width="16" height="16" />
-            <span data-i18n="heroKicker">Web browser for KDE Plasma 6 · v1.0.7</span>
+            <span data-i18n="heroKicker">Web browser for KDE Plasma 6 · v1.0.8</span>
           </div>
           <h1 data-i18n="heroTitle">A private, sandboxed web browser made for KDE Plasma</h1>
           <p class="hero-lead" data-i18n="heroLead">
@@ -99,6 +99,7 @@
             <li class="chip"><span class="dot dot-green"></span> <span data-i18n="chipSandbox">Sandboxed (bubblewrap + Landlock)</span></li>
             <li class="chip"><span class="dot dot-orange"></span> <span data-i18n="chipBlock">Ad and tracker blocker</span></li>
             <li class="chip"><span class="dot dot-purple"></span> <span data-i18n="chipMemory">Sleeping tabs</span></li>
+            <li class="chip"><span class="dot dot-blue"></span> <span data-i18n="chipSync">Nextcloud sync</span></li>
           </ul>
         </div>
 
@@ -166,7 +167,7 @@
               </span>
               <h3 data-i18n="f3Title">Encrypted Passwords</h3>
             </div>
-            <p data-i18n="f3Desc">Saved logins are encrypted with AES-256-GCM using a key derived from your master password (scrypt) and stored in KWallet as opaque entries. Anyone reading the wallet sees neither the passwords nor which sites they belong to. Bookmarks and passwords can sync through your Nextcloud, end-to-end encrypted, with a daily encrypted backup.</p>
+            <p data-i18n="f3Desc">Saved logins are encrypted with AES-256-GCM using a key derived from your master password (scrypt) and stored in KWallet as opaque entries. Anyone reading the wallet sees neither the passwords nor which sites they belong to.</p>
           </article>
 
           <article class="breeze-card accent-purple">
@@ -197,6 +198,22 @@
               <h3 data-i18n="f6Title">At Home in Plasma</h3>
             </div>
             <p data-i18n="f6Desc">Downloads in the Plasma panel with progress on the taskbar, bookmarks, history and open tabs in KRunner, sharing to your phone with KDE Connect, windows that follow Activities, and Kirigami settings that follow the system language.</p>
+          </article>
+
+          <article class="breeze-card accent-blue card-wide">
+            <div class="card-header">
+              <span class="card-icon icon-blue" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 00.6-7.95A6 6 0 006.2 9.1 4.5 4.5 0 007 18z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 14l2-2 2 2M12 12v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <h3><span data-i18n="f7Title">Sync with your Nextcloud</span> <span class="new-pill" data-i18n="newPill">New</span></h3>
+            </div>
+            <p data-i18n="f7Desc">Bookmarks and passwords follow you between computers through your own Nextcloud, with no Konstela account and no third-party server. Sign in with the official Nextcloud login (an app password you can revoke at any time), choose a vault password, and everything is end-to-end encrypted with AES-256-GCM before it leaves your computer: the server only ever stores ciphertext. Changes merge on their own, even with several computers, and deletions travel too.</p>
+            <ul class="card-list">
+              <li data-i18n="f7a">Your profile from Nextcloud: photo, name and e-mail in the menu</li>
+              <li data-i18n="f7b">Daily encrypted backups (last 7), listed in Settings with Restore and Delete</li>
+              <li data-i18n="f7c">A documented, versioned backup format that future versions keep reading</li>
+              <li data-i18n="f7d">Passwords sync only while unlocked; protection against old copies being replayed</li>
+            </ul>
           </article>
         </div>
       </div>
@@ -358,13 +375,13 @@
                 <h3>Arch Linux / CachyOS / EndeavourOS / Manjaro (<code>.pkg.tar.zst</code>)</h3>
                 <p data-i18n="archNote">The package is not signed, so pacman cannot install it straight from the URL. Download it and SHA256SUMS to the same folder, check them, then install the local file. Its dependencies come from the official repositories.</p>
               </div>
-              <a href="https://github.com/MarleyS439/konstela/releases/download/v1.0.7/konstela-1.0.7-1-any.pkg.tar.zst" class="breeze-btn breeze-btn-primary" data-i18n="btnDownloadArch">Download .pkg.tar.zst (v1.0.7)</a>
+              <a href="https://github.com/MarleyS439/konstela/releases/download/v1.0.8/konstela-1.0.8-1-any.pkg.tar.zst" class="breeze-btn breeze-btn-primary" data-i18n="btnDownloadArch">Download .pkg.tar.zst (v1.0.8)</a>
             </div>
             <div class="code-wrap">
-              <pre><code id="cmd-arch">curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.7/konstela-1.0.7-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.7/SHA256SUMS
+              <pre><code id="cmd-arch">curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.8/konstela-1.0.8-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.8/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.7-1-any.pkg.tar.zst</code></pre>
+sudo pacman -U konstela-1.0.8-1-any.pkg.tar.zst</code></pre>
               <button type="button" class="copy-btn" data-copy="cmd-arch" data-i18n="btnCopy">Copy</button>
             </div>
           </div>
@@ -409,6 +426,6 @@ sudo pacman -U konstela-1.0.7-1-any.pkg.tar.zst</code></pre>
     <img id="lightboxImg" src="" alt="" />
   </div>
 
-  <script src="app.js?v=1.0.7"></script>
+  <script src="app.js?v=1.0.8"></script>
 </body>
 </html>

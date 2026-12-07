@@ -1,0 +1,16 @@
+{
+ "format": "konstela-vault",
+ "version": 1,
+ "kind": "backup",
+ "app": "Konstela 1.0.7",
+ "written": "2026-12-07T00:09:59Z",
+ "header": {
+  "n": 131072,
+  "r": 8,
+  "p": 1,
+  "kdf": "scrypt",
+  "salt": "8Ej9P8PCIt6L2XOaQ8BDyA==",
+  "keys": "Y/kuKETK8gznqXz8vx5yUZHIPQIPsZIa+QZLM95Vw3xa2wEsQiw0WWpHcmJ1ap+YI62J0sXoYqUW1VsS8OxYW6J4pPTkrxJw5LAW/u53mwF8NABDR9ZQHfYW9vaenK1QqwHZ5NiDeDtIbc6NVG+omvqsdwwy9+f+f1hqeBMxE2P5U+jwytGbtw=="
+ },
+ "data": "lRYtlmrHATBfFg2FWmahmM7iCt+fC19i2Jx8EU2chm0LdfKJ8ANmPpHS2fzskKqHTygQHYCr1d0RtyzpbSj9vdIuEC+JzbZcvMv3d5tAZA7dqKza2V0vS+5nHukfBALU+a5oRhRsIJeiuxE3MIRmWYyaPr/K8klyWSpGd2chhCeT/w6W/0hWegUUyHMK1rDAcNPILU+AMiHpCW89prdU68rX5DtzH3GddOkpkP+VGds1/+7bj/oLq+nfSfCbDXef+CFtamP8/b0450fdaukEzz2kDTPr1s59cMOHT2DdBMX04zjKOyfzDMXZddB8mZDz/6WWPZxTj/tDpYhR7hF07C4EsqtuhciXMGovWdXlmbe33waH2uoCxS616aRK2L3IEoxsJJBfNnZtzhSCSTm8V22VpUxlfGqFC0a0j4dzPLrC9uT3JTfcz4xcFJ8XI4HgyshfaTifIOE1xyxyiaTlfyHzROcx998tKOL87N40R/rOclRozfzGI97pEYbENKnHe9i7IIrdj80h2Z74zmD3dDNvp/2PsPQkW2LHPmQr5K+HOg=="
+}

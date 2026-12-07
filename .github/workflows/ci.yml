@@ -23,12 +23,15 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm --needed git python pyside6 qt6-webengine qt6-declarative \
-            kirigami kirigami-addons qqc2-desktop-style prison desktop-file-utils shellcheck
+            kirigami kirigami-addons qqc2-desktop-style prison desktop-file-utils shellcheck python-cryptography
 
       - uses: actions/checkout@v4
 
       - name: Python syntax
         run: python -I -c "import ast, sys; [ast.parse(open(f, encoding='utf-8').read(), f) for f in sys.argv[1:]]" main.py sandbox.py krunner/runner.py
+
+      - name: Vault and backup format (frozen fixtures must stay readable)
+        run: python -I tests/test_vault_format.py
 
       - name: QML syntax
         run: |

@@ -356,6 +356,110 @@ Item {
                     onClicked: sp.s.syncByUser()
                 }
             }
+
+            // ---- backups (Konstela/backups no Nextcloud, cifrados como o cofre)
+            FormCard.FormHeader { title: "Backups"; visible: sp.st === "ready" }
+            FormCard.FormCard {
+                id: backupCard
+                visible: sp.st === "ready"
+                onVisibleChanged: if (visible && sp.s) sp.s.refreshBackups()
+                Component.onCompleted: if (sp.s) sp.s.refreshBackups()
+                property string pending: ""
+                function dateText(d) { return d.substring(8, 10) + "/" + d.substring(5, 7) + "/" + d.substring(0, 4) }
+                function sizeText(n) {
+                    return n >= 1048576 ? Number(n / 1048576).toLocaleString(Qt.locale(), "f", 1) + " MB"
+                         : Number(Math.max(1, n / 1024)).toLocaleString(Qt.locale(), "f", 0) + " KB"
+                }
+                FormCard.FormTextDelegate {
+                    text: "Um backup cifrado por dia, guardado no seu Nextcloud"
+                    description: "Os 7 mais recentes ficam guardados. Só abrem com a senha do cofre."
+                    textItem.wrapMode: Text.Wrap
+                    descriptionItem.wrapMode: Text.Wrap
+                }
+                FormCard.FormDelegateSeparator {}
+                Repeater {
+                    model: sp.s ? sp.s.backups : []
+                    delegate: FormCard.AbstractFormDelegate {
+                        id: bk
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        background: null
+                        contentItem: RowLayout {
+                            spacing: Kirigami.Units.largeSpacing
+                            Kirigami.Icon {
+                                source: "document-encrypted"
+                                implicitWidth: Kirigami.Units.iconSizes.medium
+                                implicitHeight: implicitWidth
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    text: backupCard.dateText(bk.modelData.date) + (bk.index === 0 ? " · mais recente" : "")
+                                    elide: Text.ElideRight
+                                }
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    opacity: 0.7
+                                    font: Kirigami.Theme.smallFont
+                                    text: (bk.modelData.modified ? "Gravado às " + new Date(bk.modelData.modified * 1000).toLocaleTimeString(Qt.locale(), "HH:mm") + " · " : "")
+                                          + backupCard.sizeText(bk.modelData.size)
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            QQC2.Button {
+                                text: "Restaurar"
+                                icon.name: "edit-undo"
+                                enabled: sp.s && !sp.s.busy
+                                onClicked: { backupCard.pending = bk.modelData.name; restoreConfirm.open() }
+                            }
+                            QQC2.Button {
+                                text: "Excluir"
+                                icon.name: "edit-delete"
+                                enabled: sp.s && !sp.s.busy
+                                onClicked: { backupCard.pending = bk.modelData.name; deleteBackupConfirm.open() }
+                            }
+                        }
+                    }
+                }
+                FormCard.FormTextDelegate {
+                    visible: sp.s && sp.s.backups.length === 0
+                    text: sp.s && sp.s.backupsLoading ? "Procurando backups…" : "Nenhum backup ainda"
+                    description: sp.s && sp.s.backupsLoading ? "" : "O primeiro é gravado na próxima sincronização, ou agora, no botão abaixo."
+                }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormButtonDelegate {
+                    text: "Fazer backup agora"
+                    description: "Grava o backup de hoje com o que está sincronizado agora (substitui o de hoje, se houver)."
+                    icon.name: "document-save"
+                    enabled: sp.s && !sp.s.busy
+                    onClicked: sp.s.backupNow()
+                }
+                FormCard.FormButtonDelegate {
+                    text: "Atualizar lista"
+                    icon.name: "view-refresh"
+                    enabled: sp.s && !sp.s.backupsLoading
+                    onClicked: sp.s.refreshBackups()
+                }
+            }
+            Kirigami.PromptDialog {
+                id: restoreConfirm
+                title: "Restaurar o backup de " + (backupCard.pending ? backupCard.dateText(backupCard.pending.substring(7, 17)) : "") + "?"
+                subtitle: "Favoritos e senhas voltam a ser exatamente os do backup, neste computador e no Nextcloud "
+                          + "(os outros computadores recebem na próxima sincronização). O que foi criado depois some. "
+                          + "Antes, o estado atual é guardado como o backup de hoje (se restaurar outro dia)."
+                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+                onAccepted: sp.s.restoreBackup(backupCard.pending)
+            }
+            Kirigami.PromptDialog {
+                id: deleteBackupConfirm
+                title: "Excluir o backup de " + (backupCard.pending ? backupCard.dateText(backupCard.pending.substring(7, 17)) : "") + "?"
+                subtitle: "O arquivo é apagado do Nextcloud. Isso não pode ser desfeito."
+                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+                onAccepted: sp.s.deleteBackup(backupCard.pending)
+            }
             FormCard.FormCard {
                 Layout.topMargin: Kirigami.Units.largeSpacing
                 visible: sp.st === "ready" || sp.st === "needPass"

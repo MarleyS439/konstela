@@ -43,7 +43,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication
 
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -1586,6 +1586,101 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# ------------------------------------------------------ formato do cofre e dos backups
+# Especificação completa em FORMATO-DO-COFRE.md. Regras que mantêm as atualizações compatíveis:
+#   - "version" só sobe numa mudança INCOMPATÍVEL. Acrescentar campos ou coleções não muda nada.
+#   - Quem lê ignora o que não conhece e PRESERVA ao regravar (envelope, conteúdo e itens).
+#   - Versão maior do que a conhecida: só leitura, nada é gravado (pede para atualizar o Konstela).
+#   - Versão menor: migrada na leitura e gravada na versão atual.
+VAULT_FORMAT = "konstela-vault"
+VAULT_VERSION = 1
+VAULT_FILE = "vault.kvault"                       # Konstela/vault.kvault no Nextcloud
+VAULT_BACKUP_DIR = "backups"                      # Konstela/backups/backup-AAAA-MM-DD.kvault
+VAULT_BACKUP_RE = re.compile(r"^backup-(\d{4}-\d{2}-\d{2})\.kvault$")
+VAULT_LEGACY_FILE = "vault.json"                  # 1.0.2–1.0.7, sem número de formato
+VAULT_LEGACY_BACKUP_RE = re.compile(r"^vault-\d{4}-\d{2}-\d{2}\.json$")
+_VAULT_AAD_DATA = "konstela-vault"
+_VAULT_AAD_KEYS = "konstela-vault-keys"
+
+
+class VaultError(RuntimeError):
+    pass
+
+
+class VaultTooNew(VaultError):
+    pass
+
+
+def vault_parse(body):
+    """Bytes do arquivo → envelope (dict). Aceita o formato atual e o antigo (sem "format")."""
+    try:
+        doc = json.loads(body)
+    except (ValueError, TypeError):
+        raise VaultError("O arquivo não é um cofre do Konstela (não é JSON).") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("header"), dict) or not isinstance(doc.get("data"), str):
+        raise VaultError("O arquivo não é um cofre do Konstela ou está corrompido.")
+    if "format" not in doc:
+        doc = dict(doc, format=VAULT_FORMAT, version=0)              # 1.0.2–1.0.7
+    if doc.get("format") != VAULT_FORMAT:
+        raise VaultError("O arquivo não é um cofre do Konstela.")
+    v = doc.get("version")
+    if type(v) is not int or v < 0:
+        raise VaultError("O número de versão do cofre é inválido.")
+    if v > VAULT_VERSION:
+        raise VaultTooNew("Este cofre foi gravado por uma versão mais nova do Konstela (formato %d). "
+                          "Atualize o Konstela para usá-lo; nada foi alterado." % v)
+    h = doc["header"]
+    if h.get("kdf", "scrypt") != "scrypt" or not Passwords._params_ok(h) or not isinstance(h.get("keys"), str):
+        raise VaultError("O cabeçalho do cofre é inválido.")
+    return doc
+
+
+def vault_new_header(passphrase):
+    """Cofre novo: chaves aleatórias SK (cofre) e PK (senhas), seladas com scrypt(senha do cofre)."""
+    sk, pk, salt = secrets.token_bytes(32), secrets.token_bytes(32), secrets.token_bytes(16)
+    kek = Passwords._derive(passphrase, salt, Passwords.SCRYPT)
+    keys = json.dumps({"sk": base64.b64encode(sk).decode(), "pk": base64.b64encode(pk).decode()}).encode()
+    header = dict(Passwords.SCRYPT, kdf="scrypt", salt=base64.b64encode(salt).decode(),
+                  keys=Passwords._seal(kek, keys, _VAULT_AAD_KEYS))
+    return header, sk, pk
+
+
+def vault_unlock(header, passphrase):
+    """Senha do cofre → (SK, PK). Senha errada: VaultError."""
+    kek = Passwords._derive(passphrase, base64.b64decode(header["salt"]), header)
+    try:
+        keys = json.loads(Passwords._open(kek, header["keys"], _VAULT_AAD_KEYS))
+        return base64.b64decode(keys["sk"]), base64.b64decode(keys["pk"])
+    except Exception:                                 # noqa: BLE001
+        raise VaultError("Senha do cofre incorreta.") from None
+
+
+def vault_decrypt(doc, sk):
+    """Envelope + SK → conteúdo (dict com "seq", "b", "p" e o que mais houver, preservado)."""
+    try:
+        data = json.loads(Passwords._open(sk, doc["data"], _VAULT_AAD_DATA))
+    except Exception:                                 # noqa: BLE001
+        raise VaultError("Este cofre foi criado com outra chave (recriado em outro computador?).") from None
+    if not isinstance(data, dict):
+        raise VaultError("O conteúdo do cofre está corrompido.")
+    seq = data.get("seq", 0)
+    data["seq"] = seq if type(seq) is int and seq >= 0 else 0
+    for k in ("b", "p"):
+        if not isinstance(data.get(k), dict):
+            data[k] = {}
+    return data
+
+
+def vault_encode(doc, data, sk, kind="vault"):
+    """Conteúdo → bytes do arquivo, na versão atual. Campos desconhecidos do envelope ficam."""
+    out = {k: v for k, v in doc.items() if k not in ("format", "version", "kind", "app", "written", "header", "data")}
+    out = {"format": VAULT_FORMAT, "version": VAULT_VERSION, "kind": kind,
+           "app": "Konstela " + APP_VERSION, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+           "header": doc["header"], **out,
+           "data": Passwords._seal(sk, json.dumps(data, ensure_ascii=False).encode(), _VAULT_AAD_DATA)}
+    return json.dumps(out, ensure_ascii=False, indent=1).encode()
+
+
 class NextcloudSync(QObject):
     """Favoritos e senhas sincronizados pelo Nextcloud, cifrados de ponta a ponta.
 
@@ -1593,7 +1688,7 @@ class NextcloudSync(QObject):
     o Konstela recebe uma senha de aplicativo, que fica no KWallet e pode ser revogada no
     Nextcloud em Configurações → Segurança).
 
-    Cofre: um arquivo Konstela/vault.json na conta. O servidor só vê dados cifrados (AES-256-GCM):
+    Cofre: um arquivo Konstela/vault.kvault na conta (formato em FORMATO-DO-COFRE.md). O servidor só vê dados cifrados (AES-256-GCM):
       - SK (aleatória) cifra o cofre inteiro; PK (aleatória) cifra cada senha, uma a uma.
       - SK e PK vão no cabeçalho do arquivo, cifradas com scrypt(senha do cofre). Num computador
         novo, basta essa senha uma vez.
@@ -1601,7 +1696,8 @@ class NextcloudSync(QObject):
         bloqueadas) e PK fica cifrada com a senha mestra (as senhas só sincronizam desbloqueadas).
     Mescla: base = último estado sincronizado; muda quem mudou desde então (conflito: este
     computador vence). Apagados viram lápides por 90 dias. Grava com If-Match (ETag): se outro
-    computador gravou no meio, lê de novo e refaz. Backup diário cifrado em Konstela/backups (7).
+    computador gravou no meio, lê de novo e refaz. Backup diário cifrado em Konstela/backups (7),
+    que podem ser restaurados ou excluídos nas configurações.
     """
 
     ACCOUNT = "konstela-sync-account"
@@ -1817,16 +1913,11 @@ class NextcloudSync(QObject):
     def _probe_remote(self):
         """Depois do login: o cofre já existe na conta (abrir) ou não (criar)?"""
         try:
-            code, _, body = self._http("GET", self._dav("/vault.json"))
-            if code == 200:
-                header = json.loads(body).get("header")
-                if not isinstance(header, dict):
-                    raise RuntimeError("O cofre no Nextcloud está corrompido.")
-                self._remote_header, mode = header, "open"
-            elif code == 404:
-                self._remote_header, mode = None, "create"
+            doc, _, _ = self._read_vault()
+            if doc is not None:
+                self._remote_header, mode = doc["header"], "open"
             else:
-                raise RuntimeError(f"Não foi possível ler a pasta Konstela no Nextcloud (HTTP {code}).")
+                self._remote_header, mode = None, "create"
             self._post.emit(lambda: (setattr(self, "_mode", mode), self._set("needPass", "")))
         except Exception as exc:                      # noqa: BLE001
             msg = str(exc) or exc.__class__.__name__
@@ -1896,17 +1987,12 @@ class NextcloudSync(QObject):
             def work():
                 try:
                     if mode == "create":
-                        sk, pk, salt = secrets.token_bytes(32), secrets.token_bytes(32), secrets.token_bytes(16)
-                        kek = Passwords._derive(passphrase, salt, Passwords.SCRYPT)
-                        header_new = dict(Passwords.SCRYPT, v=1, kdf="scrypt", salt=base64.b64encode(salt).decode(),
-                                          keys=self._seal(kek, json.dumps({"sk": base64.b64encode(sk).decode(),
-                                                                           "pk": base64.b64encode(pk).decode()}).encode(),
-                                                          "konstela-vault-keys"))
+                        header_new, sk, pk = vault_new_header(passphrase)
                         self._sk = sk
-                        doc = {"header": header_new, "data": self._seal(sk, json.dumps({"b": {}, "p": {}}).encode(), "konstela-vault")}
+                        body = vault_encode({"header": header_new}, {"seq": 0, "b": {}, "p": {}}, sk)
                         self._http("MKCOL", self._dav())
-                        code, _, _ = self._http("PUT", self._dav("/vault.json"), json.dumps(doc).encode(),
-                                                {"If-None-Match": "*", "Content-Type": "application/json"})
+                        code, _, _ = self._http("PUT", self._dav("/" + VAULT_FILE), body,
+                                                {"If-None-Match": "*", "Content-Type": "application/octet-stream"})
                         if code == 412:
                             raise RuntimeError("Outro computador criou o cofre agora há pouco. Tente de novo com a senha dele.")
                         if code not in (200, 201, 204):
@@ -1914,14 +2000,7 @@ class NextcloudSync(QObject):
                     else:
                         if not header:
                             raise RuntimeError("O cofre não foi encontrado no Nextcloud.")
-                        if not Passwords._params_ok(header):
-                            raise RuntimeError("O cabeçalho do cofre é inválido.")
-                        kek = Passwords._derive(passphrase, base64.b64decode(header["salt"]), header)
-                        try:
-                            keys = json.loads(self._open(kek, header["keys"], "konstela-vault-keys"))
-                        except Exception:             # noqa: BLE001
-                            raise RuntimeError("Senha do cofre incorreta.") from None
-                        sk, pk = base64.b64decode(keys["sk"]), base64.b64decode(keys["pk"])
+                        sk, pk = vault_unlock(header, passphrase)
                         self._sk = sk
 
                     def save(kw, h):
@@ -2063,55 +2142,72 @@ class NextcloudSync(QObject):
         return {"url": url, "title": title[:1000] if isinstance(title, str) else "",
                 "icon": icon if isinstance(icon, str) and len(icon) <= 8192 else ""}
 
-    def _sync_run(self, snap, mkey, opts, base, attempt=0):
+    def _hash(self, c):
+        return self._mac(json.dumps(c, sort_keys=True, ensure_ascii=False)) if c is not None else None
+
+    def _read_vault(self):
+        """Lê o cofre da conta: (envelope, etag, é do formato antigo). 404 → (None, None, False)."""
+        code, hdrs, body = self._http("GET", self._dav("/" + VAULT_FILE))
+        legacy = False
+        if code == 404:
+            code, hdrs, body = self._http("GET", self._dav("/" + VAULT_LEGACY_FILE))
+            legacy = True
+        if code == 404:
+            return None, None, False
+        if code != 200:
+            raise RuntimeError(f"Não foi possível ler o cofre (HTTP {code}).")
+        return vault_parse(body), (None if legacy else hdrs.get("ETag")), legacy
+
+    def _sync_run(self, snap, mkey, opts, base, attempt=0, restore=None):
         try:
             sync_b, sync_p, seen = opts
             if self._sk is None:
                 raise RuntimeError("Chave do cofre ausente neste computador.")
             pk = None
-            if sync_p and mkey is not None:
+            if (sync_p or restore) and mkey is not None:
                 sealed = self._kw(lambda kw, h: str(kw.readPassword(h, Passwords.FOLDER, self.PK_ENTRY, APP_ID)))
                 try:
                     pk = self._open(mkey, sealed, "sync-pk")
                 except Exception:                     # noqa: BLE001
                     pk = None                         # senha mestra trocada noutro lugar: só favoritos
+            if restore and pk is None:
+                raise RuntimeError("Desbloqueie as senhas para restaurar um backup.")
             self._http("MKCOL", self._dav())
-            code, hdrs, body = self._http("GET", self._dav("/vault.json"))
-            if code == 404:
+            doc, etag, legacy = self._read_vault()
+            if doc is None:
                 raise RuntimeError("O cofre sumiu do Nextcloud. Desconecte e conecte de novo para recriá-lo.")
-            if code != 200:
-                raise RuntimeError(f"Não foi possível ler o cofre (HTTP {code}).")
-            etag = hdrs.get("ETag")
-            doc = json.loads(body)
-            try:
-                data = json.loads(self._open(self._sk, doc["data"], "konstela-vault"))
-            except Exception:                         # noqa: BLE001
-                raise RuntimeError("O cofre foi recriado em outro computador. Desconecte e conecte de novo.") from None
-            if not isinstance(data, dict):
-                raise RuntimeError("O cofre no Nextcloud está corrompido.")
+            data = vault_decrypt(doc, self._sk)
             # Contra reversão: o servidor não decifra o cofre, mas pode devolver uma versão antiga
             # (cifrada de verdade). Mesclada, ela apagaria aqui as senhas e favoritos mais novos.
             # Cada gravação sobe "seq"; uma versão abaixo da última vista aqui é recusada.
-            seq = data.get("seq", 0)
-            seq = seq if type(seq) is int and seq >= 0 else 0
+            seq = data["seq"]
             if seq < seen:
                 raise RuntimeError("O Nextcloud entregou uma versão mais antiga do cofre do que a já sincronizada "
                                    "aqui (restauração ou adulteração). Nada foi alterado neste computador.")
-            for k in ("b", "p"):
-                if not isinstance(data.get(k), dict):
-                    data[k] = {}
+            if restore:
+                # Restaurar: o conteúdo do backup passa a valer, e a base vira o estado atual deste
+                # computador, para a mescla trocar aqui tudo pelo que está no backup.
+                code, _, bbody = self._http("GET", self._dav(f"/{VAULT_BACKUP_DIR}/{restore}"))
+                if code != 200:
+                    raise RuntimeError(f"Não foi possível ler o backup (HTTP {code}).")
+                bdata = vault_decrypt(vault_parse(bbody), self._sk)
+                # Rede de segurança: o estado de agora vira o backup de hoje (salvo se é ele o restaurado)
+                if restore != f"backup-{time.strftime('%Y-%m-%d')}.kvault":
+                    self._backup(doc, data, force=True)
+                data = dict(bdata, seq=seq)
             now = int(time.time())
-            new_data = {"b": data["b"], "p": data["p"], "seq": seq}
+            # Tudo o que esta versão não conhece segue adiante intacto
+            new_data = dict(data)
             new_base = {"b": base.get("b", {}), "p": base.get("p", {})}
-            changed = False
+            changed = bool(legacy or restore or doc.get("version") != VAULT_VERSION)
             result = {}
 
-            if sync_b:
+            if sync_b or restore:
                 local = {}
                 for b in snap:
                     if b.get("url"):
                         local[self._mac("b", b["url"])] = {"url": b["url"], "title": b.get("title", ""), "icon": b.get("icon", "")}
-                remote = {}
+                remote, raw = {}, {}
                 for i, v in data["b"].items():
                     if not isinstance(v, dict):
                         continue
@@ -2119,16 +2215,28 @@ class NextcloudSync(QObject):
                     if c is None and not v.get("del"):
                         continue                      # item malformado: ignora
                     remote[i] = {"c": c, "m": self._mtime(v)}
-                out_l, out_r, out_b, ch = self._merge(local, remote, base.get("b", {}), now)
-                new_data["b"] = {i: ({"del": 1, "m": v["m"]} if v["c"] is None else {"c": v["c"], "m": v["m"]})
-                                 for i, v in out_r.items()}
+                    raw[i] = v
+                b_base = {i: self._hash(c) for i, c in local.items()} if restore else base.get("b", {})
+                out_l, out_r, out_b, ch = self._merge(local, remote, b_base, now)
+                nb = {}
+                for i, v in out_r.items():
+                    old = raw.get(i, {})
+                    if v["c"] is None:
+                        nb[i] = {"del": 1, "m": v["m"]}
+                    elif v.get("_same") and old:
+                        nb[i] = old                   # inalterado: campos desconhecidos ficam como estão
+                    else:
+                        extra_c = {k: x for k, x in (old.get("c") or {}).items() if k not in v["c"]} if isinstance(old.get("c"), dict) else {}
+                        nb[i] = {**{k: x for k, x in old.items() if k not in ("c", "m", "del")},
+                                 "c": {**extra_c, **v["c"]}, "m": v["m"]}
+                new_data["b"] = nb
                 new_base["b"] = out_b
                 changed |= ch
                 # Ordem: a deste computador, depois os que chegaram (mais antigos primeiro)
                 order = [self._mac("b", b["url"]) for b in snap if b.get("url")]
                 keep = [out_l[i] for i in order if i in out_l]
-                seen = set(order)
-                extra = sorted((i for i in out_l if i not in seen), key=lambda i: out_r[i]["m"])
+                seen_ids = set(order)
+                extra = sorted((i for i in out_l if i not in seen_ids), key=lambda i: out_r[i]["m"])
                 result["bookmarks"] = keep + [out_l[i] for i in extra]
                 result["snap"] = snap
 
@@ -2139,29 +2247,36 @@ class NextcloudSync(QObject):
                     i = self._mac("p", e["host"], e["user"])
                     local[i] = {"o": e["host"], "u": e["user"], "p": e["password"]}
                     kwid[i] = e["id"]
-                remote, blobs = {}, {}
-                for i, v in data.get("p", {}).items():
+                remote, blobs, raw, extras = {}, {}, {}, {}
+                for i, v in data["p"].items():
                     if not isinstance(v, dict):
                         continue
                     if v.get("del"):
                         remote[i] = {"c": None, "m": self._mtime(v)}
+                        raw[i] = v
                         continue
                     try:
                         c = json.loads(self._open(pk, v["s"], i))
                         if not all(isinstance(c[k], str) for k in ("o", "u", "p")):
                             continue
                         remote[i] = {"c": {"o": c["o"], "u": c["u"], "p": c["p"]}, "m": self._mtime(v)}
-                        blobs[i] = v["s"]
+                        blobs[i], raw[i] = v["s"], v
+                        extras[i] = {k: x for k, x in c.items() if k not in ("o", "u", "p")}
                     except Exception:                 # noqa: BLE001 — item corrompido/adulterado: ignora
                         continue
-                out_l, out_r, out_b, ch = self._merge(local, remote, base.get("p", {}), now)
+                p_base = {i: self._hash(c) for i, c in local.items()} if restore else base.get("p", {})
+                out_l, out_r, out_b, ch = self._merge(local, remote, p_base, now)
                 new_p = {}
                 for i, v in out_r.items():
+                    old = raw.get(i, {})
+                    keep_keys = {k: x for k, x in old.items() if k not in ("s", "m", "del")}
                     if v["c"] is None:
                         new_p[i] = {"del": 1, "m": v["m"]}
+                    elif v.get("_same") and i in blobs:
+                        new_p[i] = old
                     else:
-                        s = blobs[i] if v.get("_same") and i in blobs else self._seal(pk, json.dumps(v["c"]).encode(), i)
-                        new_p[i] = {"s": s, "m": v["m"]}
+                        s = self._seal(pk, json.dumps({**extras.get(i, {}), **v["c"]}).encode(), i)
+                        new_p[i] = {**keep_keys, "s": s, "m": v["m"]}
                 new_data["p"] = new_p
                 new_base["p"] = out_b
                 changed |= ch
@@ -2177,48 +2292,172 @@ class NextcloudSync(QObject):
                     self._kw(apply)
                     result["passwordsChanged"] = True
 
-            body_new = None
             if changed:
                 new_data["seq"] = seq + 1
-                doc_new = {"header": doc["header"], "data": self._seal(self._sk, json.dumps(new_data, ensure_ascii=False).encode(), "konstela-vault")}
-                body_new = json.dumps(doc_new).encode()
-                code, hdrs, _ = self._http("PUT", self._dav("/vault.json"), body_new,
-                                           {"Content-Type": "application/json", **({"If-Match": etag} if etag else {})})
+                body_new = vault_encode(doc, new_data, self._sk)
+                cond = {"If-Match": etag} if etag else {"If-None-Match": "*"} if legacy else {}
+                code, hdrs, _ = self._http("PUT", self._dav("/" + VAULT_FILE), body_new,
+                                           {"Content-Type": "application/octet-stream", **cond})
                 if code == 412 and attempt < 3:       # outro computador gravou no meio: refaz
-                    return self._sync_run(snap, mkey, opts, base, attempt + 1)
+                    return self._sync_run(snap, mkey, opts, base, attempt + 1, restore)
                 if code not in (200, 201, 204):
                     raise RuntimeError(f"Não foi possível gravar o cofre (HTTP {code}).")
-            self._backup(body_new or body)
+            if not restore:
+                self._backup(doc, new_data)
+            if legacy:
+                self._drop_legacy()
             if time.time() - self._st.get("profile", {}).get("time", 0) > 6 * 3600:
                 self._fetch_profile()
             result["base"] = new_base
             result["seq"] = new_data["seq"]
+            if restore:
+                result["restored"] = restore
             self._post.emit(lambda: self._sync_done(result, None))
         except Exception as exc:                      # noqa: BLE001
             msg = str(exc) or exc.__class__.__name__
             self._post.emit(lambda: self._sync_done(None, msg))
 
-    def _backup(self, body):
-        """Uma cópia cifrada por dia em Konstela/backups; mantém as 7 mais novas."""
+    def _list_entries(self, sub):
+        """Arquivos de uma pasta do Konstela no Nextcloud: [{name, size, modified (epoch)}]."""
+        code, _, listing = self._http("PROPFIND", self._dav(f"/{sub}/" if sub else "/"), b"", {"Depth": "1"})
+        if code not in (207, 200):
+            return []
+        from email.utils import parsedate_to_datetime
+        out = []
+        for resp in re.findall(rb"<[^>]*:?response\b.*?</[^>]*:?response>", listing, re.S):
+            href = re.search(rb"<[^>]*href>([^<]+)</[^>]*href>", resp)
+            if not href:
+                continue
+            name = urllib.parse.unquote(href.group(1).decode("utf-8", "replace")).rstrip("/").rsplit("/", 1)[-1]
+            size = re.search(rb"<[^>]*getcontentlength>(\d+)</", resp)
+            mod = re.search(rb"<[^>]*getlastmodified>([^<]+)</", resp)
+            try:
+                mtime = int(parsedate_to_datetime(mod.group(1).decode()).timestamp()) if mod else 0
+            except (TypeError, ValueError):
+                mtime = 0
+            out.append({"name": name, "size": int(size.group(1)) if size else 0, "modified": mtime})
+        return out
+
+    def _list_dir(self, sub):
+        return [e["name"] for e in self._list_entries(sub)]
+
+    def _drop_legacy(self):
+        """Formato antigo (1.0.2–1.0.7) já convertido: apaga vault.json e os backups vault-*.json."""
+        try:
+            self._http("DELETE", self._dav("/" + VAULT_LEGACY_FILE))
+            for n in self._list_dir(VAULT_BACKUP_DIR):
+                if VAULT_LEGACY_BACKUP_RE.match(n):
+                    self._http("DELETE", self._dav(f"/{VAULT_BACKUP_DIR}/{n}"))
+        except Exception:                             # noqa: BLE001
+            pass
+
+    def _backup(self, doc, data, force=False):
+        """Uma cópia cifrada por dia em Konstela/backups (formato do cofre, kind "backup"); 7 mais novas."""
         today = time.strftime("%Y-%m-%d")
-        if self._st.get("backup") == today:
+        if self._st.get("backup") == today and not force:
             return
         try:
-            self._http("MKCOL", self._dav("/backups"))
-            code, _, _ = self._http("PUT", self._dav(f"/backups/vault-{today}.json"), body, {"Content-Type": "application/json"})
+            self._http("MKCOL", self._dav("/" + VAULT_BACKUP_DIR))
+            name = f"backup-{today}.kvault"
+            code, _, _ = self._http("PUT", self._dav(f"/{VAULT_BACKUP_DIR}/{name}"), vault_encode(doc, data, self._sk, "backup"),
+                                    {"Content-Type": "application/octet-stream"})
             if code not in (200, 201, 204):
                 return
-            code, _, listing = self._http("PROPFIND", self._dav("/backups/"), b"", {"Depth": "1"})
-            names = sorted(set(re.findall(rb"vault-(\d{4}-\d{2}-\d{2})\.json", listing)))
-            for d in names[:-self.KEEP_BACKUPS]:
-                self._http("DELETE", self._dav(f"/backups/vault-{d.decode()}.json"))
-            self._post.emit(lambda: (self._st.__setitem__("backup", today), self._save_state()))
+            dates = sorted({m.group(1) for n in self._list_dir(VAULT_BACKUP_DIR) if (m := VAULT_BACKUP_RE.match(n))})
+            for d in dates[:-self.KEEP_BACKUPS]:
+                self._http("DELETE", self._dav(f"/{VAULT_BACKUP_DIR}/backup-{d}.kvault"))
+            self._post.emit(lambda: (self._st.__setitem__("backup", today), self._save_state(), self.refreshBackups()))
         except Exception:                             # noqa: BLE001 — backup não pode derrubar a sincronização
             pass
+
+    # ---- backups: listar e restaurar
+    backupsChanged = Signal()
+    _backups = []
+
+    @Property("QVariantList", notify=backupsChanged)
+    def backups(self):
+        return self._backups
+
+    @Slot()
+    def refreshBackups(self):
+        if self._state != "ready":
+            return
+
+        self._backups_loading = True
+        self.backupsChanged.emit()
+
+        def work():
+            try:
+                out = []
+                for e in self._list_entries(VAULT_BACKUP_DIR):
+                    m = VAULT_BACKUP_RE.match(e["name"])
+                    if m:
+                        out.append(dict(e, date=m.group(1)))
+                out.sort(key=lambda e: e["date"], reverse=True)
+            except Exception:                         # noqa: BLE001
+                out = []
+            self._post.emit(lambda: (setattr(self, "_backups", out), setattr(self, "_backups_loading", False),
+                                     setattr(self, "_backups_loaded", True), self.backupsChanged.emit()))
+        self._thread(work, "nextcloud-backups")
+
+    _backups_loading = False
+    _backups_loaded = False
+
+    @Property(bool, notify=backupsChanged)
+    def backupsLoading(self):
+        return self._backups_loading
+
+    @Slot(str)
+    def deleteBackup(self, name):
+        if self._state != "ready" or not VAULT_BACKUP_RE.match(name or ""):
+            return
+
+        def work():
+            try:
+                code, _, _ = self._http("DELETE", self._dav(f"/{VAULT_BACKUP_DIR}/{name}"))
+                ok = code in (200, 204, 404)
+            except Exception:                         # noqa: BLE001
+                ok = False
+            if ok and name == f"backup-{time.strftime('%Y-%m-%d')}.kvault":
+                self._post.emit(lambda: (self._st.pop("backup", None), self._save_state()))
+            self._post.emit(lambda: self.message.emit("Backup excluído" if ok else "Não foi possível excluir o backup.", not ok))
+            self._post.emit(self.refreshBackups)
+        self._thread(work, "nextcloud-backup-delete")
+
+    @Slot()
+    def backupNow(self):
+        """Grava (ou atualiza) o backup de hoje com o estado sincronizado agora."""
+        if self._state != "ready" or self._busy:
+            return
+        self._st.pop("backup", None)
+        self._manual = True
+        self._after_sync = self.refreshBackups
+        self.syncNow()
+
+    _after_sync = None
+
+    @Slot(str)
+    def restoreBackup(self, name):
+        """Troca favoritos e senhas (aqui e no Nextcloud) pelo conteúdo do backup."""
+        if self._state != "ready" or self._busy or not VAULT_BACKUP_RE.match(name or ""):
+            return
+
+        def go():
+            self._busy = True
+            self._manual = True
+            self._after_sync = self.refreshBackups
+            self.stateChanged.emit()
+            snap = [dict(b) for b in self._store._bookmarks]
+            opts = (self._st["bookmarks"], self._st["passwords"], int(self._st.get("seq", 0)))
+            base = json.loads(json.dumps(self._st["base"]))
+            mkey = self._pw._key
+            self._thread(lambda: self._sync_run(snap, mkey, opts, base, restore=name), "nextcloud-restore")
+        self._pw._require(go)
 
     def _sync_done(self, result, error):
         self._busy = False
         manual, self._manual = self._manual, False
+        after, self._after_sync = self._after_sync, None
         if error:
             self._error = error
             self.stateChanged.emit()
@@ -2252,6 +2491,15 @@ class NextcloudSync(QObject):
                 finally:
                     self._applying = False
             self.stateChanged.emit()
+            if result.get("restored"):
+                d = VAULT_BACKUP_RE.match(result["restored"]).group(1)
+                self.message.emit("Backup de %s/%s/%s restaurado" % (d[8:10], d[5:7], d[:4]), False)
+            elif after is not None:
+                self.message.emit("Backup de hoje gravado no Nextcloud", False)
+        if after is not None:
+            after()
+        elif not error and not self._backups_loaded:
+            self.refreshBackups()
         if self._again and self._state == "ready":
             self._soon.start()
 
