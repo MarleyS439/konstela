@@ -40,7 +40,7 @@ Rectangle {
     }
     onVisibleChanged: { if (!visible) closeCardMenu(); poke() }
 
-    // ---- parada: depois de alguns segundos sem mexer, a constelação aparece devagar;
+    // ---- parada: depois de alguns segundos sem mexer, a busca pulsa devagar;
     // qualquer movimento a esconde na hora. Só com a página visível, a janela ativa, as
     // animações do Plasma ligadas e a opção ligada nas configurações.
     readonly property bool ambientAllowed: page.visible && Window.active && Kirigami.Units.longDuration > 0
@@ -124,12 +124,15 @@ Rectangle {
 
     color: Kirigami.Theme.backgroundColor
 
-    IdleSky {
-        id: sky
-        anchors.fill: parent
+    // Estado do pulso da busca: aparece devagar quando a página fica parada, some na hora
+    Item {
+        id: ambient
         opacity: page.idle ? 1 : 0
         visible: opacity > 0
-        running: visible
+        readonly property bool running: visible
+        // No tema escuro a cor de destaque é clareada (um roxo ou azul médio quase some no fundo escuro)
+        readonly property color accent: Kirigami.Theme.backgroundColor.hslLightness < 0.5
+                                        ? Qt.lighter(Kirigami.Theme.highlightColor, 1.6) : Kirigami.Theme.highlightColor
         Behavior on opacity { NumberAnimation { duration: page.idle ? 1800 : 150; easing.type: Easing.InOutSine } }
     }
 
@@ -232,17 +235,17 @@ Rectangle {
                 border.color: search.activeFocus ? Kirigami.Theme.focusColor : Qt.alpha(Kirigami.Theme.textColor, 0.2)
                 Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
 
-                // Halo que respira com a constelação: brilho difuso e um anel na cor de destaque,
+                // Halo que respira quando a página fica parada: brilho difuso e um anel na cor de destaque,
                 // que crescem e acendem juntos (atrás da caixa, só quando a página está parada)
                 Item {
                     id: halo
                     z: -1
                     anchors.fill: parent
-                    opacity: sky.opacity
-                    visible: sky.visible
+                    opacity: ambient.opacity * 0.5          // metade da força: presente, sem chamar demais
+                    visible: ambient.visible
                     property real breath: 0          // 0 a 1
                     SequentialAnimation on breath {
-                        running: sky.running
+                        running: ambient.running
                         loops: Animation.Infinite
                         NumberAnimation { to: 1; duration: 2000; easing.type: Easing.InOutSine }
                         NumberAnimation { to: 0; duration: 2000; easing.type: Easing.InOutSine }
@@ -251,7 +254,7 @@ Rectangle {
                         anchors.fill: parent
                         radius: searchBox.radius
                         color: searchBox.color
-                        shadow.color: Qt.alpha(sky.accent, 0.6 + 0.4 * halo.breath)
+                        shadow.color: Qt.alpha(ambient.accent, 0.6 + 0.4 * halo.breath)
                         shadow.size: Kirigami.Units.gridUnit * (0.9 + 1.3 * halo.breath)
                     }
                     Rectangle {
@@ -260,7 +263,7 @@ Rectangle {
                         radius: searchBox.radius + Kirigami.Units.smallSpacing
                         color: "transparent"
                         border.width: 3
-                        border.color: sky.accent
+                        border.color: ambient.accent
                         opacity: 0.5 + 0.5 * halo.breath
                     }
                 }

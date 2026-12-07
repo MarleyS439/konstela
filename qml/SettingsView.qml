@@ -174,8 +174,8 @@ Item {
                     onToggled: view.store.setForceDark(checked)
                 }
                 FormCard.FormSwitchDelegate {
-                    text: "Constelação na nova aba"
-                    description: "Depois de alguns segundos parado na página inicial, estrelas na cor de destaque pulsam ao fundo. Some ao mexer o mouse ou digitar."
+                    text: "Pulso na busca da nova aba"
+                    description: "Depois de alguns segundos parado na página inicial, a caixa de busca pulsa na cor de destaque. Some ao mexer o mouse ou digitar."
                     checked: view.store ? view.store.idleSky : true
                     onToggled: view.store.setIdleSky(checked)
                 }
