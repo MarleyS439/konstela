@@ -5549,6 +5549,12 @@ def main():
 
     # O Qt não recebe os endereços: opções como -platformpluginpath viriam de um link malicioso
     app = QApplication(sys.argv[:1])
+    # Com o tema de plataforma do portal (modo sandbox, para seguir claro/escuro ao vivo), o tema de
+    # ícones pode não vir definido; sem isto a interface ficaria sem ícones. Fora da sandbox o
+    # plasma-integration já define o tema, então só completamos quando está vazio.
+    if not QIcon.themeName():
+        QIcon.setThemeName("breeze")
+    QIcon.setFallbackThemeName("breeze")
     # Menus do motor web (botão direito nas páginas) e diálogos do Qt no idioma do sistema
     translations = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
     app._translators = []

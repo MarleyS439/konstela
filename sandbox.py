@@ -460,6 +460,12 @@ def bwrap_args(proxy_sock, sync_fd, extra_env=None):
     # Temp do motor num caminho compartilhado com o host: a capa da mídia (mpris:artUrl) escrita pelo
     # Chromium passa a ser legível pelo Plasma, que então mostra a capa na barra de tarefas.
     env["TMPDIR"] = str(SOCKET_DIR / "tmp")
+    # Tema claro/escuro ao vivo: dentro da sandbox o kdeglobals fica congelado (bind de arquivo, inode
+    # preso), então o plasma-integration não vê a troca de tema. O tema de plataforma do portal segue
+    # o color-scheme do sistema pelo org.freedesktop.portal.Settings (já liberado). O estilo visual
+    # continua sendo org.kde.desktop (Breeze); o main.py fixa o tema de ícones para não se perder.
+    # Fora da sandbox isto não é definido: o plasma-integration nativo já acompanha o tema.
+    env["QT_QPA_PLATFORMTHEME"] = "xdgdesktopportal"
     env["KONSTELA_SANDBOXED"] = "1"
     env["NO_AT_BRIDGE"] = "1"
     env.update(extra_env or {})
