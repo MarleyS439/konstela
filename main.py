@@ -1114,13 +1114,14 @@ class Store(QObject):
     # discardMinutes 0 = só tira abas da memória quando ela aperta de verdade (pressão/PSI), nunca por
     # relógio. Congelar (freezeMinutes) continua: pausa a CPU sem recarregar. Assim o navegador cuida
     # da memória sozinho sem derrubar a máquina e sem ficar recarregando abas à toa.
-    RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 0, "avoidAv1": True, "compress": True}
+    RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 0, "avoidAv1": True,
+                         "compress": True, "gpuAcceleration": True}
 
     @Property("QVariantMap", notify=prefsChanged)
     def resourcePrefs(self):
         saved = self._settings.get("resources") if isinstance(self._settings.get("resources"), dict) else {}
         out = dict(self.RESOURCE_DEFAULTS)
-        for k in ("enabled", "avoidAv1", "compress"):
+        for k in ("enabled", "avoidAv1", "compress", "gpuAcceleration"):
             if isinstance(saved.get(k), bool):
                 out[k] = saved[k]
         for k in ("freezeMinutes", "discardMinutes"):
@@ -1134,7 +1135,7 @@ class Store(QObject):
         if key not in self.RESOURCE_DEFAULTS:
             return
         prefs = self.resourcePrefs
-        prefs[key] = bool(value) if key in ("enabled", "avoidAv1", "compress") else max(0.0, min(24 * 60.0, float(value)))
+        prefs[key] = bool(value) if key in ("enabled", "avoidAv1", "compress", "gpuAcceleration") else max(0.0, min(24 * 60.0, float(value)))
         self._settings["resources"] = prefs
         self._save_settings()
         self.prefsChanged.emit()
@@ -5622,14 +5623,18 @@ def harden_engine_environment():
             if not any(f == d or f.startswith(d + "=") or f.startswith(d) for d in DANGEROUS_FLAGS)]
     # --process-per-site: abas do mesmo site dividem um processo (10 abas do YouTube = 1 processo,
     # não 10). Sites diferentes continuam separados (--site-per-process).
-    # Aceleração por GPU para o FPS da página (sem isto o Chromium pintava/rolava em software):
-    #   --enable-gpu-rasterization  rasteriza o conteúdo na GPU (rolagem e páginas pesadas fluidas);
-    #   --enable-zero-copy          sobe as texturas sem cópia extra pela CPU;
-    #   --ignore-gpu-blocklist      liga a aceleração mesmo quando o Chromium barra o driver por
-    #                               precaução (Intel/i915 e afins são estáveis). Se algum dia surgir
-    #                               artefato/travada de vídeo num hardware, esta é a primeira a tirar.
-    for f in ("--site-per-process", "--process-per-site", "--enable-smooth-scrolling",
-              "--enable-gpu-rasterization", "--enable-zero-copy", "--ignore-gpu-blocklist"):
+    base_flags = ["--site-per-process", "--process-per-site", "--enable-smooth-scrolling"]
+    # Aceleração por GPU (ligável em Configurações → Desempenho; vale ao reabrir o navegador):
+    #   ligada  → --enable-gpu-rasterization (rasteriza o conteúdo na GPU: rolagem e páginas pesadas
+    #             fluidas), --enable-zero-copy (texturas sem cópia extra pela CPU) e
+    #             --ignore-gpu-blocklist (necessária para a rasterização por GPU de fato engatar no
+    #             Linux/Intel, onde fica barrada por precaução);
+    #   desligada → --disable-gpu, tudo em software (resgate para hardware/driver com falhas de imagem).
+    if gpu_acceleration_enabled():
+        base_flags += ["--enable-gpu-rasterization", "--enable-zero-copy", "--ignore-gpu-blocklist"]
+    else:
+        base_flags.append("--disable-gpu")
+    for f in base_flags:
         if f not in kept:
             kept.append(f)
     # Sem o processo de reserva que o Chromium deixa aberto para o próximo site (~13 MB parados);
@@ -5648,6 +5653,19 @@ def data_dir_path():
     """Mesmo caminho do QStandardPaths.AppDataLocation, mas sem precisar do QApplication."""
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     return Path(base) / APP_ID
+
+
+def gpu_acceleration_enabled():
+    """Lê a preferência de aceleração por GPU direto do settings.json. O harden_engine_environment
+    roda antes do motor e do QApplication, então não dá para usar o Store aqui. Padrão: ligada."""
+    try:
+        data = json.loads((data_dir_path() / "settings.json").read_text(encoding="utf-8"))
+        res = data.get("resources")
+        if isinstance(res, dict) and isinstance(res.get("gpuAcceleration"), bool):
+            return res["gpuAcceleration"]
+    except Exception:                          # noqa: BLE001  (sem arquivo/ilegível: padrão ligado)
+        pass
+    return True
 
 
 # ----------------------------------------------------------------- main

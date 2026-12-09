@@ -873,6 +873,18 @@ Item {
                     onToggled: view.store.setResourcePref("avoidAv1", checked)
                 }
             }
+
+            FormCard.FormHeader { title: "Gráficos" }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    text: "Aceleração por GPU"
+                    description: "Deixa a placa de vídeo desenhar e rolar as páginas (mais fluido, menos processador). Desligue só se aparecerem falhas de imagem ou travamentos — aí tudo passa a ser desenhado pelo processador."
+                    checked: perfPage.prefs.gpuAcceleration !== false
+                    onToggled: view.store.setResourcePref("gpuAcceleration", checked)
+                }
+            }
+            FormCard.FormSectionText { text: "A mudança vale ao reabrir o navegador." }
+
             Component.onCompleted: if (view.resources) view.resources.refresh()
         }
     }
