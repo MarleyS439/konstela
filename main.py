@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import (
-    Property, QMetaObject, QObject, QProcess, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
+    Property, QMetaObject, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
 )
 from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
 import PySide6.QtWebChannel  # noqa: F401  (registra o qwebchannel.js nos recursos)
@@ -5673,17 +5673,26 @@ def harden_engine_environment():
             kept[feats[0]] += "," + off
     else:
         kept.append("--disable-features=" + off)
+    def enable_features(names):
+        """Acrescenta features a --enable-features, mantendo uma só ocorrência da flag."""
+        en = [i for i, f in enumerate(kept) if f.startswith("--enable-features=")]
+        if en:
+            cur = kept[en[0]].split("=", 1)[1].split(",")
+            kept[en[0]] = "--enable-features=" + ",".join([c for c in cur + [n for n in names if n not in cur] if c])
+        else:
+            kept.append("--enable-features=" + ",".join(names))
+
+    # Controles de mídia do sistema (MPRIS): deixa o Plasma pausar/avançar e ver a faixa ao passar o
+    # mouse no ícone da barra de tarefas (e as teclas de mídia funcionarem). O QtWebEngine traz o
+    # código do Chromium, mas só registra o serviço org.mpris.MediaPlayer2.* com estas features
+    # ligadas; o sandbox já permite possuir esse nome no barramento (ver DBUS_RULES, --own=...mpris).
+    enable_features(["HardwareMediaKeyHandling", "MediaSessionService"])
+
     # VA-API: decodificar vídeo na GPU (opção em Configurações → Desempenho; só faz sentido com a
     # aceleração por GPU ligada). Reduz processador, calor e bateria em vídeo. VaapiVideoDecodeLinuxGL
     # é o que faz a VA-API engatar no backend GL (ANGLE) que o Chromium usa aqui.
     if gpu_acceleration_enabled() and hw_video_decode_enabled():
-        on = ["VaapiVideoDecoder", "VaapiVideoDecodeLinuxGL"]
-        en = [i for i, f in enumerate(kept) if f.startswith("--enable-features=")]
-        if en:
-            cur = kept[en[0]].split("=", 1)[1].split(",")
-            kept[en[0]] = "--enable-features=" + ",".join([c for c in cur + [f for f in on if f not in cur] if c])
-        else:
-            kept.append("--enable-features=" + ",".join(on))
+        enable_features(["VaapiVideoDecoder", "VaapiVideoDecodeLinuxGL"])
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(kept)
 
 
@@ -5758,7 +5767,18 @@ def main():
     app.setApplicationDisplayName(APP_NAME)
     app.setDesktopFileName(APP_ID)
     app.setApplicationVersion(APP_VERSION)
-    app.setWindowIcon(QIcon.fromTheme(APP_ID, QIcon(str(BASE_DIR / "icons" / "konstela.svg"))))
+    # Ícone da janela: no Wayland (Plasma 6, protocolo xdg-toplevel-icon) o Qt manda um raster ao
+    # compositor. Um QIcon feito só de SVG tem availableSizes() vazio e acaba indo num tamanho único
+    # pequeno, que o Plasma amplia → pixela na barra de tarefas. Então renderizamos o SVG em vários
+    # tamanhos, dando buffers nítidos até painéis grandes/HiDPI. (O ícone do lançador no .desktop
+    # continua sendo recolorido para o acento pelo KIconLoader; aqui o importante é a nitidez.)
+    _svg_icon = str(BASE_DIR / "icons" / "konstela.svg")
+    win_icon = QIcon()
+    for _sz in (16, 22, 24, 32, 48, 64, 96, 128, 256, 512):
+        win_icon.addFile(_svg_icon, QSize(_sz, _sz))
+    if win_icon.isNull():
+        win_icon = QIcon.fromTheme(APP_ID)
+    app.setWindowIcon(win_icon)
 
     data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
     cache_dir = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
