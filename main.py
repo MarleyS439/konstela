@@ -4843,7 +4843,10 @@ class Plasma(QObject):
                                         "requestView", GLib.Variant("(sia{sv})", (APP_ID, 3, hints)),      # 3 = cancelar + pausar
                                         GLib.VariantType.new("(o)"), Gio.DBusCallFlags.NO_AUTO_START, 1500, None)
             path = reply.unpack()[0]
-            return path if isinstance(path, str) and path.startswith("/JobViewServer/") else None
+            # O Plasma atual devolve /org/kde/notificationmanager/jobs/JobView_N; o kuiserver antigo
+            # devolvia /JobViewServer/JobView_N. Aceitar só o antigo fazia o job ser criado no Plasma
+            # mas o caminho ser descartado — sem nome/progresso, sem terminar e sem cancelar.
+            return path if isinstance(path, str) and path.startswith("/") and "JobView" in path else None
         except Exception:                      # noqa: BLE001  (sem painel é degradação aceitável)
             return None
 

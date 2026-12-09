@@ -330,10 +330,14 @@ DBUS_RULES = [
     "--call=org.freedesktop.ScreenSaver=org.freedesktop.ScreenSaver.UnInhibit@/ScreenSaver",
     "--call=org.freedesktop.PowerManagement.Inhibit=org.freedesktop.PowerManagement.Inhibit.*"
     "@/org/freedesktop/PowerManagement/Inhibit",
-    # downloads no painel do Plasma (plasmashell)
+    # downloads no painel do Plasma (plasmashell). O Plasma atual cria o job em
+    # /org/kde/notificationmanager/jobs/JobView_N; o kuiserver antigo usava /JobViewServer/JobView_N.
+    # Liberamos os dois caminhos (sem o novo, update/terminate/cancelar eram bloqueados no Plasma atual).
     "--call=org.kde.JobViewServer=org.kde.JobViewServerV2.requestView@/JobViewServer",
     "--call=org.kde.JobViewServer=org.kde.JobViewV3.*@/JobViewServer/*",
     "--broadcast=org.kde.JobViewServer=org.kde.JobViewV3.*@/JobViewServer/*",
+    "--call=org.kde.JobViewServer=org.kde.JobViewV3.*@/org/kde/notificationmanager/jobs/*",
+    "--broadcast=org.kde.JobViewServer=org.kde.JobViewV3.*@/org/kde/notificationmanager/jobs/*",
     # KDE Connect: listar aparelhos e enviar um link (nada de SMS, comandos, arquivos…)
     "--call=org.kde.kdeconnect=org.kde.kdeconnect.daemon.devices@/modules/kdeconnect",
     "--call=org.kde.kdeconnect=org.freedesktop.DBus.Properties.Get@/modules/kdeconnect/devices/*",
