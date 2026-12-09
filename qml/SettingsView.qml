@@ -16,6 +16,7 @@ Item {
 
     property var window                       // janela principal (Main.qml)
     property var store
+    property var cleaner
     property var passwords
     property var adblock
     property var permissions
@@ -510,7 +511,7 @@ Item {
                 Layout.topMargin: Kirigami.Units.largeSpacing
                 visible: sp.st === "ready" || sp.st === "needPass"
                 FormCard.FormButtonDelegate {
-                    text: "Desconectar esta conta"
+                    text: "Sair da conta"
                     description: "Revoga o acesso do Konstela no Nextcloud. Favoritos e senhas continuam neste computador e o cofre continua na nuvem."
                     icon.name: "system-log-out"
                     onClicked: disconnectConfirm.open()
@@ -519,10 +520,21 @@ Item {
             Kirigami.PromptDialog {
                 id: disconnectConfirm
                 parent: sp.dialogHost
-                title: "Desconectar do Nextcloud?"
-                subtitle: "A sincronização para neste computador. Nada é apagado."
-                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
-                onAccepted: sp.s.disconnect()
+                title: "Sair da conta do Nextcloud?"
+                subtitle: "A sincronização para neste computador: suas senhas, favoritos e histórico deixam de ser copiados e atualizados entre os seus dispositivos. O que já está aqui — e o cofre na nuvem — continua; só as mudanças novas deixam de ser sincronizadas."
+                standardButtons: Kirigami.Dialog.NoButton
+                customFooterActions: [
+                    Kirigami.Action {
+                        text: "Continuar sincronizando"
+                        icon.name: "dialog-ok"
+                        onTriggered: disconnectConfirm.close()
+                    },
+                    Kirigami.Action {
+                        text: "Sair e parar de sincronizar"
+                        icon.name: "system-log-out"
+                        onTriggered: { sp.s.disconnect(); disconnectConfirm.close() }
+                    }
+                ]
             }
 
             FormCard.FormCard {
@@ -653,8 +665,15 @@ Item {
                     text: "Apagar dados de navegação…"
                     description: "Agora, por período, ou sempre ao fechar"
                     icon.name: "edit-clear-history"
-                    onClicked: { view.window.raiseWindow(); view.window.openClearDialog() }
+                    onClicked: clearDataDialog.open()
                 }
+            }
+            // Ancorado no overlay da janela de configurações; senão o modal abriria atrás dela
+            ClearDataDialog {
+                id: clearDataDialog
+                parent: QQC2.Overlay.overlay
+                store: view.store
+                cleaner: view.cleaner
             }
         }
     }

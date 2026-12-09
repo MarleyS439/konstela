@@ -808,6 +808,7 @@ Kirigami.ApplicationWindow {
         id: settingsView
         window: root
         store: root.store
+        cleaner: root.cleaner
         passwords: root.passwords
         adblock: root.adblock
         permissions: root.permissions
