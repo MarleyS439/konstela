@@ -26,6 +26,9 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
+from secret_store import SecretStore, read_secret_fd, retrieve_portal_secret
+
 from PySide6.QtCore import (
     Property, QMetaObject, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
 )
@@ -1264,8 +1267,11 @@ class Passwords(QObject):
     unlockFailed = Signal(str)
     _post = Signal(object)
 
-    def __init__(self):
+    def __init__(self, data_dir=None):
         super().__init__()
+        # Onde fica o armazém local cifrado (portal Secret). Fora disso, cai no KWallet.
+        self._data_dir = Path(data_dir) if data_dir else None
+        self._secret = self._portal_secret()
         # Tag aleatória por sessão: os scripts da página não a conhecem (o nosso script roda
         # num mundo isolado), então não conseguem forjar pedidos de preenchimento ou de salvar.
         self._tag = f"konstela-pw-{secrets.token_hex(16)}:"
@@ -1288,32 +1294,82 @@ class Passwords(QObject):
     def _run_on_main(self, fn):
         fn()
 
+    def _portal_secret(self):
+        """Chave do portal Secret: do fd herdado (passado pelo sandbox.py, consumido uma vez) ou,
+        FORA do sandbox, direto. Dentro do sandbox sem fd não tenta (o D-Bus passa pelo proxy e a
+        identidade se perderia): devolve None → cai no KWallet."""
+        fd = os.environ.pop("KONSTELA_SECRET_FD", None)   # pop: não vaza para processos filhos
+        if fd is not None:
+            try:
+                return read_secret_fd(int(fd))
+            except (ValueError, OSError):
+                return None
+        if os.environ.get("KONSTELA_SANDBOXED") != "1":
+            return retrieve_portal_secret()
+        return None
+
+    def _migrate_from_kwallet(self, dbus, store):
+        """Copia a pasta do KWallet para o armazém novo, TUDO-ou-nada (não apaga do KWallet).
+        Devolve 'none' (nada a migrar — usuário novo), 'migrated' (copiado) ou 'fail' (há dados
+        mas não deu para lê-los agora → usar o KWallet nesta sessão e tentar de novo depois)."""
+        if dbus is None:
+            return "none"
+        try:
+            bus = dbus.SessionBus()
+            kw = dbus.Interface(bus.get_object("org.kde.kwalletd6", "/modules/kwalletd6"), "org.kde.KWallet")
+            h = int(kw.open(kw.networkWallet(), dbus.Int64(0), APP_ID, timeout=300))
+            if h < 0:
+                return "fail"
+            if not kw.hasFolder(h, self.FOLDER, APP_ID):
+                return "none"
+            entries = list(kw.entryList(h, self.FOLDER, APP_ID))
+            if not entries:
+                return "none"
+            pairs = [(str(k), str(kw.readPassword(h, self.FOLDER, k, APP_ID) or "")) for k in entries]
+        except Exception:                 # noqa: BLE001 — falha de leitura: não arrisca migração parcial
+            return "fail"
+        for k, v in pairs:                # só grava depois de ler tudo com sucesso
+            store.writePassword(0, self.FOLDER, k, v, APP_ID)
+        return "migrated"
+
+    def _make_backend(self, dbus):
+        """SecretStore (portal) quando há chave e o armazém está pronto/migrável; senão o KWallet
+        cru — comportamento antigo e fallback seguro."""
+        if self._secret is not None and self._data_dir is not None:
+            store = SecretStore(self._data_dir / "secrets.kdb", self._secret)
+            if not store.is_empty():
+                return store              # já migrado/em uso
+            if self._migrate_from_kwallet(dbus, store) != "fail":
+                return store              # 'none' (novo) ou 'migrated'
+            # 'fail': dados no KWallet inacessíveis agora → KWallet nesta sessão
+        if dbus is None:
+            raise RuntimeError("python-dbus não está instalado")
+        bus = dbus.SessionBus()
+        return dbus.Interface(bus.get_object("org.kde.kwalletd6", "/modules/kwalletd6"), "org.kde.KWallet")
+
     def _worker(self):
         try:
             import dbus
         except ImportError:
             dbus = None
-        kw = None
+        backend = None                    # SecretStore (portal) ou a interface do KWallet
         while True:
             op, done = self._q.get()
             result, error = None, None
             try:
-                if dbus is None:
-                    raise RuntimeError("python-dbus não está instalado")
-                if kw is None:
-                    bus = dbus.SessionBus()
-                    kw = dbus.Interface(bus.get_object("org.kde.kwalletd6", "/modules/kwalletd6"),
-                                        "org.kde.KWallet")
-                handle = int(kw.open(kw.networkWallet(), dbus.Int64(0), APP_ID, timeout=300))
+                if backend is None:
+                    backend = self._make_backend(dbus)
+                winid = dbus.Int64(0) if dbus is not None else 0
+                handle = int(backend.open(backend.networkWallet(), winid, APP_ID, timeout=300))
                 if handle < 0:
                     raise RuntimeError("A carteira não foi aberta.")
-                if not kw.hasFolder(handle, self.FOLDER, APP_ID):
-                    kw.createFolder(handle, self.FOLDER, APP_ID)
-                result = op(kw, handle)
+                if not backend.hasFolder(handle, self.FOLDER, APP_ID):
+                    backend.createFolder(handle, self.FOLDER, APP_ID)
+                result = op(backend, handle)
             except Exception as exc:          # noqa: BLE001 — qualquer erro vira mensagem
                 error = str(exc) or exc.__class__.__name__
                 if "dbus" in exc.__class__.__module__:
-                    kw = None
+                    backend = None
             # done entra como argumento padrão: a variável do laço muda com o próximo pedido
             self._post.emit(lambda r=result, e=error, d=done: d(r, e))
 
@@ -5836,7 +5892,7 @@ def main():
     store = Store(data_dir)
     apply_secure_dns(store.secureDns)              # antes de o motor fazer a primeira consulta
     start_urls = resolve_targets(store, request)
-    passwords = Passwords()
+    passwords = Passwords(data_dir)
     notifier = Notifier(cache_dir)
     adblock = AdBlocker(store, cache_dir)
 

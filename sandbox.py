@@ -36,6 +36,9 @@ import socket
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
+from secret_store import retrieve_portal_secret
+
 APP_DIR = Path(__file__).resolve().parent
 APP_ID = "konstela"
 HOME = Path.home()
@@ -614,6 +617,16 @@ def main():
     extra = dict({"KONSTELA_LANDLOCK": "1"} if locked else {}, **nextcloud_hint())
     if compact_fd is not None:
         extra["KONSTELA_COMPACT_FD"] = str(compact_fd)
+    # Chave do portal Secret recuperada AQUI (fora do bwrap, onde o portal vê o próprio Konstela) e
+    # passada por um fd herdado — o processo de dentro guarda as senhas cifradas com ela, sem precisar
+    # falar com o kwalletd. 64 bytes cabem no buffer do pipe, então dá para escrever e fechar sem leitor.
+    secret = retrieve_portal_secret()
+    if secret:
+        sr, sw = os.pipe()
+        os.write(sw, secret)
+        os.close(sw)
+        os.set_inheritable(sr, True)
+        extra["KONSTELA_SECRET_FD"] = str(sr)
     args = bwrap_args(proxy_sock, sync_fd, extra)
     os.set_inheritable(sync_fd, True)
     try:

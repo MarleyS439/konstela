@@ -21,14 +21,14 @@ sha256sums=('SKIP')
 check() {
     cd "$pkgname-$pkgver"
     python -I -c "import ast, sys; [ast.parse(open(f, encoding='utf-8').read(), f) for f in sys.argv[1:]]" \
-        main.py sandbox.py krunner/runner.py
+        main.py sandbox.py secret_store.py krunner/runner.py
 }
 
 package() {
     cd "$pkgname-$pkgver"
     local app=/usr/share/konstela
     install -dm755 "$pkgdir$app"
-    cp -r --no-preserve=ownership main.py sandbox.py qml js icons krunner "$pkgdir$app/"
+    cp -r --no-preserve=ownership main.py sandbox.py secret_store.py qml js icons krunner "$pkgdir$app/"
     find "$pkgdir$app" -name __pycache__ -type d -prune -exec rm -rf {} +
     find "$pkgdir$app" -type d -exec chmod 755 {} +
     find "$pkgdir$app" -type f -exec chmod 644 {} +

@@ -139,7 +139,7 @@ mkdir -p "$APPS" "$ICONS" "$BIN" "$RUNNERS" "$SERVICES"
 if [ "$SRC" != "$DIR" ]; then
   rm -rf "$DIR.novo"
   mkdir -p "$DIR.novo"
-  for item in main.py sandbox.py qml js icons krunner konstela.desktop install.sh LICENSE THIRD-PARTY-NOTICES.md; do
+  for item in main.py sandbox.py secret_store.py qml js icons krunner konstela.desktop install.sh LICENSE THIRD-PARTY-NOTICES.md; do
     [ -e "$SRC/$item" ] && cp -a "$SRC/$item" "$DIR.novo/"
   done
   find "$DIR.novo" -name __pycache__ -type d -prune -exec rm -rf {} +
