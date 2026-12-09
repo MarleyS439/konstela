@@ -8,7 +8,8 @@
 //    da barra de endereço (ou Ctrl+Shift+L) — um gesto na interface do navegador, que a página
 //    não consegue forjar nem induzir com um clique disfarçado.
 //  • Antes de escrever, o campo passa por uma checagem rigorosa (safeField): precisa estar
-//    visível DE VERDADE e por cima de tudo. Campo escondido/coberto = página de segurança.
+//    visível DE VERDADE e por cima de tudo. Se reprovar, o navegador NÃO escreve no ato: mostra o
+//    motivo e só preenche se a pessoa confirmar explicitamente (force), ciente do risco.
 //  • A oferta de salvar só vem de envios reais (isTrusted) e com limite de frequência.
 (function () {
     "use strict";
@@ -233,12 +234,16 @@
         if (!pw) return JSON.stringify({ ok: false, reason: safeField(all[0]) });
         return JSON.stringify({ ok: true, reason: "" });
     };
-    // Segundo passo (só se o primeiro deu certo): escreve, conferindo de novo no mesmo instante
-    window.__konstelaFill = function (user, password) {
-        const pw = Array.from(document.querySelectorAll("input[type=password]")).find((p) => safeField(p) === "");
+    // Segundo passo (só se o primeiro deu certo): escreve, conferindo de novo no mesmo instante.
+    // force = a pessoa confirmou explicitamente preencher mesmo com a checagem reprovando (ela viu o
+    // motivo num diálogo do navegador). Aí aceita o primeiro campo de senha visível, ou qualquer um.
+    window.__konstelaFill = function (user, password, force) {
+        const all = Array.from(document.querySelectorAll("input[type=password]"));
+        let pw = all.find((p) => safeField(p) === "");
+        if (!pw && force) pw = all.find(visible) || all[0];
         if (!pw) return JSON.stringify({ ok: false, reason: "o campo mudou ou ficou escondido no último instante" });
         const u = userFieldFor(pw);
-        if (u && user && safeField(u) === "") setValue(u, user);
+        if (u && user && (force || safeField(u) === "")) setValue(u, user);
         setValue(pw, password);
         lastSent = (user || "") + "\u0000" + password;    // não oferecer salvar o que acabou de preencher
         lastTime = Date.now();

@@ -238,6 +238,37 @@ Kirigami.ApplicationWindow {
         onOpened: dontAsk.checked = false
     }
 
+    // Preencher a senha mesmo com a checagem de segurança reprovando o campo — só no seu clique.
+    Kirigami.PromptDialog {
+        id: fillConfirm
+        parent: root.overlay
+        property var theTab: null
+        property string theUser: ""
+        property string reason: ""
+        title: "Preencher a senha mesmo assim?"
+        subtitle: "Por segurança, o Konstela não teve certeza de que o campo de senha é o que você está vendo na página.\n\n"
+                  + "Motivo: " + (reason || "campo de login em formato incomum") + ".\n\n"
+                  + "Preencher assim mesmo coloca sua senha salva nesse campo. Se este site não for confiável, "
+                  + "ele poderia ler a senha sem você perceber. Só continue se você confia neste site e sabe que o campo é real."
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: "Preencher assim mesmo"
+                icon.name: "dialog-password"
+                onTriggered: {
+                    const t = fillConfirm.theTab, u = fillConfirm.theUser
+                    fillConfirm.close()
+                    if (t) t.fillAnyway(u)
+                }
+            },
+            Kirigami.Action {
+                text: "Cancelar"
+                icon.name: "dialog-cancel"
+                onTriggered: fillConfirm.close()
+            }
+        ]
+    }
+
     // Fechar a janela: libera as abas (e a contagem de abas anônimas) e avisa o main.py
     onClosing: (close) => {
         if (!closeConfirmed && store.confirmCloseTabs && !windows.isEnding()) {
@@ -637,6 +668,17 @@ Kirigami.ApplicationWindow {
     // ---- senhas
     property int loginCheckId: -1
     property var loginCandidate: null
+
+    // A checagem de segurança barrou um preenchimento que a pessoa pediu (ex.: campo em iframe,
+    // shadow DOM ou coberto por algo no layout). Em vez do beco-sem-saída, mostra o motivo e deixa
+    // a pessoa decidir, ciente do risco. fillAnyway só é chamado no clique explícito dela.
+    function askFillAnyway(tab, reason, user) {
+        if (tab !== root.currentTab) return
+        fillConfirm.theTab = tab
+        fillConfirm.theUser = user || ""
+        fillConfirm.reason = reason || ""
+        fillConfirm.open()
+    }
 
     function onLoginSubmitted(host, user, password) {
         if (!host || store.isNeverSave(host))
@@ -1690,6 +1732,7 @@ Kirigami.ApplicationWindow {
                             onFullScreenToggled: (on) => root.setWebFullScreen(on)
                             onCloseRequested: root.closeTab(index)
                             onLoginSubmitted: (host, user, password) => root.onLoginSubmitted(host, user, password)
+                            onFillBlocked: (reason, user) => root.askFillAnyway(tabDelegate, reason, user)
                             onInspectRequested: fromMenu => root.inspect(tabDelegate, fromMenu)
                             onContextMenuRequested: info => root.pageMenuItem().show(tabDelegate, info)
                             onElementBlocked: rule => rule

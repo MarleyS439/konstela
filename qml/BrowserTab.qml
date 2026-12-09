@@ -454,9 +454,14 @@ Item {
     // ---------------------------------------------------------- senhas
     // Nada é preenchido sozinho: só pela chave da barra (ou Ctrl+Shift+L), um gesto na interface
     // do navegador que a página não forja. Antes de pedir a senha ao KWallet, o campo da página
-    // passa por uma checagem rigorosa; campo escondido ou coberto = alerta de segurança.
+    // passa por uma checagem rigorosa; se não passar, o navegador NÃO preenche no ato: avisa o
+    // motivo e pede uma confirmação explícita (fillAnyway) antes de escrever a senha.
     property int pendingRequest: -1
     property string pendingUser: ""
+    property bool pendingForce: false
+    // A checagem de segurança barrou um preenchimento pedido por você; a janela decide se oferece
+    // confirmar assim mesmo (motivo legível em reason).
+    signal fillBlocked(string reason, string user)
 
     function requestFill(user) {
         if (!origin) return
@@ -465,21 +470,36 @@ Item {
             let res = null
             try { res = JSON.parse(r) } catch (e) { return }
             if (!res.ok) {
-                if (res.reason) tab.anomaly("hidden-field", { reason: res.reason, repeat: true })
+                // Sem campo nenhum: nada a fazer. Com campo mas reprovado: oferece confirmar
+                // assim mesmo (não enche no ato e não dispara o alerta de página inteira).
+                if (res.reason) tab.fillBlocked(res.reason, want)
                 return
             }
+            tab.pendingForce = false
             tab.pendingRequest = Math.floor(Math.random() * 1e9)
             tab.pendingUser = want
             tab.passwords.requestFor(tab.pendingRequest, tab.origin, true)
         })
     }
 
-    function fill(user, password) {
-        const script = "window.__konstelaFill ? window.__konstelaFill(" + JSON.stringify(user) + "," + JSON.stringify(password) + ") : ''"
+    // Preencher mesmo com a checagem reprovando: só depois de uma confirmação explícita sua.
+    function fillAnyway(user) {
+        if (!origin) return
+        tab.pendingForce = true
+        tab.pendingRequest = Math.floor(Math.random() * 1e9)
+        tab.pendingUser = user || ""
+        tab.passwords.requestFor(tab.pendingRequest, tab.origin, true)
+    }
+
+    function fill(user, password, force) {
+        const script = "window.__konstelaFill ? window.__konstelaFill(" + JSON.stringify(user) + ","
+                        + JSON.stringify(password) + "," + (force ? "true" : "false") + ") : ''"
         web.runJavaScript(script, WebEngineScript.ApplicationWorld, r => {
             let res = null
             try { res = JSON.parse(r) } catch (e) { return }
-            if (!res.ok && res.reason) tab.anomaly("hidden-field", { reason: res.reason, repeat: true })
+            // Sem força: reprovou de novo no último instante → oferece confirmar. Com força: se ainda
+            // assim não deu, o campo sumiu de fato; não insiste.
+            if (!res.ok && res.reason && !force) tab.fillBlocked(res.reason, user)
         })
     }
 
@@ -488,9 +508,11 @@ Item {
         function onCredentialsReady(requestId, host, creds) {
             if (requestId !== tab.pendingRequest) return
             tab.pendingRequest = -1
+            const force = tab.pendingForce
+            tab.pendingForce = false
             if (host !== tab.origin || creds.length === 0) return
             const c = creds.find(c => c.user === tab.pendingUser) || creds[0]
-            tab.fill(c.user, c.password)
+            tab.fill(c.user, c.password, force)
         }
     }
 
@@ -783,6 +805,8 @@ Item {
                         }
                     },
                     Kirigami.Action {
+                        // Só o endereço disfarçado (userinfo-url) tem uma versão "limpa" para abrir.
+                        visible: tab.alert !== null && tab.alert.kind === "userinfo-url"
                         text: "Abrir “" + (tab.alert && tab.alert.info ? tab.alert.info.host : "") + "” sem o disfarce"
                         icon.name: "go-next"
                         onTriggered: {
