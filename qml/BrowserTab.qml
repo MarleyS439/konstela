@@ -282,9 +282,11 @@ Item {
     property bool waveActive: false        // Main liga quando: a aba está tocando som + waves ligadas
     onWaveActiveChanged: { waveSetup(waveActive); if (!waveActive) { audioLevel = 0; audioTone = 0 } }
 
-    // srcObject entra na conta: chamadas WebRTC (WhatsApp, Meet…) usam MediaStream sem src — sem
-    // isto o botão de mídia pisca (some e volta) conforme o áudio da voz vai e vem na chamada.
-    readonly property string mediaStateJs: "(function(){const m=[...document.querySelectorAll('video,audio')].filter(e=>e.currentSrc||e.src||e.srcObject);"
+    // Só mídia de verdade: elementos com fonte de URL (currentSrc/src). Fluxos de MediaStream
+    // (srcObject) — o áudio remoto das chamadas de Discord/Meet/Teams/WhatsApp — ficam de fora, para
+    // o botão de mídia valer só para mídia e NÃO aparecer/sumir conforme a voz vai e vem na chamada.
+    // A aba ainda mostra o indicador de som e o botão de silenciar na barra lateral de abas.
+    readonly property string mediaStateJs: "(function(){const m=[...document.querySelectorAll('video,audio')].filter(e=>e.currentSrc||e.src);"
         + "const md=navigator.mediaSession&&navigator.mediaSession.metadata;"
         // Capa: escolhe a maior resolução do artwork e busca a imagem na rede DENTRO da página
         // (fetch→blob→dataURL), guardando embutida em window.__konstelaArt. O chrome nunca vai à
@@ -319,7 +321,7 @@ Item {
                 r.art = ""
             }
             tab.media = r
-            if (r.count === 0 && !web.recentlyAudible) tab.hasMedia = false
+            if (r.count === 0) tab.hasMedia = false       // sem elemento de mídia com URL: não é mídia
             else if (r.playing) tab.hasMedia = true
         })
     }
@@ -400,7 +402,8 @@ Item {
     Connections {
         target: web
         function onRecentlyAudibleChanged() {
-            if (web.recentlyAudible) tab.hasMedia = true
+            // Som começou/parou: reavalia a mídia real. Não liga o botão só por estar audível — assim
+            // a chamada (que toca voz sem um elemento de mídia com URL) não faz o botão piscar.
             tab.refreshMedia()
         }
     }

@@ -40,6 +40,20 @@ Kirigami.ApplicationWindow {
     property var sync: null                 // definido por main.py (Nextcloud)
     property bool syncLoginHere: false      // esta janela pediu o login do Nextcloud
     property bool syncWaiting: false
+    // Aviso "acabei de conectar e estou trazendo os dados": ligado ao conectar (login/senha do
+    // cofre → ready) e desligado quando o 1º sync termina. _syncPrevState/_syncWasBusy acompanham
+    // as transições (busy também dispara stateChanged).
+    property bool syncIntro: false
+    property string _syncPrevState: ""
+    property bool _syncWasBusy: false
+    // Ícone de sincronização na barra do topo enquanto navega: aparece enquanto o sync roda. Um
+    // tempo mínimo de exibição evita piscar em sincronizações muito rápidas.
+    readonly property bool syncActive: !!sync && sync.state === "ready" && sync.busy
+    property bool syncShow: false
+    onSyncActiveChanged: {
+        if (syncActive) { syncShow = true; syncMinTimer.restart() }
+        else if (!syncMinTimer.running) syncShow = false
+    }
     // O navegador padrão pode ter mudado nas Configurações do Sistema enquanto a janela estava fora de foco
     onActiveChanged: if (active && defaultBrowser) defaultBrowser.refresh()
     property var plasma: null               // definido por main.py (integração com o Plasma)
@@ -242,6 +256,9 @@ Kirigami.ApplicationWindow {
     Kirigami.PromptDialog {
         id: fillConfirm
         parent: root.overlay
+        // Sem teto, a largura segue a maior linha do texto e o modal fica largo demais; com o teto,
+        // o texto quebra em linhas e fica bem distribuído.
+        maximumWidth: Kirigami.Units.gridUnit * 26
         property var theTab: null
         property string theUser: ""
         property string reason: ""
@@ -759,6 +776,11 @@ Kirigami.ApplicationWindow {
         id: noticeTimer
         onTriggered: if (noticeBox.mouseOver) restart(); else root.notice = null
     }
+    Timer {                               // tempo mínimo que o ícone de sync fica visível (anti-piscar)
+        id: syncMinTimer
+        interval: 1200
+        onTriggered: if (!root.syncActive) root.syncShow = false
+    }
     function printPage(t) {
         if (!t || t.isBlank || !printer) return
         t.printPage(printer)
@@ -871,6 +893,22 @@ Kirigami.ApplicationWindow {
             if (root.syncWaiting && root.sync.state !== "login") {
                 root.syncWaiting = false
                 if (root.sync.state === "needPass") settingsView.open("sync")
+            }
+            const s = root.sync
+            if (s) {
+                // Acabei de conectar (login/senha do cofre → ready): mostra o aviso de que está
+                // trazendo os dados. Não dispara no arranque normal (checking → ready).
+                if (s.state === "ready" && (root._syncPrevState === "login" || root._syncPrevState === "needPass"))
+                    root.syncIntro = true
+                // 1º sync após conectar terminou (busy caiu): confirma e tira o aviso
+                if (root.syncIntro && root._syncWasBusy && !s.busy && s.state === "ready") {
+                    root.syncIntro = false
+                    root.showPassiveNotification("Nextcloud sincronizado: favoritos e senhas atualizados", "short")
+                }
+                // Desconectou ou deu erro: não deixa o aviso preso
+                if (s.state !== "ready" && s.state !== "checking") root.syncIntro = false
+                root._syncPrevState = s.state
+                root._syncWasBusy = s.busy
             }
         }
         function onOpenUrl(url) {
@@ -1281,6 +1319,13 @@ Kirigami.ApplicationWindow {
                             }
                         }
                     }
+                    NavButton {
+                        id: syncButton
+                        visible: root.syncShow
+                        icon.name: "state-sync"
+                        tip: "Sincronizando com o Nextcloud…"
+                        onClicked: settingsView.open("sync")
+                    }
                     MediaButton {
                         id: mediaButton
                         tabRepeater: tabRepeater
@@ -1480,6 +1525,18 @@ Kirigami.ApplicationWindow {
                     }
                 }
                 HoverHandler { id: noticeHover }
+            }
+
+            // Acabei de conectar ao Nextcloud: aviso de que está trazendo os dados (some ao terminar)
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                visible: root.syncIntro
+                type: Kirigami.MessageType.Information
+                icon.name: "state-sync"
+                text: root.sync && root.sync.busy
+                    ? "Conectado ao Nextcloud — trazendo seus favoritos e senhas…"
+                    : "Conectado ao Nextcloud — preparando a sincronização…"
             }
 
             // Pedidos de permissão (microfone, câmera, notificações…)

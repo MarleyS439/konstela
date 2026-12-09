@@ -757,14 +757,33 @@ Item {
     Component {
         id: securityPage
         FormCard.FormCardPage {
+            FormCard.FormHeader { title: "Isolamento" }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    id: sandboxSwitch
+                    text: "Isolar o navegador (bubblewrap)"
+                    description: (view.store && view.store.sandbox)
+                        ? "Ligado: o navegador só enxerga Downloads, suas pastas pessoais (só leitura) e os próprios dados. Recomendado."
+                        : "Desligado: roda com acesso normal ao sistema (menos proteção se um site o explorar), mas o tema do KDE acompanha claro/escuro ao vivo."
+                    checked: view.store ? view.store.sandbox : true
+                    onToggled: {
+                        // Desfaz o toggle visual na hora; quem decide (e aplica, reiniciando) é a confirmação.
+                        const want = checked
+                        checked = Qt.binding(() => view.store ? view.store.sandbox : true)
+                        sandboxConfirm.want = want
+                        sandboxConfirm.open()
+                    }
+                }
+            }
+
             FormCard.FormHeader { title: "Proteções ativas" }
             FormCard.FormCard {
                 FormCard.FormTextDelegate {
                     icon.name: view.appInfo.sandboxed ? "security-high" : "security-low"
-                    text: view.appInfo.sandboxed ? "Isolamento do Konstela: ativo" : "Isolamento do Konstela: desligado"
+                    text: view.appInfo.sandboxed ? "Isolamento agora: ativo" : "Isolamento agora: desligado"
                     description: view.appInfo.sandboxed
-                        ? "O navegador só enxerga Downloads, suas pastas pessoais (só leitura) e os próprios dados."
-                        : "Aberto com KONSTELA_NO_SANDBOX=1 ou sem bubblewrap instalado."
+                        ? ("Em vigor nesta sessão. Fonte: bubblewrap" + (view.appInfo.landlock ? " + Landlock." : "."))
+                        : "Em vigor nesta sessão (desligado nas configurações ou KONSTELA_NO_SANDBOX=1)."
                 }
                 FormCard.FormDelegateSeparator {}
                 FormCard.FormTextDelegate {
@@ -803,6 +822,37 @@ Item {
                     enabled: view.securityLog && view.securityLog.events.length > 0
                     onClicked: view.securityLog.clear()
                 }
+            }
+
+            Kirigami.PromptDialog {
+                id: sandboxConfirm
+                parent: QQC2.Overlay.overlay
+                property bool want: true
+                // Com o teto o texto quebra em linhas e o modal fica bem distribuído (não largo demais).
+                maximumWidth: Kirigami.Units.gridUnit * 26
+                title: want ? "Ligar o isolamento?" : "Desligar o isolamento?"
+                subtitle: want
+                    ? "O Konstela vai fechar e abrir de novo, isolado com o bubblewrap — mais proteção caso um site tente explorar o navegador."
+                    : "O Konstela vai fechar e abrir de novo SEM isolamento: passa a ter acesso normal ao sistema, "
+                      + "com menos proteção se um site o explorar. Em troca, o tema do KDE acompanha claro/escuro ao "
+                      + "vivo. Só desligue se precisar."
+                standardButtons: Kirigami.Dialog.NoButton
+                customFooterActions: [
+                    Kirigami.Action {
+                        text: "Cancelar"
+                        icon.name: "dialog-cancel"
+                        onTriggered: sandboxConfirm.close()
+                    },
+                    Kirigami.Action {
+                        text: sandboxConfirm.want ? "Ligar e reiniciar" : "Desligar e reiniciar"
+                        icon.name: "system-reboot"
+                        onTriggered: {
+                            if (view.store) view.store.setSandbox(sandboxConfirm.want)
+                            sandboxConfirm.close()
+                            if (view.cleaner) view.cleaner.restartForMode()
+                        }
+                    }
+                ]
             }
         }
     }

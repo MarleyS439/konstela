@@ -19,13 +19,13 @@ QQC2.ToolButton {
         tabCount
         for (let i = 0; i < tabRepeater.count; i++) {
             const t = tabRepeater.itemAt(i)
-            if (t && (t.hasMedia || t.view.recentlyAudible)) out.push(i)
+            if (t && t.hasMedia) out.push(i)              // só mídia real (não "apenas audível", ex.: chamadas)
         }
         return out
     }
     readonly property bool anyPlaying: mediaTabs.some(i => {
         const t = tabRepeater.itemAt(i)
-        return t && (t.media.playing || t.view.recentlyAudible)
+        return t && t.media.playing
     })
 
     // Toca/pausa a aba de mídia mais recente (teclas de mídia, clique do meio)

@@ -20,6 +20,7 @@ Sem bwrap ou xdg-dbus-proxy instalados, o Konstela se recusa a abrir sem isolame
 que KONSTELA_NO_SANDBOX=1 seja definido de propósito.
 """
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -299,6 +300,17 @@ def run_direct(extra_env=None):
     os.execve(sys.executable, [sys.executable, "-I", str(APP_DIR / "main.py")] + sys.argv[1:], env)
 
 
+def sandbox_pref_enabled():
+    """Preferência de isolamento, lida direto do settings.json (como gpu_acceleration_enabled no
+    main.py, sem precisar do Qt). Padrão: ligado. É o que o interruptor de Segurança grava; ao
+    trocá-lo, o navegador sai com código 97 e o lançador o reabre, relendo esta preferência."""
+    try:
+        data = json.loads((DATA_DIR / "settings.json").read_text(encoding="utf-8"))
+        return data.get("sandbox", True) is not False
+    except Exception:                          # noqa: BLE001  (sem arquivo/ilegível: padrão ligado)
+        return True
+
+
 # Variáveis que passam para dentro (o resto é descartado)
 ENV_KEEP = re.compile(r"^(HOME|USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z_]+|TZ|PATH|TERM|"
                       r"XDG_(CURRENT_DESKTOP|SESSION_TYPE|SESSION_DESKTOP|SESSION_CLASS|ACTIVATION_TOKEN|"
@@ -559,6 +571,12 @@ def main():
     if os.environ.get("KONSTELA_NO_SANDBOX") == "1":
         print("Konstela: rodando SEM isolamento (KONSTELA_NO_SANDBOX=1).", file=sys.stderr)
         run_direct()
+    if not sandbox_pref_enabled():
+        print("Konstela: rodando SEM isolamento (desligado nas configurações de Segurança).", file=sys.stderr)
+        # KONSTELA_NO_SANDBOX=1 no ambiente para o main.py rodar direto; sem isso, o guarda do
+        # __main__ do main.py (que olha essa variável, não a preferência) o faria re-executar o
+        # lançador, que releria a preferência e cairia aqui de novo — um laço infinito de exec.
+        run_direct({"KONSTELA_NO_SANDBOX": "1"})
     missing = [p for p in ("bwrap", "xdg-dbus-proxy") if not shutil.which(p)]
     if not missing:
         enter_scope()

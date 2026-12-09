@@ -44,7 +44,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.27"
+APP_VERSION = "1.0.28"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -1050,6 +1050,17 @@ class Store(QObject):
     @Slot(bool)
     def setForceDark(self, on):
         self._settings["forceDark"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    # ---- isolamento (bubblewrap): lido pelo lançador (sandbox.py) no arranque. Trocar reinicia.
+    @Property(bool, notify=prefsChanged)
+    def sandbox(self):
+        return self._settings.get("sandbox", True) is not False
+
+    @Slot(bool)
+    def setSandbox(self, on):
+        self._settings["sandbox"] = bool(on)
         self._save_settings()
         self.prefsChanged.emit()
 
@@ -4339,12 +4350,22 @@ class DataCleaner(QObject):
         write_private(self._pending, json.dumps(cur))
 
     restart_requested = False
+    switch_mode = False
 
     @Slot()
     def restart(self):
         # Reinicia no MESMO processo (os.execv no fim do main): dentro do isolamento, um processo
         # filho morreria junto com este.
         DataCleaner.restart_requested = True
+        QGuiApplication.quit()
+
+    @Slot()
+    def restartForMode(self):
+        # Trocar isolamento liga/desliga o bwrap, o que não dá para fazer no mesmo processo (de
+        # dentro da sandbox não há como sair dela). Então saímos com código 97: o lançador
+        # (launch.sh / sandbox.py) reabre o Konstela relendo a preferência e aplica o novo modo.
+        DataCleaner.restart_requested = True
+        DataCleaner.switch_mode = True
         QGuiApplication.quit()
 
     # ---- ao fechar
@@ -5869,6 +5890,13 @@ def main():
         DataCleaner.wipe_pending(data_dir, keep=True)
     if DataCleaner.restart_requested:
         single.close()
+        if DataCleaner.switch_mode:
+            # Troca de modo de isolamento: o lançador (launch.sh) reabre ao ver o código 97. Usamos
+            # os._exit, não sys.exit: a finalização completa do interpretador roda os destrutores
+            # estáticos do QtWebEngine/Chromium, que podem cair no encerramento e mascarar o código
+            # de saída (o supervisor não reabriria). O os._exit sai na hora com o 97 exato; o que
+            # precisava gravar já foi no aboutToQuit (flush do histórico) e no wipe_pending acima.
+            os._exit(97)
         os.execv(sys.executable, [sys.executable, "-I", str(BASE_DIR / "main.py")])
     sys.exit(code)
 

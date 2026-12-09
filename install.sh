@@ -139,7 +139,7 @@ mkdir -p "$APPS" "$ICONS" "$BIN" "$RUNNERS" "$SERVICES"
 if [ "$SRC" != "$DIR" ]; then
   rm -rf "$DIR.novo"
   mkdir -p "$DIR.novo"
-  for item in main.py sandbox.py qml js icons krunner konstela.desktop konstela-no-sandbox.desktop install.sh LICENSE THIRD-PARTY-NOTICES.md; do
+  for item in main.py sandbox.py qml js icons krunner konstela.desktop install.sh LICENSE THIRD-PARTY-NOTICES.md; do
     [ -e "$SRC/$item" ] && cp -a "$SRC/$item" "$DIR.novo/"
   done
   find "$DIR.novo" -name __pycache__ -type d -prune -exec rm -rf {} +
@@ -151,16 +151,33 @@ if [ "$SRC" != "$DIR" ]; then
   mv "$DIR.novo" "$DIR"
 fi
 
+# Supervisor de lançamento: roda o navegador (isolado ou não, conforme a preferência decidida
+# pelo sandbox.py). Se ele sair pedindo troca de modo de isolamento (código 97), reabre — é o
+# "fecha e abre de novo" ao ligar/desligar o isolamento nas configurações de Segurança.
+cat > "$DIR/launch.sh" <<SCRIPT
+#!/bin/sh
+# Konstela launcher/supervisor (created by install.sh)
+/usr/bin/python3 -I "$DIR/sandbox.py" "\$@"
+code=\$?
+while [ "\$code" -eq 97 ]; do
+  /usr/bin/python3 -I "$DIR/sandbox.py"
+  code=\$?
+done
+exit "\$code"
+SCRIPT
+chmod +x "$DIR/launch.sh"
+
+# Ícone único: o lançador decide o modo pela preferência; o .desktop chama o supervisor
 sed "s|@DIR@|$DIR|g" "$DIR/konstela.desktop" > "$APPS/konstela.desktop"
-sed "s|@DIR@|$DIR|g" "$DIR/konstela-no-sandbox.desktop" > "$APPS/konstela-no-sandbox.desktop"
 cp "$DIR/icons/konstela.svg" "$ICONS/konstela.svg"
-rm -f "$APPS/navegador-kde.desktop"
+rm -f "$APPS/navegador-kde.desktop" "$APPS/konstela-no-sandbox.desktop"   # tira o ícone antigo "sem isolamento"
 
 cat > "$BIN/konstela" <<SCRIPT
 #!/bin/sh
 # Konstela (created by install.sh)
-# runs sandboxed (bubblewrap); KONSTELA_NO_SANDBOX=1 turns that off, at your own risk
-exec /usr/bin/python3 -I "$DIR/sandbox.py" "\$@"
+# runs sandboxed (bubblewrap) by default; toggle it in Settings → Security,
+# or set KONSTELA_NO_SANDBOX=1 to force it off for one launch, at your own risk
+exec "$DIR/launch.sh" "\$@"
 SCRIPT
 chmod +x "$BIN/konstela"
 
