@@ -209,15 +209,34 @@ Item {
     signal downloadsBlocked(string host, var view)
     signal downloadRefused(var view, string raw, string url)
 
+    // "Salvar como": o próximo download (link/imagem/mídia pelo menu) deve perguntar a pasta.
+    // A página inteira ("Salvar página como…") é detectada direto por isSavePageDownload.
+    property bool promptNext: false
+    onPromptNextChanged: if (promptNext) promptReset.restart()
+    Timer { id: promptReset; interval: 2000; onTriggered: profiles.promptNext = false }
+
     // Destino tem de ficar DENTRO da pasta de Downloads, com um nome simples (sem caminho,
     // sem arquivo oculto, sem caracteres de disfarce). Fora disso, o download é cancelado.
+    // Exceção: num "Salvar como", o usuário escolhe o destino num diálogo nativo e ele é respeitado.
     function vetDownload(download, profile) {
         if (!security) { download.cancel(); return false }
         // "Salvar página como…": a página inteira, com imagens e estilos, num arquivo .mhtml
-        if (download.isSavePageDownload) {
+        const savePage = download.isSavePageDownload
+        if (savePage) {
             download.savePageFormat = WebEngineDownloadRequest.MimeHtmlSaveFormat
             const base = download.downloadFileName.replace(/\.[^.]*$/, "") || "pagina"
             download.downloadFileName = base + ".mhtml"
+        }
+        const askWhere = savePage || promptNext
+        promptNext = false
+        if (askWhere) {
+            if (!store) { download.cancel(); return false }
+            const chosen = store.pickSaveLocation(download.downloadFileName, profile.downloadPath)
+            if (!chosen) { download.cancel(); return false }   // usuário cancelou
+            const slash = chosen.lastIndexOf("/")
+            download.downloadDirectory = slash > 0 ? chosen.substring(0, slash) : profile.downloadPath
+            download.downloadFileName = chosen.substring(slash + 1)
+            return true
         }
         const r = security.vetDownload(download.downloadDirectory, download.downloadFileName, profile.downloadPath)
         if (!r.ok) {
@@ -245,7 +264,9 @@ Item {
     Connections {
         target: profiles.browserProfile
         function onDownloadRequested(download) {
-            if (!profiles.vetDownload(download, profiles.browserProfile) || !profiles.admitDownload(download)) return
+            const userSave = download.isSavePageDownload || profiles.promptNext
+            if (!profiles.vetDownload(download, profiles.browserProfile)) return
+            if (!userSave && !profiles.admitDownload(download)) return
             download.accept()
             profiles.downloads = profiles.downloads.concat([download])
             if (profiles.plasma) profiles.plasma.track(download, false)
@@ -257,7 +278,9 @@ Item {
     Connections {
         target: profiles.incognitoProfile
         function onDownloadRequested(download) {
-            if (!profiles.vetDownload(download, profiles.incognitoProfile) || !profiles.admitDownload(download)) return
+            const userSave = download.isSavePageDownload || profiles.promptNext
+            if (!profiles.vetDownload(download, profiles.incognitoProfile)) return
+            if (!userSave && !profiles.admitDownload(download)) return
             download.accept()
             profiles.downloads = profiles.downloads.concat([download])
             profiles.privateDownloads = profiles.privateDownloads.concat([download])

@@ -42,9 +42,9 @@ from PySide6.QtWebEngineCore import (
     QWebEngineGlobalSettings, QWebEnginePermission, QWebEngineUrlRequestInfo, QWebEngineUrlRequestInterceptor, qWebEngineChromiumVersion,
 )
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.24"
+APP_VERSION = "1.0.25"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -1166,6 +1166,16 @@ class Store(QObject):
     @Slot(str)
     def openFolder(self, path):
         open_externally(QUrl.fromLocalFile(path).toString())
+
+    @Slot(str, str, result=str)
+    def pickSaveLocation(self, suggestedName, startDir):
+        """Diálogo nativo "Salvar como": devolve o caminho absoluto escolhido, ou "" se cancelado.
+        Modal e síncrono — pode ser chamado de dentro do onDownloadRequested para escolher o
+        destino antes de aceitar o download."""
+        base = startDir or QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        start = os.path.join(base, suggestedName) if suggestedName else base
+        path, _ = QFileDialog.getSaveFileName(None, "Salvar como", start)
+        return path or ""
 
     @Slot(str)
     def openExternally(self, url):

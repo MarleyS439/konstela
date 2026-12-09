@@ -7,8 +7,8 @@ Defesa em profundidade: mesmo que uma falha ainda desconhecida (no motor web, no
 próprio Konstela) dê a um site controle do processo do navegador, ele fica preso aqui:
 
   • Sistema de arquivos: só o código do Konstela (somente leitura), os dados e o cache dele,
-    a pasta de Downloads (escrita) e as pastas de documentos/imagens/vídeos/música/área de
-    trabalho (só leitura, para enviar arquivos). O resto da sua pasta pessoal — ~/.ssh,
+    a pasta de Downloads e as pastas de documentos/imagens/vídeos/música/área de trabalho
+    (escrita, para enviar arquivos e para o "Salvar como"). O resto da sua pasta pessoal — ~/.ssh,
     ~/.gnupg, senhas de outros programas, código-fonte, configurações — simplesmente não existe.
   • D-Bus: só o que o navegador precisa (KWallet, notificações, portais do Plasma, controles
     de mídia, impedir descanso de tela). Nada de systemd, kded, KWin, executar programas…
@@ -420,7 +420,7 @@ def bwrap_args(proxy_sock, sync_fd, extra_env=None):
     for key, fb in (("DOCUMENTS", None), ("PICTURES", None), ("VIDEOS", None), ("MUSIC", None), ("DESKTOP", None)):
         d = user_dir(key, fb)
         if d and d.is_dir():
-            ro(d)
+            rw(d)   # escrita: "Salvar como" grava aqui; downloads automáticos seguem presos ao Downloads
     # Pastas mascaradas (ex.: o código-fonte do Konstela dentro de Downloads): somem lá dentro
     try:
         for line in (APP_DIR / "sandbox-mask").read_text().splitlines():

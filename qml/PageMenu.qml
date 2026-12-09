@@ -15,6 +15,7 @@ QQC2.Menu {
     property var info: ({})           // cópia dos dados do ContextMenuRequest
     property var store
     property var plasma
+    property var profiles             // Profiles.qml: para o "Salvar como" perguntar a pasta
 
     signal openInNewTab(string url, bool incognito)
     signal qrRequested(string url, string title)
@@ -39,6 +40,8 @@ QQC2.Menu {
         popup()
     }
     function act(a) { if (view) view.triggerWebAction(a) }
+    // "Salvar como": marca para o próximo download abrir o diálogo de escolha de pasta
+    function saveAs(a) { if (profiles) profiles.promptNext = true; act(a) }
     // Abrir em nova aba só endereços navegáveis: um link "javascript:"/"data:"/"view-source:" da
     // página viraria navegação feita pelo navegador (que passa por cima das travas do motor), e
     // "file:" só a partir de outra página local
@@ -82,14 +85,14 @@ QQC2.Menu {
     Item_ { shown: menu.hasLink; text: "Copiar endereço do link"; icon.name: "edit-copy"
             onTriggered: menu.act(WebEngineView.CopyLinkToClipboard) }
     Item_ { shown: menu.hasLink; text: "Salvar link como…"; icon.name: "document-save-as"
-            onTriggered: menu.act(WebEngineView.DownloadLinkToDisk) }
+            onTriggered: menu.saveAs(WebEngineView.DownloadLinkToDisk) }
     Sep_ { shown: menu.hasLink }
 
     // ---- imagem
     Item_ { shown: menu.isImage && menu.openable(menu.info.mediaUrl); text: "Abrir imagem em nova aba"; icon.name: "image-x-generic"
             onTriggered: menu.openInNewTab(menu.info.mediaUrl, menu.tab.incognito) }
     Item_ { shown: menu.isImage; text: "Salvar imagem como…"; icon.name: "document-save-as"
-            onTriggered: menu.act(WebEngineView.DownloadImageToDisk) }
+            onTriggered: menu.saveAs(WebEngineView.DownloadImageToDisk) }
     Item_ { shown: menu.isImage; text: "Copiar imagem"; icon.name: "edit-copy"
             onTriggered: menu.act(WebEngineView.CopyImageToClipboard) }
     Item_ { shown: menu.isImage && !!menu.info.mediaUrl; text: "Copiar endereço da imagem"; icon.name: "edit-link"
@@ -98,7 +101,7 @@ QQC2.Menu {
 
     // ---- vídeo e áudio
     Item_ { shown: menu.isMedia; text: "Salvar mídia como…"; icon.name: "document-save-as"
-            onTriggered: menu.act(WebEngineView.DownloadMediaToDisk) }
+            onTriggered: menu.saveAs(WebEngineView.DownloadMediaToDisk) }
     Item_ { shown: menu.isMedia && !!menu.info.mediaUrl; text: "Copiar endereço da mídia"; icon.name: "edit-link"
             onTriggered: menu.act(WebEngineView.CopyMediaUrlToClipboard) }
     Sep_ { shown: menu.isMedia }

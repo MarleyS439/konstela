@@ -735,6 +735,7 @@ Kirigami.ApplicationWindow {
                 id: pageMenu
                 store: root.store
                 plasma: root.plasma
+                profiles: root.profiles
                 onOpenInNewTab: (url, incognito) => root.newTab(url, true, incognito)
                 onQrRequested: (url, title) => qrDialog.show(url, title)
                 onPrintRequested: root.printPage(pageMenu.tab)
