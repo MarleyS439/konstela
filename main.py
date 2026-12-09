@@ -5622,7 +5622,14 @@ def harden_engine_environment():
             if not any(f == d or f.startswith(d + "=") or f.startswith(d) for d in DANGEROUS_FLAGS)]
     # --process-per-site: abas do mesmo site dividem um processo (10 abas do YouTube = 1 processo,
     # não 10). Sites diferentes continuam separados (--site-per-process).
-    for f in ("--site-per-process", "--process-per-site", "--enable-smooth-scrolling"):
+    # Aceleração por GPU para o FPS da página (sem isto o Chromium pintava/rolava em software):
+    #   --enable-gpu-rasterization  rasteriza o conteúdo na GPU (rolagem e páginas pesadas fluidas);
+    #   --enable-zero-copy          sobe as texturas sem cópia extra pela CPU;
+    #   --ignore-gpu-blocklist      liga a aceleração mesmo quando o Chromium barra o driver por
+    #                               precaução (Intel/i915 e afins são estáveis). Se algum dia surgir
+    #                               artefato/travada de vídeo num hardware, esta é a primeira a tirar.
+    for f in ("--site-per-process", "--process-per-site", "--enable-smooth-scrolling",
+              "--enable-gpu-rasterization", "--enable-zero-copy", "--ignore-gpu-blocklist"):
         if f not in kept:
             kept.append(f)
     # Sem o processo de reserva que o Chromium deixa aberto para o próximo site (~13 MB parados);
