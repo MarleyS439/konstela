@@ -1,53 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img">
+  <title>Konstela</title>
   <defs>
-    <radialGradient id="sky" cx="0.42" cy="0.36" r="0.75">
-      <stop offset="0" stop-color="#1d3f72"/>
-      <stop offset="0.55" stop-color="#132b50"/>
-      <stop offset="1" stop-color="#091731"/>
-    </radialGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="1"/>
-      <stop offset="0.18" stop-color="#eaf5ff" stop-opacity="0.9"/>
-      <stop offset="0.45" stop-color="#bfe0ff" stop-opacity="0.4"/>
-      <stop offset="1" stop-color="#bfe0ff" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="disc"><circle cx="256" cy="256" r="236"/></clipPath>
-    <g id="star">
-      <circle r="22" fill="url(#glow)"/>
-      <circle r="5" fill="#ffffff" stroke="#8fd0ff" stroke-width="1.1"/>
-    </g>
+    <linearGradient id="plasmaGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3daee9" />
+      <stop offset="100%" stop-color="#1d6fa5" />
+    </linearGradient>
+    <linearGradient id="breezeShadow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.25" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.0" />
+    </linearGradient>
   </defs>
 
-  <!-- disco de céu noturno -->
-  <circle cx="256" cy="256" r="236" fill="url(#sky)"/>
+  <!-- globo -->
+  <circle cx="24" cy="24" r="20" fill="url(#plasmaGrad)" />
 
-  <g clip-path="url(#disc)">
-    <!-- poeira estelar -->
-    <g fill="#eaf5ff">
-      <circle cx="150" cy="150" r="2" opacity="0.85"/><circle cx="214" cy="402" r="2.2" opacity="0.7"/>
-      <circle cx="392" cy="158" r="2" opacity="0.8"/><circle cx="430" cy="330" r="1.6" opacity="0.6"/>
-      <circle cx="96" cy="250" r="1.6" opacity="0.7"/><circle cx="330" cy="420" r="1.9" opacity="0.6"/>
-      <circle cx="268" cy="118" r="2.3" opacity="0.85"/><circle cx="110" cy="360" r="1.5" opacity="0.6"/>
-      <circle cx="420" cy="220" r="1.8" opacity="0.7"/><circle cx="188" cy="440" r="1.5" opacity="0.55"/>
-      <circle cx="356" cy="140" r="1.6" opacity="0.65"/><circle cx="140" cy="90" r="1.5" opacity="0.6"/>
-    </g>
-    <circle cx="268" cy="118" r="2.5" fill="#ffe0b0" stroke="#c98a3a" stroke-width="0.6" opacity="0.9"/>
+  <!-- aro interno -->
+  <circle cx="24" cy="24" r="15" fill="none" stroke="#fcfcfc" stroke-width="1.2" stroke-opacity="0.35" />
 
-    <!-- linha da constelação (onda) -->
-    <polyline points="128,300 188,248 248,290 306,230 362,292 398,250"
-              fill="none" stroke="#6bb0e6" stroke-width="2" stroke-opacity="0.8"
-              stroke-linejoin="round" stroke-linecap="round"/>
+  <!-- sombra longa -->
+  <path d="M 32 16 L 42 26 A 20 20 0 0 1 26 42 L 16 32 Z" fill="url(#breezeShadow)" />
 
-    <!-- estrelas principais -->
-    <use href="#star" transform="translate(128,300) scale(0.78)"/>
-    <use href="#star" transform="translate(188,248) scale(1.08)"/>
-    <use href="#star" transform="translate(248,290) scale(0.86)"/>
-    <use href="#star" transform="translate(306,230) scale(1.32)"/>
-    <use href="#star" transform="translate(362,292) scale(0.9)"/>
-    <use href="#star" transform="translate(398,250) scale(0.78)"/>
-  </g>
+  <!-- agulha (norte) -->
+  <polygon points="24,24 32,16 21,21" fill="#fcfcfc" />
+  <polygon points="24,24 32,16 27,27" fill="#eff0f1" />
 
-  <!-- aro sutil para destacar em qualquer fundo -->
-  <circle cx="256" cy="256" r="234" fill="none" stroke="#5a7cae" stroke-width="3" stroke-opacity="0.55"/>
-  <circle cx="256" cy="256" r="234" fill="none" stroke="#0a1730" stroke-width="1" stroke-opacity="0.5"/>
+  <!-- agulha (sul) -->
+  <polygon points="24,24 16,32 21,21" fill="#a8d8f0" />
+  <polygon points="24,24 16,32 27,27" fill="#7ec2e6" />
+
+  <!-- eixo -->
+  <circle cx="24" cy="24" r="2" fill="#232629" />
 </svg>
