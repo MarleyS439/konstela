@@ -653,6 +653,12 @@ Item {
                                                   clean: T.displayUrl(u), repeat: true })
                 return
             }
+            // Trava própria (além da do Chromium): esquemas que executam/forjam conteúdo nunca navegam
+            // no quadro principal. iframes data: e abertura de arquivo local (file:) seguem valendo.
+            if (request.isMainFrame && (scheme === "javascript" || scheme === "vbscript" || scheme === "data")) {
+                request.reject()
+                return
+            }
             if (tab.webSchemes.indexOf(scheme) >= 0) return
             request.reject()
             if (tab.externalUrl === "")                 // um pedido por vez (sem enxurrada de avisos)

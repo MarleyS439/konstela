@@ -225,6 +225,18 @@
         el.dispatchEvent(new Event("change", { bubbles: true }));
     };
 
+    // Último campo de senha que a PESSOA tocou (foco ou clique reais). Eventos sintéticos
+    // (el.focus() do próprio site) têm isTrusted=false e são ignorados, então o site não consegue
+    // "roubar" essa marca para desviar o preenchimento forçado para um campo escondido.
+    let lastTouched = null;
+    const noteTouch = (e) => {
+        if (!e.isTrusted) return;
+        const t = e.target;
+        if (t && t.matches && t.matches("input[type=password]")) lastTouched = t;
+    };
+    document.addEventListener("focusin", noteTouch, true);
+    document.addEventListener("pointerdown", noteTouch, true);
+
     // Primeiro passo do preenchimento: escolhe o campo e confere se é seguro (sem senha ainda).
     // Devolve JSON {ok, reason}.
     window.__konstelaCheckFill = function () {
@@ -240,7 +252,12 @@
     window.__konstelaFill = function (user, password, force) {
         const all = Array.from(document.querySelectorAll("input[type=password]"));
         let pw = all.find((p) => safeField(p) === "");
-        if (!pw && force) pw = all.find(visible) || all[0];
+        if (!pw && force) {
+            // No modo forçado, preferir o campo que a pessoa tocou por último (ainda presente): o
+            // campo real que ela estava vendo, não um que o site tenha plantado em primeiro na lista.
+            if (lastTouched && lastTouched.isConnected && all.indexOf(lastTouched) >= 0) pw = lastTouched;
+            else pw = all.find(visible) || all[0];
+        }
         if (!pw) return JSON.stringify({ ok: false, reason: "o campo mudou ou ficou escondido no último instante" });
         const u = userFieldFor(pw);
         if (u && user && (force || safeField(u) === "")) setValue(u, user);

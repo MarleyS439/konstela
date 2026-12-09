@@ -420,6 +420,8 @@ class Store(QObject):
     def toggleBookmark(self, url, title, icon):
         if not url or url == "about:blank":
             return
+        if QUrl(url).scheme().lower() in ("javascript", "vbscript", "data"):   # defesa em profundidade
+            return
         if self.isBookmarked(url):
             self._bookmarks = [b for b in self._bookmarks if b["url"] != url]
         else:
@@ -5663,7 +5665,12 @@ DANGEROUS_FLAGS = ("--no-sandbox", "--disable-seccomp-filter-sandbox", "--disabl
                    "--disable-site-isolation-trials", "--disable-features=IsolateOrigins", "--user-data-dir",
                    "--allow-file-access-from-files", "--disable-gpu-sandbox", "--renderer-cmd-prefix",
                    "--utility-cmd-prefix", "--gpu-launcher", "--browser-subprocess-path", "--load-extension",
-                   "--unsafely-treat-insecure-origin-as-secure", "--ignore-certificate-errors")
+                   "--unsafely-treat-insecure-origin-as-secure", "--ignore-certificate-errors",
+                   "--host-resolver-rules", "--proxy-server", "--proxy-pac-url", "--js-flags")
+
+# Tokens de --disable-features que desligariam o isolamento de sites: tirados de qualquer valor
+# vindo do ambiente (o isolamento é forçado logo abaixo, mas um --disable-features o anularia).
+DANGEROUS_DISABLE_FEATURES = {"SitePerProcess", "IsolateOrigins", "RendererCodeIntegrity"}
 
 
 def harden_engine_environment():
@@ -5674,6 +5681,16 @@ def harden_engine_environment():
         os.environ.pop(var, None)
     kept = [f for f in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
             if not any(f == d or f.startswith(d + "=") or f.startswith(d) for d in DANGEROUS_FLAGS)]
+    # Saneia --disable-features do ambiente: tira tokens que desligariam o isolamento de sites.
+    cleaned = []
+    for f in kept:
+        if f.startswith("--disable-features="):
+            toks = [t for t in f.split("=", 1)[1].split(",") if t and t not in DANGEROUS_DISABLE_FEATURES]
+            if not toks:
+                continue
+            f = "--disable-features=" + ",".join(toks)
+        cleaned.append(f)
+    kept = cleaned
     # --process-per-site: abas do mesmo site dividem um processo (10 abas do YouTube = 1 processo,
     # não 10). Sites diferentes continuam separados (--site-per-process).
     base_flags = ["--site-per-process", "--process-per-site", "--enable-smooth-scrolling"]
