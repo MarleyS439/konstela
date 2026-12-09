@@ -1244,6 +1244,19 @@ Kirigami.ApplicationWindow {
                         tabCount: tabs.count
                         onActivateTab: (index) => root.currentIndex = index
                     }
+                    DownloadButton {
+                        id: downloadButton
+                        count: root.downloads.filter(d => d.state === WebEngineDownloadRequest.DownloadInProgress).length
+                        progress: root.profiles.activeTotal > 0
+                                  ? Math.min(1, root.profiles.activeReceived / root.profiles.activeTotal) : 0
+                        tip: (count === 1 ? "Baixando 1 arquivo" : "Baixando " + count + " arquivos") + "\n"
+                             + root.formatBytes(root.profiles.activeReceived)
+                             + (root.profiles.activeTotal > 0 ? " de " + root.formatBytes(root.profiles.activeTotal) : "")
+                             + (root.profiles.totalSpeed > 0 ? " · " + root.formatBytes(root.profiles.totalSpeed) + "/s" : "")
+                             + (root.profiles.activeTotal > 0 && root.profiles.totalSpeed > 0
+                                ? " · " + root.formatEta((root.profiles.activeTotal - root.profiles.activeReceived) / root.profiles.totalSpeed).trim() + " restantes" : "")
+                        onOpenRequested: root.openSidebar("downloads")
+                    }
                     NavButton {
                         id: menuButton
                         icon.name: "application-menu"
