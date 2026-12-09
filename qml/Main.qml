@@ -966,7 +966,8 @@ Kirigami.ApplicationWindow {
     Shortcut { sequences: [StandardKey.ZoomOut]; onActivated: root.zoomOut() }
     Shortcut { sequence: "Ctrl+0"; onActivated: root.zoomReset() }
     Shortcut { sequence: "F11"; onActivated: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
-    Shortcut { sequences: ["Ctrl+B", "Ctrl+Shift+O"]; onActivated: root.showSidebar("bookmarks") }
+    // Ctrl+B fica para o site (negrito em editores web, como no Chrome); favoritos em Ctrl+Shift+O.
+    Shortcut { sequence: "Ctrl+Shift+O"; onActivated: root.showSidebar("bookmarks") }
     Shortcut { sequence: "Ctrl+H"; onActivated: root.showSidebar("history") }
     Shortcut { sequences: ["Ctrl+J", "Ctrl+Shift+Y"]; onActivated: root.showSidebar("downloads") }
     Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.showSidebar("passwords") }

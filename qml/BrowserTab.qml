@@ -525,25 +525,28 @@ Item {
         settings.errorPageEnabled: false                // usamos a nossa tela de erro (ProblemPage)
         settings.forceDarkMode: tab.store.forceDark
 
-        // Deixa o SITE receber os atalhos de edição que o navegador NÃO reserva (ex.: Ctrl+B/Ctrl+I
-        // no Canva ou no Google Docs). Como no Chrome: os atalhos próprios do navegador continuam
-        // com ele; os demais combos de edição vão para a página. Aceitar o ShortcutOverride faz o Qt
-        // entregar a tecla como evento normal ao conteúdo em vez de acioná-la como atalho da janela.
-        // São só combos "Ctrl + letra" que o Konstela não usa (ver os Shortcut em Main.qml); dá para
-        // ampliar a lista depois de testar, sem risco de roubar um atalho do navegador.
+        // Como o Chrome: a página recebe QUALQUER combo com Ctrl, menos os atalhos que o navegador
+        // reserva. Aceitar o ShortcutOverride faz o Qt entregar a tecla como evento normal ao
+        // conteúdo, em vez de acioná-la como atalho da janela — assim os atalhos de edição de todo
+        // site (Ctrl+B/I negrito/itálico, Ctrl+Z/Y desfazer/refazer, etc.) chegam ao site. A lista
+        // reservada espelha os Shortcut de Main.qml; mantê-las em dia preserva os atalhos do navegador.
+        // Combos com Alt/Meta e teclas puras (nav, abas, F-keys) ficam sempre com o navegador.
+        readonly property var reservedCtrl: [
+            Qt.Key_H, Qt.Key_J, Qt.Key_U, Qt.Key_D, Qt.Key_L, Qt.Key_K, Qt.Key_E, Qt.Key_R,
+            Qt.Key_T, Qt.Key_W, Qt.Key_P, Qt.Key_S, Qt.Key_F, Qt.Key_Tab, Qt.Key_PageUp,
+            Qt.Key_PageDown, Qt.Key_0, Qt.Key_Equal, Qt.Key_Plus, Qt.Key_Minus]
+        readonly property var reservedCtrlShift: [
+            Qt.Key_O, Qt.Key_Y, Qt.Key_P, Qt.Key_L, Qt.Key_N, Qt.Key_T, Qt.Key_R, Qt.Key_I,
+            Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_Comma, Qt.Key_Space, Qt.Key_Tab]
         Keys.onShortcutOverride: (event) => {
             if (tab.isBlank)
                 return
-            if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier)) === Qt.ControlModifier) {
-                switch (event.key) {
-                case Qt.Key_B:   // negrito
-                case Qt.Key_I:   // itálico
-                case Qt.Key_J:   // justificar / outros editores
-                case Qt.Key_M:
-                case Qt.Key_Y:   // refazer em alguns editores
-                    event.accepted = true
-                }
-            }
+            const m = event.modifiers
+            if (!(m & Qt.ControlModifier) || (m & (Qt.AltModifier | Qt.MetaModifier)))
+                return                         // sem Ctrl, ou com Alt/Meta: é do navegador
+            const reserved = (m & Qt.ShiftModifier) ? web.reservedCtrlShift : web.reservedCtrl
+            if (reserved.indexOf(event.key) === -1)
+                event.accepted = true          // não é atalho do navegador → entrega ao site
         }
 
         onUrlChanged: { tab.loginFormPresent = false; tab.externalUrl = "" }
