@@ -877,13 +877,22 @@ Item {
             FormCard.FormHeader { title: "Gráficos" }
             FormCard.FormCard {
                 FormCard.FormSwitchDelegate {
+                    id: gpuSwitch
                     text: "Aceleração por GPU"
                     description: "Deixa a placa de vídeo desenhar e rolar as páginas (mais fluido, menos processador). Desligue só se aparecerem falhas de imagem ou travamentos — aí tudo passa a ser desenhado pelo processador."
                     checked: perfPage.prefs.gpuAcceleration !== false
                     onToggled: view.store.setResourcePref("gpuAcceleration", checked)
                 }
+                FormCard.FormDelegateSeparator {}
+                FormCard.FormSwitchDelegate {
+                    text: "Decodificar vídeo na GPU (VA-API)"
+                    description: "A placa de vídeo decodifica o vídeo (menos processador, calor e bateria). Precisa da aceleração por GPU ligada. Em alguns drivers o vídeo pode sair preto ou verde — se acontecer, desligue."
+                    enabled: gpuSwitch.checked
+                    checked: perfPage.prefs.hwVideoDecode === true && gpuSwitch.checked
+                    onToggled: view.store.setResourcePref("hwVideoDecode", checked)
+                }
             }
-            FormCard.FormSectionText { text: "A mudança vale ao reabrir o navegador." }
+            FormCard.FormSectionText { text: "As mudanças de Gráficos valem ao reabrir o navegador." }
 
             Component.onCompleted: if (view.resources) view.resources.refresh()
         }

@@ -1115,13 +1115,13 @@ class Store(QObject):
     # relógio. Congelar (freezeMinutes) continua: pausa a CPU sem recarregar. Assim o navegador cuida
     # da memória sozinho sem derrubar a máquina e sem ficar recarregando abas à toa.
     RESOURCE_DEFAULTS = {"enabled": True, "freezeMinutes": 5, "discardMinutes": 0, "avoidAv1": True,
-                         "compress": True, "gpuAcceleration": True}
+                         "compress": True, "gpuAcceleration": True, "hwVideoDecode": False}
 
     @Property("QVariantMap", notify=prefsChanged)
     def resourcePrefs(self):
         saved = self._settings.get("resources") if isinstance(self._settings.get("resources"), dict) else {}
         out = dict(self.RESOURCE_DEFAULTS)
-        for k in ("enabled", "avoidAv1", "compress", "gpuAcceleration"):
+        for k in ("enabled", "avoidAv1", "compress", "gpuAcceleration", "hwVideoDecode"):
             if isinstance(saved.get(k), bool):
                 out[k] = saved[k]
         for k in ("freezeMinutes", "discardMinutes"):
@@ -1135,7 +1135,7 @@ class Store(QObject):
         if key not in self.RESOURCE_DEFAULTS:
             return
         prefs = self.resourcePrefs
-        prefs[key] = bool(value) if key in ("enabled", "avoidAv1", "compress", "gpuAcceleration") else max(0.0, min(24 * 60.0, float(value)))
+        prefs[key] = bool(value) if key in ("enabled", "avoidAv1", "compress", "gpuAcceleration", "hwVideoDecode") else max(0.0, min(24 * 60.0, float(value)))
         self._settings["resources"] = prefs
         self._save_settings()
         self.prefsChanged.emit()
@@ -5646,6 +5646,17 @@ def harden_engine_environment():
             kept[feats[0]] += "," + off
     else:
         kept.append("--disable-features=" + off)
+    # VA-API: decodificar vídeo na GPU (opção em Configurações → Desempenho; só faz sentido com a
+    # aceleração por GPU ligada). Reduz processador, calor e bateria em vídeo. VaapiVideoDecodeLinuxGL
+    # é o que faz a VA-API engatar no backend GL (ANGLE) que o Chromium usa aqui.
+    if gpu_acceleration_enabled() and hw_video_decode_enabled():
+        on = ["VaapiVideoDecoder", "VaapiVideoDecodeLinuxGL"]
+        en = [i for i, f in enumerate(kept) if f.startswith("--enable-features=")]
+        if en:
+            cur = kept[en[0]].split("=", 1)[1].split(",")
+            kept[en[0]] = "--enable-features=" + ",".join([c for c in cur + [f for f in on if f not in cur] if c])
+        else:
+            kept.append("--enable-features=" + ",".join(on))
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(kept)
 
 
@@ -5666,6 +5677,19 @@ def gpu_acceleration_enabled():
     except Exception:                          # noqa: BLE001  (sem arquivo/ilegível: padrão ligado)
         pass
     return True
+
+
+def hw_video_decode_enabled():
+    """Decodificação de vídeo por hardware (VA-API), lida do settings.json no arranque. Padrão:
+    desligada (no QtWebEngine pode dar vídeo preto/verde em alguns drivers; é opção testável)."""
+    try:
+        data = json.loads((data_dir_path() / "settings.json").read_text(encoding="utf-8"))
+        res = data.get("resources")
+        if isinstance(res, dict) and isinstance(res.get("hwVideoDecode"), bool):
+            return res["hwVideoDecode"]
+    except Exception:                          # noqa: BLE001
+        pass
+    return False
 
 
 # ----------------------------------------------------------------- main
