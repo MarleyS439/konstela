@@ -791,6 +791,18 @@ Item {
                     text: view.appInfo.landlock ? "Proteção do kernel (Landlock): ativa" : "Proteção do kernel (Landlock): indisponível"
                     description: "Impede o navegador de falar com outros programas por sockets ocultos ou mandar sinais a eles."
                 }
+                FormCard.FormDelegateSeparator { visible: reducedIsoDelegate.visible }
+                FormCard.FormTextDelegate {
+                    id: reducedIsoDelegate
+                    // Isolamento reduzido: X11 (o X server fica alcançável, sem separação entre apps) ou
+                    // kernel sem Landlock com escopo (sockets abstratos do sistema alcançáveis).
+                    visible: view.appInfo.sandboxed && (view.appInfo.x11 || !view.appInfo.landlock)
+                    icon.name: "security-low"
+                    text: "Isolamento reduzido nesta sessão"
+                    description: view.appInfo.x11
+                        ? "Sessão X11: como o X11 não separa aplicativos, uma falha no motor poderia capturar teclado ou tela de outras janelas. Use uma sessão Wayland para o isolamento completo."
+                        : "Seu kernel não tem Landlock com escopo (precisa de 6.12+): sockets ocultos do sistema ficam alcançáveis. Atualize o kernel para o isolamento completo."
+                }
                 FormCard.FormDelegateSeparator {}
                 FormCard.FormTextDelegate {
                     icon.name: "internet-web-browser"

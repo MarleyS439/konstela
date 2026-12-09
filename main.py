@@ -279,7 +279,11 @@ def app_info():
     return {"version": APP_VERSION, "qtWebEngine": qWebEngineVersion(), "chromium": qWebEngineChromiumVersion(),
             "securityPatch": patch, "firefox": FIREFOX_MAJOR,
             "sandboxed": os.environ.get("KONSTELA_SANDBOXED") == "1",
-            "landlock": os.environ.get("KONSTELA_LANDLOCK") == "1"}
+            "landlock": os.environ.get("KONSTELA_LANDLOCK") == "1",
+            # X11: o sandbox liga o socket do X (/tmp/.X11-unix) só quando NÃO há Wayland. Nesse caso
+            # o X server fica alcançável (o X11 não isola apps entre si) mesmo com Landlock, que só
+            # barra sockets abstratos — por isso o isolamento é mais fraco em sessão X11.
+            "x11": not os.environ.get("WAYLAND_DISPLAY") and bool(os.environ.get("DISPLAY"))}
 
 
 def write_private(path, text):
@@ -2359,13 +2363,13 @@ class NextcloudSync(QObject):
 
     @staticmethod
     def _bookmark_ok(c):
-        """Favorito vindo do cofre: só texto, e nada de "javascript:" (um clique rodaria
-        código no site aberto)."""
+        """Favorito vindo do cofre: só texto, e nada de "javascript:"/"data:" (um clique rodaria
+        código no site aberto / numa origem opaca)."""
         url = c.get("url") if isinstance(c, dict) else None
         # Espaço/controle no endereço: o motor os descarta ("java\tscript:" vira javascript:),
         # mas o QUrl não; os endereços que o próprio navegador grava nunca os têm
         if not isinstance(url, str) or not url or len(url) > 8192 or any(ord(ch) <= 32 or ord(ch) == 127 for ch in url) \
-                or QUrl(url).scheme().lower() in ("javascript", "vbscript"):
+                or QUrl(url).scheme().lower() in ("javascript", "vbscript", "data"):
             return None
         title, icon = c.get("title", ""), c.get("icon", "")
         return {"url": url, "title": title[:1000] if isinstance(title, str) else "",
@@ -3634,11 +3638,8 @@ class Permissions(QObject):
         return out
 
     def _save(self):
-        tmp = self._file.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(self._rules, f, indent=1, sort_keys=True)
-        os.replace(tmp, self._file)
+        # write_private: atômico, 0600 e O_NOFOLLOW (não segue symlink plantado no diretório de dados)
+        write_private(self._file, json.dumps(self._rules, indent=1, sort_keys=True))
 
     def _migrate_and_switch(self):
         """Traz as respostas que o motor tinha gravado no disco e passa o motor a guardar só na

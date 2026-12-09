@@ -290,11 +290,12 @@ Item {
         + "const md=navigator.mediaSession&&navigator.mediaSession.metadata;"
         // Capa: escolhe a maior resolução do artwork e busca a imagem na rede DENTRO da página
         // (fetch→blob→dataURL), guardando embutida em window.__konstelaArt. O chrome nunca vai à
-        // rede; só recebe data:image. Imagem grande demais (>4 MB) é ignorada.
+        // rede; só recebe data:image. Imagem grande demais (>4 MB) é ignorada — tanto a baixada por
+        // fetch quanto a data:image que a própria página injeta no metadata (senão seria DoS de memória).
         + "const aw=md&&md.artwork?md.artwork.slice().sort((a,b)=>(parseInt(a.sizes)||0)-(parseInt(b.sizes)||0)):[];"
         + "const asrc=aw.length?String(aw[aw.length-1].src):'';"
         + "if(asrc!==window.__konstelaArtSrc){window.__konstelaArtSrc=asrc;window.__konstelaArt='';"
-        + "if(/^data:image\\//i.test(asrc))window.__konstelaArt=asrc;"
+        + "if(/^data:image\\//i.test(asrc)&&asrc.length<6e6)window.__konstelaArt=asrc;"
         + "else if(/^https?:/i.test(asrc))fetch(asrc).then(r=>r.ok?r.blob():null).then(b=>{if(b&&/^image\\//.test(b.type)&&b.size<4e6){const fr=new FileReader();fr.onload=()=>{window.__konstelaArt=fr.result};fr.readAsDataURL(b)}}).catch(()=>{});}"
         + "const live=m.filter(e=>!e.paused&&e.readyState>0);"
         // o elemento certo: o que toca com áudio; senão qualquer um tocando; senão o último que
@@ -315,8 +316,9 @@ Item {
         web.runJavaScript(mediaStateJs, r => {
             if (!r) return
             // Capa: só imagem embutida (data:image/…). Imagens da rede são bloqueadas pela interface
-            // e arquivos locais (file:, qrc:) denunciariam o que existe no seu computador.
-            if (r.art && !/^data:image\//i.test(r.art)) {
+            // e arquivos locais (file:, qrc:) denunciariam o que existe no seu computador. Também corta
+            // data:image gigante (>~4 MB) que a página injete no metadata, por robustez (DoS de memória).
+            if (r.art && (!/^data:image\//i.test(r.art) || r.art.length > 6000000)) {
                 if (/^(file|qrc|filesystem|blob):/i.test(r.art)) tab.anomaly("local-art", { src: r.art.slice(0, 300) })
                 r.art = ""
             }

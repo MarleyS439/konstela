@@ -16,6 +16,13 @@ próprio Konstela) dê a um site controle do processo do navegador, ele fica pre
     sem desligar a sandbox do Chromium por variável de ambiente).
   • A sandbox do próprio Chromium (namespaces + seccomp) continua ativa por dentro.
 
+Ressalva do KWallet: o acesso ao kwalletd é por D-Bus (--talk) e o KWallet NÃO isola por
+aplicativo. No cenário acima (motor comprometido), enquanto a carteira estiver desbloqueada as
+senhas de OUTROS programas guardadas no KWallet ainda estariam alcançáveis pelo barramento — ao
+contrário dos arquivos de senha, que não existem aqui. O isolamento por aplicativo exigiria migrar
+para o portal org.freedesktop.portal.Secret (chave por app), o que move onde as senhas ficam
+guardadas e pede uma migração dos dados existentes — mudança planejada à parte.
+
 Sem bwrap ou xdg-dbus-proxy instalados, o Konstela se recusa a abrir sem isolamento, a menos
 que KONSTELA_NO_SANDBOX=1 seja definido de propósito.
 """
@@ -329,7 +336,7 @@ ENV_KEEP = re.compile(r"^(HOME|USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z_]+|TZ|PATH|TER
 # que moram em processos grandes (notificações e painel de tarefas → plasmashell; protetor de
 # tela → KWin; energia → powerdevil) recebem --call: só os métodos e caminhos usados.
 DBUS_RULES = [
-    "--talk=org.kde.kwalletd6", "--talk=org.kde.kwalletd5",       # senhas (cifradas antes de ir)
+    "--talk=org.kde.kwalletd6", "--talk=org.kde.kwalletd5",       # senhas (ver "Ressalva do KWallet" no topo)
     "--talk=org.freedesktop.portal.Desktop",                       # compartilhar tela, abrir links, tema
     "--talk=org.freedesktop.portal.Documents",
     # notificações dos sites (plasmashell)
