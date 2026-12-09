@@ -1642,16 +1642,32 @@ class Passwords(QObject):
     def loaded(self):
         return self._loaded
 
+    @staticmethod
+    def _hostkey(s):
+        """Chave de casamento tolerante: ignora esquema, 'www.' e caixa. Assim um login guardado como
+        origem (https://site) casa com o mesmo site guardado só pelo host (site), e http/https/www do
+        mesmo site valem como um só. Não mexe em subdomínios (sub.site continua != site)."""
+        s = (s or "").strip().lower()
+        if "://" in s:
+            s = s.split("://", 1)[1]
+        s = s.split("/", 1)[0]
+        if s.startswith("www."):
+            s = s[4:]
+        return s
+
     @Slot(str, result=bool)
     def hasFor(self, host):
-        return any(e["host"] == host for e in self._entries)
+        k = self._hostkey(host)
+        return any(self._hostkey(e["host"]) == k for e in self._entries)
 
     @Slot(str, result="QVariantList")
     def usersFor(self, host):
-        return [e["user"] for e in self._entries if e["host"] == host]
+        k = self._hostkey(host)
+        return [e["user"] for e in self._entries if self._hostkey(e["host"]) == k]
 
     def _id_for(self, host, user):
-        return next((e["id"] for e in self._entries if e["host"] == host and e["user"] == user), None)
+        k = self._hostkey(host)
+        return next((e["id"] for e in self._entries if self._hostkey(e["host"]) == k and e["user"] == user), None)
 
     # ---- operações
     @Slot()
@@ -1682,7 +1698,8 @@ class Passwords(QObject):
     def requestFor(self, request_id, host, by_user):
         """Lê as credenciais de um site; responde por credentialsReady. Só um pedido feito pela
         pessoa renova o bloqueio automático (páginas abrindo sozinhas não mantêm desbloqueado)."""
-        ids = {e["id"] for e in self._entries if e["host"] == host}
+        k = self._hostkey(host)
+        ids = {e["id"] for e in self._entries if self._hostkey(e["host"]) == k}
         if self._key is None or not ids:
             self.credentialsReady.emit(request_id, host, [])
             return
@@ -1692,7 +1709,7 @@ class Passwords(QObject):
 
         def op(kw, h):
             return [{"user": e["user"], "password": e["password"]}
-                    for e in self._read_all(kw, h, key) if e["id"] in ids and e["host"] == host]
+                    for e in self._read_all(kw, h, key) if e["id"] in ids]
 
         def done(creds, err):
             if err:
