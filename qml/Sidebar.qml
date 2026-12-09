@@ -467,12 +467,16 @@ Rectangle {
                 spacing: Kirigami.Units.smallSpacing
                 property var revealedMap: ({})
                 readonly property string revealToken: Math.random().toString(36).slice(2) + Date.now()
+                // Token para copiar a senha sem mostrá-la na tela
+                readonly property string copyToken: "copy:" + Math.random().toString(36).slice(2) + Date.now()
                 // Senha revelada some sozinha depois de 30 s
                 Timer { id: hideRevealed; interval: 30000; onTriggered: passwordsPage.revealedMap = ({}) }
 
                 Connections {
                     target: side.passwords
                     function onRevealed(host, user, password, requester) {
+                        // Pedido de cópia: copia a senha sem exibi-la na tela
+                        if (requester === passwordsPage.copyToken) { side.store.copySecret(password); return }
                         if (requester !== passwordsPage.revealToken) return
                         hideRevealed.restart()
                         const m = Object.assign({}, passwordsPage.revealedMap)
@@ -561,54 +565,118 @@ Rectangle {
                             readonly property string key: modelData.host + "\t" + modelData.user
                             readonly property string secret: passwordsPage.revealedMap[key] || ""
                             width: ListView.view.width
+                            // Clicar no card (fora dos botões) abre o site numa nova aba
                             onClicked: side.openUrl(modelData.host.includes("://") ? modelData.host : "https://" + modelData.host, true)
                             contentItem: RowLayout {
+                                spacing: Kirigami.Units.smallSpacing
                                 Kirigami.Icon {
                                     source: "dialog-password"
-                                    implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                                    implicitWidth: Kirigami.Units.iconSizes.medium
                                     implicitHeight: implicitWidth
+                                    Layout.alignment: Qt.AlignTop
+                                    Layout.topMargin: Kirigami.Units.smallSpacing
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 0
-                                    QQC2.Label { Layout.fillWidth: true; text: pwRow.modelData.host; elide: Text.ElideRight }
-                                    QQC2.Label {
-                                        textFormat: Text.PlainText
+                                    spacing: 2
+
+                                    // ---- site + apagar
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        text: (pwRow.modelData.user || "(sem usuário)") + "  ·  " + (pwRow.secret || "••••••••")
-                                        elide: Text.ElideRight
-                                        opacity: 0.7
-                                        font.family: pwRow.secret ? "monospace" : Kirigami.Theme.defaultFont.family
-                                    }
-                                }
-                                QQC2.ToolButton {
-                                    icon.name: pwRow.secret ? "password-show-off" : "password-show-on"
-                                    onClicked: {
-                                        if (pwRow.secret) {
-                                            const m = Object.assign({}, passwordsPage.revealedMap)
-                                            delete m[pwRow.key]
-                                            passwordsPage.revealedMap = m
-                                        } else {
-                                            side.passwords.reveal(pwRow.modelData.host, pwRow.modelData.user, passwordsPage.revealToken)
+                                        spacing: Kirigami.Units.smallSpacing
+                                        QQC2.Label {
+                                            Layout.fillWidth: true
+                                            text: pwRow.modelData.host
+                                            elide: Text.ElideRight
+                                            font.weight: Font.DemiBold
+                                        }
+                                        QQC2.ToolButton {
+                                            flat: true
+                                            icon.name: "edit-delete"
+                                            implicitWidth: Kirigami.Units.iconSizes.medium + Kirigami.Units.smallSpacing
+                                            implicitHeight: implicitWidth
+                                            onClicked: side.confirm("Apagar senha?",
+                                                                    "O login de " + T.plain(pwRow.modelData.user || "(sem usuário)") + " em " + pwRow.modelData.host + " será apagado do KWallet.",
+                                                                    () => side.passwords.remove(pwRow.modelData.host, pwRow.modelData.user))
+                                            QQC2.ToolTip.text: "Apagar"
+                                            QQC2.ToolTip.visible: hovered
                                         }
                                     }
-                                    QQC2.ToolTip.text: pwRow.secret ? "Ocultar" : "Mostrar senha"
-                                    QQC2.ToolTip.visible: hovered
-                                }
-                                QQC2.ToolButton {
-                                    icon.name: "edit-copy"
-                                    enabled: pwRow.secret !== ""
-                                    onClicked: side.store.copySecret(pwRow.secret)
-                                    QQC2.ToolTip.text: pwRow.secret ? "Copiar senha" : "Mostre a senha para copiar"
-                                    QQC2.ToolTip.visible: hovered
-                                }
-                                QQC2.ToolButton {
-                                    icon.name: "edit-delete"
-                                    onClicked: side.confirm("Apagar senha?",
-                                                            "O login de " + T.plain(pwRow.modelData.user || "(sem usuário)") + " em " + pwRow.modelData.host + " será apagado do KWallet.",
-                                                            () => side.passwords.remove(pwRow.modelData.host, pwRow.modelData.user))
-                                    QQC2.ToolTip.text: "Apagar"
-                                    QQC2.ToolTip.visible: hovered
+
+                                    // ---- usuário
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Kirigami.Units.smallSpacing
+                                        QQC2.Label { text: "Usuário"; font: Kirigami.Theme.smallFont; opacity: 0.6 }
+                                        QQC2.Label {
+                                            Layout.fillWidth: true
+                                            text: pwRow.modelData.user || "(sem usuário)"
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                            opacity: pwRow.modelData.user ? 1 : 0.5
+                                        }
+                                        QQC2.ToolButton {
+                                            id: copyUserBtn
+                                            property bool done: false
+                                            flat: true
+                                            enabled: !!pwRow.modelData.user
+                                            icon.name: done ? "checkmark" : "edit-copy"
+                                            implicitWidth: Kirigami.Units.iconSizes.medium + Kirigami.Units.smallSpacing
+                                            implicitHeight: implicitWidth
+                                            onClicked: { side.store.copyText(pwRow.modelData.user); done = true; copyUserTimer.restart() }
+                                            Timer { id: copyUserTimer; interval: 1200; onTriggered: copyUserBtn.done = false }
+                                            QQC2.ToolTip.text: "Copiar usuário"
+                                            QQC2.ToolTip.visible: hovered
+                                        }
+                                    }
+
+                                    // ---- senha
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Kirigami.Units.smallSpacing
+                                        QQC2.Label { text: "Senha"; font: Kirigami.Theme.smallFont; opacity: 0.6 }
+                                        QQC2.Label {
+                                            Layout.fillWidth: true
+                                            text: pwRow.secret || "••••••••"
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                            font.family: pwRow.secret ? "monospace" : Kirigami.Theme.defaultFont.family
+                                        }
+                                        QQC2.ToolButton {
+                                            flat: true
+                                            icon.name: pwRow.secret ? "password-show-off" : "password-show-on"
+                                            implicitWidth: Kirigami.Units.iconSizes.medium + Kirigami.Units.smallSpacing
+                                            implicitHeight: implicitWidth
+                                            onClicked: {
+                                                if (pwRow.secret) {
+                                                    const m = Object.assign({}, passwordsPage.revealedMap)
+                                                    delete m[pwRow.key]
+                                                    passwordsPage.revealedMap = m
+                                                } else {
+                                                    side.passwords.reveal(pwRow.modelData.host, pwRow.modelData.user, passwordsPage.revealToken)
+                                                }
+                                            }
+                                            QQC2.ToolTip.text: pwRow.secret ? "Ocultar senha" : "Mostrar senha"
+                                            QQC2.ToolTip.visible: hovered
+                                        }
+                                        QQC2.ToolButton {
+                                            id: copyPassBtn
+                                            property bool done: false
+                                            flat: true
+                                            icon.name: done ? "checkmark" : "edit-copy"
+                                            implicitWidth: Kirigami.Units.iconSizes.medium + Kirigami.Units.smallSpacing
+                                            implicitHeight: implicitWidth
+                                            // Copia a senha mesmo sem revelá-la (token de cópia)
+                                            onClicked: {
+                                                if (pwRow.secret) side.store.copySecret(pwRow.secret)
+                                                else side.passwords.reveal(pwRow.modelData.host, pwRow.modelData.user, passwordsPage.copyToken)
+                                                done = true; copyPassTimer.restart()
+                                            }
+                                            Timer { id: copyPassTimer; interval: 1200; onTriggered: copyPassBtn.done = false }
+                                            QQC2.ToolTip.text: "Copiar senha"
+                                            QQC2.ToolTip.visible: hovered
+                                        }
+                                    }
                                 }
                             }
                         }
