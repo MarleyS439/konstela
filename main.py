@@ -4005,20 +4005,39 @@ class SecurityLog(QObject):
 
 # ------------------------------------------------------- notificações
 class Notifier(QObject):
-    """Notificações dos sites (ex.: WhatsApp) no Plasma via notify-send."""
+    """Notificações dos sites (ex.: WhatsApp) no Plasma, por D-Bus direto
+    (org.freedesktop.Notifications): o envio vai pela conexão Gio (tipada: o `Notify` tem um
+    `u`/replaces_id e `a{sv}`/hints que o QtDBus do PySide6 não manda bem), e a recepção dos sinais
+    `ActionInvoked`/`NotificationClosed` vem pelo QtDBus (que integra com o laço do Qt; o Gio
+    assíncrono não dispara callbacks sem um laço GLib). Antes era um `notify-send --wait` por
+    notificação: cada notificação aberta segurava um processo vivo e, com o limite de slots, as
+    novas eram descartadas em silêncio — por isso paravam de chegar."""
 
     activated = Signal(str)     # origem do site, para focar a aba certa
 
+    FD_SERVICE = "org.freedesktop.Notifications"
+    FD_PATH = "/org/freedesktop/Notifications"
+    FD_IFACE = "org.freedesktop.Notifications"
+    MAX_LIVE = 20              # notificações abertas ao mesmo tempo (todas)
+    MAX_PER_SITE = 5           # por site: um site não inunda a tela
+
     def __init__(self, cache_dir: Path):
         super().__init__()
+        from PySide6.QtDBus import QDBusConnection
         self._cache = cache_dir
         self._cache.mkdir(parents=True, exist_ok=True)
-        self._live = {}
+        self._live = {}            # id do servidor → QWebEngineNotification
+        self._origins = {}         # id do servidor → origem do site
+        self._reapers = {}         # id do servidor → QTimer de segurança
+        self._gio = None
         self._private_dir = None
         self._private_files = set()
-
-    MAX_LIVE = 10              # notificações abertas ao mesmo tempo (todas)
-    MAX_PER_SITE = 3           # por site: um site não inunda a tela nem abre processos sem fim
+        self._bus = QDBusConnection.sessionBus()
+        if self._bus.isConnected():
+            self._bus.connect(self.FD_SERVICE, self.FD_PATH, self.FD_IFACE,
+                              "ActionInvoked", self, SLOT("_on_action(QDBusMessage)"))
+            self._bus.connect(self.FD_SERVICE, self.FD_PATH, self.FD_IFACE,
+                              "NotificationClosed", self, SLOT("_on_closed(QDBusMessage)"))
 
     def _private_folder(self):
         """Pasta só nossa em tmpfs (XDG_RUNTIME_DIR). Sem ela, uma pasta temporária criada com
@@ -4056,7 +4075,7 @@ class Notifier(QObject):
 
     def present(self, notification, private=False):
         origin = notification.origin().toString()
-        same = sum(1 for _, n in self._live.values() if n.origin().toString() == origin)
+        same = sum(1 for o in self._origins.values() if o == origin)
         if len(self._live) >= self.MAX_LIVE or same >= self.MAX_PER_SITE:
             notification.close()                  # excesso: descarta em silêncio
             return
@@ -4077,33 +4096,83 @@ class Notifier(QObject):
                 if private:
                     self._private_files.add(path)
 
-        proc = QProcess(self)
-        key = id(proc)
-        self._live[key] = (proc, notification)
+        title = html.escape(notification.title() or notification.origin().host(), quote=False)
+        body = html.escape(notification.message(), quote=False)
+        nid = self._notify(title, body, icon_arg, private)
+        if not nid:
+            notification.close()      # sem servidor de notificações: não deixa a notificação pendurada
+            return
+        self._live[nid] = notification
+        self._origins[nid] = origin
         notification.show()
+        # Rede de segurança: se o NotificationClosed não voltar (servidor que não emite, ou o sinal
+        # perdido no proxy de D-Bus), libera o slot depois de um tempo para nunca travar as próximas.
+        reaper = QTimer(self, singleShot=True, interval=120000)
+        reaper.timeout.connect(lambda i=nid: self._drop(i))
+        self._reapers[nid] = reaper
+        reaper.start()
 
-        def finished(*_):
-            _, notif = self._live.pop(key, (None, None))
-            out = bytes(proc.readAllStandardOutput()).decode().strip()
-            if notif is not None:
-                if out == "default":
-                    notif.click()
-                    self.activated.emit(notif.origin().toString())
-                else:
-                    notif.close()
-            proc.deleteLater()
+    def _notify(self, summary, body, icon, private):
+        """Envia org.freedesktop.Notifications.Notify pela conexão Gio (tipada) e devolve o id do
+        servidor, ou 0 se não houver servidor de notificações."""
+        try:
+            import gi
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+            if self._gio is None:
+                self._gio = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            hints = {"desktop-entry": GLib.Variant("s", APP_ID)}
+            if private:
+                hints["transient"] = GLib.Variant("b", True)   # anônima: não fica no histórico
+            params = GLib.Variant("(susssasa{sv}i)",
+                                  (APP_NAME, 0, icon or APP_ID, summary, body,
+                                   ["default", "Abrir"], hints, -1))
+            reply = self._gio.call_sync(self.FD_SERVICE, self.FD_PATH, self.FD_IFACE, "Notify",
+                                        params, GLib.VariantType.new("(u)"),
+                                        Gio.DBusCallFlags.NONE, 3000, None)
+            return int(reply.unpack()[0])
+        except Exception:                      # noqa: BLE001  (sem painel é degradação aceitável)
+            return 0
 
-        proc.finished.connect(finished)
-        proc.start("notify-send", [
-            "--app-name", APP_NAME,
-            "--icon", icon_arg,
-            "--action=default=Abrir",
-            "--wait",
-            *(["--transient"] if private else []),   # anônima: não fica no histórico de notificações
-            "--",                                   # o que vem depois é texto, nunca opção
-            html.escape(notification.title() or notification.origin().host(), quote=False),
-            html.escape(notification.message(), quote=False),
-        ])
+    @Slot(QDBusMessage)
+    def _on_action(self, msg):
+        args = msg.arguments()
+        if len(args) < 2:
+            return
+        try:
+            nid = int(args[0])
+        except (TypeError, ValueError):
+            return
+        if str(args[1]) != "default":
+            return
+        notif = self._live.get(nid)
+        if notif is not None:
+            try:
+                notif.click()
+            except RuntimeError:
+                pass
+            self.activated.emit(self._origins.get(nid, ""))
+
+    @Slot(QDBusMessage)
+    def _on_closed(self, msg):
+        args = msg.arguments()
+        try:
+            self._drop(int(args[0]))
+        except (IndexError, TypeError, ValueError):
+            pass
+
+    def _drop(self, nid):
+        notif = self._live.pop(nid, None)
+        self._origins.pop(nid, None)
+        reaper = self._reapers.pop(nid, None)
+        if reaper is not None:
+            reaper.stop()
+            reaper.deleteLater()
+        if notif is not None:
+            try:
+                notif.close()
+            except RuntimeError:
+                pass
 
 
 # --------------------------------------------------------------- perfil
@@ -4700,8 +4769,12 @@ class Plasma(QObject):
                 self._gio = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             # dicionário a{sv}: valores dados como (tipo, valor)
             args = [{k: GLib.Variant(*v) for k, v in a.items()} if isinstance(a, dict) else a for a in args]
-            self._gio.call(service, path, iface, method, GLib.Variant(signature, tuple(args)), None,
-                           Gio.DBusCallFlags.NO_AUTO_START, 3000, None, None, None)
+            # Síncrono (não assíncrono): o GDBus tem thread própria, mas sem um laço GLib a `call`
+            # assíncrona (fire-and-forget) não esvaziava a fila de forma confiável num app Qt — o
+            # JobView do Plasma ficava sem progresso e sem terminar ("Baixando" para sempre). O
+            # `call_sync` garante o envio; é curto e NO_AUTO_START falha rápido se o painel não existe.
+            self._gio.call_sync(service, path, iface, method, GLib.Variant(signature, tuple(args)), None,
+                                Gio.DBusCallFlags.NO_AUTO_START, 1000, None)
         except Exception:
             pass
 

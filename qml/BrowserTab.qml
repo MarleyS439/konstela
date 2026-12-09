@@ -525,6 +525,27 @@ Item {
         settings.errorPageEnabled: false                // usamos a nossa tela de erro (ProblemPage)
         settings.forceDarkMode: tab.store.forceDark
 
+        // Deixa o SITE receber os atalhos de edição que o navegador NÃO reserva (ex.: Ctrl+B/Ctrl+I
+        // no Canva ou no Google Docs). Como no Chrome: os atalhos próprios do navegador continuam
+        // com ele; os demais combos de edição vão para a página. Aceitar o ShortcutOverride faz o Qt
+        // entregar a tecla como evento normal ao conteúdo em vez de acioná-la como atalho da janela.
+        // São só combos "Ctrl + letra" que o Konstela não usa (ver os Shortcut em Main.qml); dá para
+        // ampliar a lista depois de testar, sem risco de roubar um atalho do navegador.
+        Keys.onShortcutOverride: (event) => {
+            if (tab.isBlank)
+                return
+            if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier)) === Qt.ControlModifier) {
+                switch (event.key) {
+                case Qt.Key_B:   // negrito
+                case Qt.Key_I:   // itálico
+                case Qt.Key_J:   // justificar / outros editores
+                case Qt.Key_M:
+                case Qt.Key_Y:   // refazer em alguns editores
+                    event.accepted = true
+                }
+            }
+        }
+
         onUrlChanged: { tab.loginFormPresent = false; tab.externalUrl = "" }
         onLoadingChanged: (info) => {
             if (info.status === WebEngineLoadingInfo.LoadStartedStatus) {
