@@ -917,6 +917,10 @@ class Store(QObject):
         # Caminho de arquivo local (digitado ou vindo de outro programa): /…, ~/… → file://
         if t.startswith(("/", "~/")) and not t.startswith("//"):
             return QUrl.fromLocalFile(os.path.expanduser(t)).toString()
+        # Esquemas perigosos digitados na barra (javascript:, inclusive "javascript://…" com comentário,
+        # vbscript:, data:): nunca navegar — vira busca. Evita self-XSS do tipo "cole isto na barra".
+        if QUrl(t).scheme().lower() in ("javascript", "vbscript", "data"):
+            return self.searchUrl(t, self.defaultEngine)
         kw = self.keywordEngine(t)
         if kw:
             return self.searchUrl(kw["query"], kw["engine"])
