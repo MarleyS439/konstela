@@ -520,8 +520,13 @@ Item {
             Kirigami.PromptDialog {
                 id: disconnectConfirm
                 parent: sp.dialogHost
+                // Sem limite, a largura segue o subtítulo (uma linha só) e o modal fica largo demais.
+                // Com o teto, o texto quebra em linhas e fica melhor distribuído.
+                maximumWidth: Kirigami.Units.gridUnit * 24
                 title: "Sair da conta do Nextcloud?"
-                subtitle: "A sincronização para neste computador: suas senhas, favoritos e histórico deixam de ser copiados e atualizados entre os seus dispositivos. O que já está aqui — e o cofre na nuvem — continua; só as mudanças novas deixam de ser sincronizadas."
+                subtitle: "A sincronização para neste computador: senhas, favoritos e histórico deixam de "
+                          + "ser atualizados entre os seus dispositivos. O que já está aqui — e o cofre na "
+                          + "nuvem — continua; só as mudanças novas param de sincronizar."
                 standardButtons: Kirigami.Dialog.NoButton
                 customFooterActions: [
                     Kirigami.Action {
