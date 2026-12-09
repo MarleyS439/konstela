@@ -1255,7 +1255,7 @@ Kirigami.ApplicationWindow {
                              + (root.profiles.totalSpeed > 0 ? " · " + root.formatBytes(root.profiles.totalSpeed) + "/s" : "")
                              + (root.profiles.activeTotal > 0 && root.profiles.totalSpeed > 0
                                 ? " · " + root.formatEta((root.profiles.activeTotal - root.profiles.activeReceived) / root.profiles.totalSpeed).trim() + " restantes" : "")
-                        onOpenRequested: root.openSidebar("downloads")
+                        onOpenRequested: root.showSidebar("downloads")   // alterna: reabrir fecha
                     }
                     NavButton {
                         id: menuButton
