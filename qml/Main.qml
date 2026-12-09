@@ -1064,7 +1064,7 @@ Kirigami.ApplicationWindow {
                                + (root.profiles.totalSpeed > 0 ? " · " + root.formatBytes(root.profiles.totalSpeed) + "/s" : "")
                                + (root.profiles.activeTotal > 0 && root.profiles.totalSpeed > 0
                                   ? " · " + root.formatEta((root.profiles.activeTotal - root.profiles.activeReceived) / root.profiles.totalSpeed).trim() + " restantes" : "")
-                             : "Favoritos, histórico, downloads, senhas e mais (Ctrl+B)"
+                             : "Favoritos, histórico, downloads, senhas e mais (Ctrl+Shift+O)"
                         // Progresso total dos downloads, numa barra fina na base do botão
                         Rectangle {
                             visible: sidebarButton.activeDownloads > 0
