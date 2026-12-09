@@ -891,8 +891,7 @@ Kirigami.ApplicationWindow {
         urlBar.reset()
         // (a barra só enxerga a aba nova no próximo ciclo)
         Qt.callLater(() => { if (!urlBar.activeFocus || (root.currentTab && root.currentTab.isBlank)) urlBar.reset() })
-        if (currentTab && currentTab.isBlank)
-            Qt.callLater(() => { if (root.currentTab && root.currentTab.isBlank && root.startPage) root.startPage.focusSearch() })
+        // Aba nova/em branco NÃO recebe foco na busca: o cursor não é injetado na barra ao abrir.
         if (findVisible && currentView)
             currentView.findText("")
     }
