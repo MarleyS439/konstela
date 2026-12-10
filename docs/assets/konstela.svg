@@ -1,34 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <!-- Cor DINÂMICA: o KDE substitui este valor pelo acento do sistema. O #3daee9 é só o
+       fallback (web e ambientes que não recoloram): o mesmo azul da arte original. -->
+  <style id="current-color-scheme" type="text/css">
+    .ColorScheme-Highlight { color: #3daee9; }
+  </style>
   <defs>
-    
-    <linearGradient id="plasmaGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#3daee9" />
-      <stop offset="100%" stop-color="#1d6fa5" />
+    <!-- recria o degradê claro->escuro do globo (antes azul fixo), agora sobre QUALQUER acento -->
+    <linearGradient id="plasmaDepth" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.0" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.32" />
     </linearGradient>
-    
+
     <linearGradient id="breezeShadow" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#000000" stop-opacity="0.25" />
       <stop offset="100%" stop-color="#000000" stop-opacity="0.0" />
     </linearGradient>
   </defs>
 
-  
-  <circle cx="24" cy="24" r="20" fill="url(#plasmaGrad)" />
-  
-  
+  <!-- globo: acento DINÂMICO do Plasma -->
+  <circle cx="24" cy="24" r="20" fill="currentColor" class="ColorScheme-Highlight" />
+  <!-- escurecimento diagonal: dá o mesmo volume do degradê azul original, em qualquer cor -->
+  <circle cx="24" cy="24" r="20" fill="url(#plasmaDepth)" />
+
   <circle cx="24" cy="24" r="15" fill="none" stroke="#fcfcfc" stroke-width="1.2" stroke-opacity="0.35" />
 
-  
+  <!-- sombra breeze (idêntica à arte original) -->
   <path d="M 32 16 L 42 26 A 20 20 0 0 1 26 42 L 16 32 Z" fill="url(#breezeShadow)" />
 
-  
+  <!-- agulha norte: branca -->
   <polygon points="24,24 32,16 21,21" fill="#fcfcfc" />
   <polygon points="24,24 32,16 27,27" fill="#eff0f1" />
 
-  
-  <polygon points="24,24 16,32 21,21" fill="#a8d8f0" />
-  <polygon points="24,24 16,32 27,27" fill="#7ec2e6" />
+  <!-- agulha sul: branco translúcido = tom claro do acento (acompanha o tema, como o azul-claro original) -->
+  <polygon points="24,24 16,32 21,21" fill="#ffffff" fill-opacity="0.60" />
+  <polygon points="24,24 16,32 27,27" fill="#ffffff" fill-opacity="0.42" />
 
-  
   <circle cx="24" cy="24" r="2" fill="#232629" />
 </svg>
