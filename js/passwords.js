@@ -266,4 +266,14 @@
         lastTime = Date.now();
         return JSON.stringify({ ok: true, reason: "" });
     };
+
+    // Preenche um valor no campo que a pessoa clicou com o botão direito (o campo em foco). Usado pelo
+    // "Gerar senha segura" do menu de contexto. NÃO marca lastSent de propósito: ao enviar o cadastro,
+    // o navegador ainda oferece salvar a senha gerada.
+    window.__konstelaFillActive = function (value) {
+        const el = document.activeElement;
+        if (!el || el.tagName !== "INPUT" || el.disabled || el.readOnly) return JSON.stringify({ ok: false });
+        setValue(el, value);
+        return JSON.stringify({ ok: true });
+    };
 })();

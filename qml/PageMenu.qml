@@ -106,6 +106,18 @@ QQC2.Menu {
             onTriggered: menu.act(WebEngineView.CopyMediaUrlToClipboard) }
     Sep_ { shown: menu.isMedia }
 
+    // ---- campo de texto: senhas
+    Item_ { shown: menu.editable && menu.webPage; text: "Preencher login salvo"; icon.name: "dialog-password"
+            onTriggered: menu.tab.requestFill("") }
+    Item_ { shown: menu.editable && menu.webPage; text: "Gerar senha segura"; icon.name: "password-generate"
+            onTriggered: {
+                const pw = menu.store.generatePassword()
+                menu.tab.fillActiveField(pw)
+                menu.store.copySecret(pw)
+                menu.notify("Senha forte gerada, preenchida no campo e copiada (a área de transferência se limpa em 30 s).")
+            } }
+    Sep_ { shown: menu.editable && menu.webPage }
+
     // ---- campo de texto
     Item_ { shown: menu.editable; hint: "Ctrl+Z"; text: "Desfazer"; icon.name: "edit-undo"; enabled: menu.can(ContextMenuRequest.CanUndo)
             onTriggered: menu.act(WebEngineView.Undo) }

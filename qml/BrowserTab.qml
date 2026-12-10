@@ -496,6 +496,14 @@ Item {
         tab.passwords.requestFor(tab.pendingRequest, tab.origin, true)
     }
 
+    // Preenche um valor no campo em foco (o que você clicou com o botão direito). Usado pela geração
+    // de senha do menu de contexto. Roda no mundo isolado, igual ao resto do preenchimento.
+    function fillActiveField(value) {
+        if (isBlank || !value) return
+        web.runJavaScript("window.__konstelaFillActive ? window.__konstelaFillActive(" + JSON.stringify(value) + ") : ''",
+                          WebEngineScript.ApplicationWorld)
+    }
+
     function fill(user, password, force) {
         const script = "window.__konstelaFill ? window.__konstelaFill(" + JSON.stringify(user) + ","
                         + JSON.stringify(password) + "," + (force ? "true" : "false") + ") : ''"

@@ -1212,6 +1212,17 @@ class Store(QObject):
     def copyText(self, text):
         QGuiApplication.clipboard().setText(text)
 
+    @Slot(result=str)
+    def generatePassword(self):
+        """Senha forte aleatória (20 caracteres, ao menos uma de cada classe), para cadastros."""
+        import string
+        classes = (string.ascii_lowercase, string.ascii_uppercase, string.digits, "!@#$%&*?-_=+")
+        alphabet = "".join(classes)
+        while True:
+            pw = "".join(secrets.choice(alphabet) for _ in range(20))
+            if all(any(c in cls for c in pw) for cls in classes):
+                return pw
+
     @Slot(str)
     def copySecret(self, text):
         """Copia uma senha: o Klipper não guarda no histórico e a área de transferência é limpa em 30 s."""
@@ -1271,7 +1282,20 @@ class Passwords(QObject):
         super().__init__()
         # Onde fica o armazém local cifrado (portal Secret). Fora disso, cai no KWallet.
         self._data_dir = Path(data_dir) if data_dir else None
-        self._secret = self._portal_secret()
+        # Chave do portal Secret. O fd (modo isolado) é lido JÁ AQUI — é instantâneo (um pipe que o
+        # sandbox.py já encheu) e fecha o fd cedo, antes de o motor criar processos que o herdariam.
+        # Sem fd (modo sem isolamento), a recuperação por D-Bus fica para a thread de trabalho, para
+        # não travar a interface no arranque.
+        self._secret = None
+        self._secret_pending = False
+        fd = os.environ.pop("KONSTELA_SECRET_FD", None)   # pop: não vaza para processos filhos
+        if fd is not None:
+            try:
+                self._secret = read_secret_fd(int(fd))
+            except (ValueError, OSError):
+                self._secret = None
+        elif os.environ.get("KONSTELA_SANDBOXED") != "1":
+            self._secret_pending = True
         # Tag aleatória por sessão: os scripts da página não a conhecem (o nosso script roda
         # num mundo isolado), então não conseguem forjar pedidos de preenchimento ou de salvar.
         self._tag = f"konstela-pw-{secrets.token_hex(16)}:"
@@ -1293,20 +1317,6 @@ class Passwords(QObject):
     @Slot(object)
     def _run_on_main(self, fn):
         fn()
-
-    def _portal_secret(self):
-        """Chave do portal Secret: do fd herdado (passado pelo sandbox.py, consumido uma vez) ou,
-        FORA do sandbox, direto. Dentro do sandbox sem fd não tenta (o D-Bus passa pelo proxy e a
-        identidade se perderia): devolve None → cai no KWallet."""
-        fd = os.environ.pop("KONSTELA_SECRET_FD", None)   # pop: não vaza para processos filhos
-        if fd is not None:
-            try:
-                return read_secret_fd(int(fd))
-            except (ValueError, OSError):
-                return None
-        if os.environ.get("KONSTELA_SANDBOXED") != "1":
-            return retrieve_portal_secret()
-        return None
 
     def _migrate_from_kwallet(self, dbus, store):
         """Copia a pasta do KWallet para o armazém novo, TUDO-ou-nada (não apaga do KWallet).
@@ -1335,6 +1345,9 @@ class Passwords(QObject):
     def _make_backend(self, dbus):
         """SecretStore (portal) quando há chave e o armazém está pronto/migrável; senão o KWallet
         cru — comportamento antigo e fallback seguro."""
+        if self._secret is None and self._secret_pending:   # modo sem isolamento: recupera aqui (fora da UI)
+            self._secret = retrieve_portal_secret()
+            self._secret_pending = False
         if self._secret is not None and self._data_dir is not None:
             store = SecretStore(self._data_dir / "secrets.kdb", self._secret)
             if not store.is_empty():
