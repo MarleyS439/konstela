@@ -1751,17 +1751,23 @@ class Passwords(QObject):
         """Lê as credenciais de um site; responde por credentialsReady. Só um pedido feito pela
         pessoa renova o bloqueio automático (páginas abrindo sozinhas não mantêm desbloqueado)."""
         k = self._hostkey(host)
-        ids = {e["id"] for e in self._entries if self._hostkey(e["host"]) == k}
-        if self._key is None or not ids:
-            self.credentialsReady.emit(request_id, host, [])
+        if self._key is None:
+            # Cofre trancado: se foi a PESSOA que pediu, desbloqueia e refaz o pedido (que então
+            # preenche). Pedidos automáticos da página não forçam o prompt de senha mestra.
+            if by_user and self._state == "locked":
+                self._require(lambda: self.requestFor(request_id, host, True))
+            else:
+                self.credentialsReady.emit(request_id, host, [])
             return
         if by_user:
             self._touch()
         key = self._key
 
         def op(kw, h):
+            # Filtra por host DENTRO da op (lê o cofre fresco): não depende de self._entries, que
+            # logo após o desbloqueio ainda está sendo recarregado pelo refresh() em paralelo.
             return [{"user": e["user"], "password": e["password"]}
-                    for e in self._read_all(kw, h, key) if e["id"] in ids]
+                    for e in self._read_all(kw, h, key) if self._hostkey(e["host"]) == k]
 
         def done(creds, err):
             if err:
