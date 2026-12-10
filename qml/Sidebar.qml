@@ -43,9 +43,10 @@ Rectangle {
     Kirigami.Theme.inherit: false
     color: Kirigami.Theme.backgroundColor
 
-    // Confirmação antes de ações que apagam dados
-    function confirm(title, subtitle, action, actionText) {
+    // Confirmação antes de ações que apagam dados (ou que expõem algo sensível na tela)
+    function confirm(title, subtitle, action, actionText, actionIcon) {
         confirmDialog.actionText = actionText || "Apagar"
+        confirmDialog.actionIcon = actionIcon || "edit-delete"
         confirmDialog.title = title
         confirmDialog.subtitle = subtitle
         confirmDialog.action = action
@@ -57,11 +58,12 @@ Rectangle {
         preferredWidth: Kirigami.Units.gridUnit * 22
         property var action: null
         property string actionText: "Apagar"
+        property string actionIcon: "edit-delete"
         standardButtons: Kirigami.Dialog.NoButton
         customFooterActions: [
             Kirigami.Action {
                 text: confirmDialog.actionText
-                icon.name: "edit-delete"
+                icon.name: confirmDialog.actionIcon
                 onTriggered: {
                     if (confirmDialog.action) confirmDialog.action()
                     confirmDialog.action = null
@@ -653,7 +655,13 @@ Rectangle {
                                                     delete m[pwRow.key]
                                                     passwordsPage.revealedMap = m
                                                 } else {
-                                                    side.passwords.reveal(pwRow.modelData.host, pwRow.modelData.user, passwordsPage.revealToken)
+                                                    const host = pwRow.modelData.host, user = pwRow.modelData.user
+                                                    side.confirm("Mostrar senha na tela?",
+                                                        "A senha vai aparecer em texto claro por 30 segundos. Se você estiver com a tela compartilhada, "
+                                                        + "gravando ou com alguém por perto, ela ficará visível para quem estiver vendo. "
+                                                        + "Para apenas usá-la em outro lugar, prefira o botão Copiar — ele não mostra a senha.",
+                                                        () => side.passwords.reveal(host, user, passwordsPage.revealToken),
+                                                        "Mostrar", "password-show-on")
                                                 }
                                             }
                                             QQC2.ToolTip.text: pwRow.secret ? "Ocultar senha" : "Mostrar senha"

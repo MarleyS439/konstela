@@ -2800,16 +2800,20 @@ class NextcloudSync(QObject):
         if self._acct:
             p.setdefault("user", self._acct["user"])
             p.setdefault("server", QUrl(self._acct["server"]).host())
-        # Linhas para a interface, sem repetição: no Nextcloud o nome, o e-mail e o usuário
-        # costumam ser o mesmo texto (ex.: conta criada com o e-mail)
+        # Linhas para a interface, sem repetição: no Nextcloud o nome e o e-mail às vezes são o
+        # mesmo texto (ex.: conta criada com o e-mail). O nome de usuário vai à parte (abaixo).
         lines, seen = [], set()
-        for v in (p.get("name"), p.get("email"), p.get("user")):
+        for v in (p.get("name"), p.get("email")):
             v = str(v or "").strip()
             if v and v.casefold() not in seen:
                 seen.add(v.casefold())
                 lines.append(v)
-        p["title"] = lines[0] if lines else "Conta do Nextcloud"
+        user = str(p.get("user") or "").strip()
+        p["title"] = lines[0] if lines else (user or "Conta do Nextcloud")
         p["details"] = lines[1:]
+        p["user"] = user
+        # Mostrar o nome de usuário à parte só quando acrescenta algo (não repete título nem linhas)
+        p["showUser"] = bool(user) and user.casefold() not in seen and user.casefold() != p["title"].casefold()
         return p
 
     @Property(int, notify=stateChanged)

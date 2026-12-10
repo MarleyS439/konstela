@@ -258,12 +258,34 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            Kirigami.Heading {
-                                level: 3
-                                text: sp.prof.title || "Conta do Nextcloud"
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
+                            RowLayout {
                                 Layout.fillWidth: true
+                                spacing: Kirigami.Units.smallSpacing
+                                Kirigami.Heading {
+                                    level: 3
+                                    text: sp.prof.title || "Conta do Nextcloud"
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                // Estado da sincronização, ao lado do nome
+                                QQC2.BusyIndicator {
+                                    running: sp.s ? sp.s.busy : false
+                                    visible: running
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: implicitWidth
+                                }
+                                Kirigami.Icon {
+                                    visible: sp.s ? !sp.s.busy : false
+                                    source: (sp.s && sp.s.error) ? "dialog-error" : "vault"
+                                    color: (sp.s && sp.s.error) ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: implicitWidth
+                                    HoverHandler { id: syncHover }
+                                    QQC2.ToolTip.visible: syncHover.hovered
+                                    QQC2.ToolTip.text: (sp.s && sp.s.error) ? sp.s.error
+                                                     : "Sincronizado · " + sp.when(sp.s ? sp.s.lastSync : 0)
+                                }
                             }
                             Repeater {
                                 model: sp.prof.details || []
@@ -274,6 +296,14 @@ Item {
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
+                            }
+                            QQC2.Label {
+                                text: "Usuário: " + (sp.prof.user || "")
+                                visible: sp.prof.showUser === true
+                                textFormat: Text.PlainText
+                                opacity: 0.7
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
                             }
                             QQC2.Label {
                                 text: sp.prof.server || ""

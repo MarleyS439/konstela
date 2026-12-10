@@ -271,9 +271,28 @@
     // "Gerar senha segura" do menu de contexto. NÃO marca lastSent de propósito: ao enviar o cadastro,
     // o navegador ainda oferece salvar a senha gerada.
     window.__konstelaFillActive = function (value) {
-        const el = document.activeElement;
-        if (!el || el.tagName !== "INPUT" || el.disabled || el.readOnly) return JSON.stringify({ ok: false });
+        let el = document.activeElement;
+        if (!el || el.tagName !== "INPUT" || el.disabled || el.readOnly)
+            // Alguns sites não deixam o foco no campo após o clique direito: cai no último campo de
+            // senha que a pessoa tocou (o clique direito conta como pointerdown real).
+            el = (lastTouched && lastTouched.isConnected && !lastTouched.disabled && !lastTouched.readOnly)
+                ? lastTouched : null;
+        if (!el) return JSON.stringify({ ok: false });
         setValue(el, value);
         return JSON.stringify({ ok: true });
+    };
+
+    // Classifica o campo em foco (o que a pessoa clicou com o botão direito) para o menu de contexto.
+    // JSON {pw, login}: pw = é um campo de senha; login = pertence a um formulário de login/cadastro
+    // (o próprio campo de senha, ou um campo de usuário que acompanha um campo de senha na página).
+    // Assim "Gerar senha" e "Preencher login salvo" só aparecem onde fazem sentido.
+    window.__konstelaActiveField = function () {
+        const el = document.activeElement;
+        if (!el || el.tagName !== "INPUT") return JSON.stringify({ pw: false, login: false });
+        const t = (el.getAttribute("type") || "text").toLowerCase();
+        if (t === "password") return JSON.stringify({ pw: true, login: true });
+        const scope = el.form || document;
+        const login = /^(text|email|tel)$/.test(t) && !!scope.querySelector("input[type=password]");
+        return JSON.stringify({ pw: false, login: login });
     };
 })();

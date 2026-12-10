@@ -633,14 +633,26 @@ Item {
         // Menu próprio no botão direito (PageMenu.qml): copia os dados, que só valem agora
         onContextMenuRequested: (request) => {
             request.accepted = true
-            tab.contextMenuRequested({
+            // Copiado AGORA: o objeto request não vale mais dentro do callback assíncrono abaixo.
+            const info = {
                 x: request.position.x, y: request.position.y,
                 linkUrl: request.linkUrl.toString(), linkText: request.linkText,
                 mediaUrl: request.mediaUrl.toString(), mediaType: request.mediaType,
                 selectedText: request.selectedText, isContentEditable: request.isContentEditable,
                 editFlags: request.editFlags, misspelledWord: request.misspelledWord,
-                suggestions: request.spellCheckerSuggestions
-            })
+                suggestions: request.spellCheckerSuggestions,
+                passwordField: false, loginField: false
+            }
+            // Em campo editável, classifica o campo (senha? formulário de login?) antes de abrir o
+            // menu, para "Gerar senha"/"Preencher login salvo" só aparecerem onde fazem sentido.
+            if (request.isContentEditable) {
+                web.runJavaScript("window.__konstelaActiveField ? window.__konstelaActiveField() : ''", WebEngineScript.ApplicationWorld, (r) => {
+                    try { const c = JSON.parse(r); info.passwordField = !!c.pw; info.loginField = !!c.login } catch (e) {}
+                    tab.contextMenuRequested(info)
+                })
+            } else {
+                tab.contextMenuRequested(info)
+            }
         }
         onPermissionRequested: (permission) => tab.permissionRequested(permission)
         onWindowCloseRequested: tab.closeRequested()
