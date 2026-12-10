@@ -5765,7 +5765,11 @@ def harden_engine_environment():
     kept = cleaned
     # --process-per-site: abas do mesmo site dividem um processo (10 abas do YouTube = 1 processo,
     # não 10). Sites diferentes continuam separados (--site-per-process).
-    base_flags = ["--site-per-process", "--process-per-site", "--enable-smooth-scrolling"]
+    base_flags = ["--site-per-process", "--process-per-site", "--enable-smooth-scrolling",
+                  # Ao trocar para outro app, a janela fica ocluída; sem isto o Chromium "esfria" o
+                  # renderizador ocluído e para de compor, e ao voltar a página aparece PRETA até um
+                  # repaint (comum no Wayland/Plasma). Manter o renderizador ativo evita a tela preta.
+                  "--disable-backgrounding-occluded-windows"]
     # Aceleração por GPU (ligável em Configurações → Desempenho; vale ao reabrir o navegador):
     #   ligada  → --enable-gpu-rasterization (rasteriza o conteúdo na GPU: rolagem e páginas pesadas
     #             fluidas), --enable-zero-copy (texturas sem cópia extra pela CPU) e
