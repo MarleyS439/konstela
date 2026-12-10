@@ -1323,6 +1323,7 @@ class Passwords(QObject):
     entriesChanged = Signal()
     stateChanged = Signal()
     credentialsReady = Signal(int, str, "QVariantList")   # id do pedido, host, [{user, password}]
+    insecureFillBlocked = Signal(str)                     # host: senha salva p/ HTTPS, não preenchida em HTTP
     revealed = Signal(str, str, str, str)                 # host, user, senha, quem pediu
     saved = Signal(str, str)                              # host, user
     failed = Signal(str)
@@ -1330,27 +1331,27 @@ class Passwords(QObject):
     unlockFailed = Signal(str)
     _post = Signal(object)
 
-    def __init__(self, data_dir=None):
+    def __init__(self, data_dir=None, secret=None):
         super().__init__()
         # Onde fica o armazém local cifrado (secrets.kdb).
         self._data_dir = Path(data_dir) if data_dir else None
-        # Chave do armazém (guardada no KWallet). O fd (modo isolado) é lido JÁ AQUI — é instantâneo
-        # (um pipe que o sandbox.py já encheu) e fecha o fd cedo, antes de o motor criar processos que
-        # o herdariam. Sem fd (modo sem isolamento), a leitura do KWallet fica para a thread de
-        # trabalho (ensure_store_key), para não travar a interface no arranque.
-        self._secret = None
+        # Chave do armazém (guardada no KWallet). No modo isolado ela chega já lida por main(), que
+        # drena e FECHA o fd herdado como PRIMEIRA ação do processo — antes de o motor criar qualquer
+        # processo auxiliar que pudesse herdar o fd (com a chave no pipe) ou a env KONSTELA_SECRET_FD.
+        # Sem isolamento, a leitura do KWallet fica para a thread de trabalho (ensure_store_key), para
+        # não travar a interface no arranque.
+        self._secret = secret
         self._secret_pending = False
-        fd = os.environ.pop("KONSTELA_SECRET_FD", None)   # pop: não vaza para processos filhos
-        if fd is not None:
-            try:
-                self._secret = read_secret_fd(int(fd))
-            except (ValueError, OSError):
-                self._secret = None
-        elif os.environ.get("KONSTELA_SANDBOXED") != "1":
-            self._secret_pending = True
-        # Tag aleatória por sessão: os scripts da página não a conhecem (o nosso script roda
-        # num mundo isolado), então não conseguem forjar pedidos de preenchimento ou de salvar.
-        self._tag = f"konstela-pw-{secrets.token_hex(16)}:"
+        if secret is None:
+            # Defesa: se por algum caminho main() não pré-leu o segredo, drena e fecha aqui.
+            fd = os.environ.pop("KONSTELA_SECRET_FD", None)   # pop: não vaza para processos filhos
+            if fd is not None:
+                try:
+                    self._secret = read_secret_fd(int(fd))
+                except (ValueError, OSError):
+                    self._secret = None
+            elif os.environ.get("KONSTELA_SANDBOXED") != "1":
+                self._secret_pending = True
         self._entries = []          # [{host, user, id}] — sem as senhas
         self._loaded = False
         self._state = "checking"    # checking | setup | locked | unlocked | error
@@ -1699,10 +1700,6 @@ class Passwords(QObject):
         self._submit(op, done)
 
     # ---- script injetado nas páginas
-    @Property(str, constant=True)
-    def tag(self):
-        return self._tag
-
     @Slot(str, result=str)
     def scrollbarScript(self, highlight):
         source = (BASE_DIR / "js" / "scrollbars.js").read_text(encoding="utf-8")
@@ -1738,8 +1735,7 @@ class Passwords(QObject):
 
     @Slot(result=str)
     def script(self):
-        source = (BASE_DIR / "js" / "passwords.js").read_text(encoding="utf-8")
-        return source.replace('"konstela-pw:"', json.dumps(self._tag))
+        return (BASE_DIR / "js" / "passwords.js").read_text(encoding="utf-8")
 
     # ---- estado para o QML
     @Property("QVariantList", notify=entriesChanged)
@@ -1762,6 +1758,12 @@ class Passwords(QObject):
         if s.startswith("www."):
             s = s[4:]
         return s
+
+    @staticmethod
+    def _scheme(s):
+        """Esquema de uma origem ('https', 'http' ou '' se não vier esquema)."""
+        s = (s or "").strip().lower()
+        return s.split("://", 1)[0] if "://" in s else ""
 
     @Slot(str, result=bool)
     def hasFor(self, host):
@@ -1819,16 +1821,28 @@ class Passwords(QObject):
             self._touch()
         key = self._key
 
+        # Página sem HTTPS: NÃO preenche uma credencial salva para https (evita mandar a senha em
+        # texto puro numa página http/MITM). Credenciais salvas para o mesmo esquema (ou sem esquema)
+        # seguem valendo. Credenciais só são barradas no downgrade https→http.
+        page_http = self._scheme(host) == "http"
+
         def op(kw, h):
             # Filtra por host DENTRO da op (lê o cofre fresco): não depende de self._entries, que
             # logo após o desbloqueio ainda está sendo recarregado pelo refresh() em paralelo.
-            return [{"user": e["user"], "password": e["password"]}
-                    for e in self._read_all(kw, h, key) if self._hostkey(e["host"]) == k]
+            matched = [e for e in self._read_all(kw, h, key) if self._hostkey(e["host"]) == k]
+            creds = [{"user": e["user"], "password": e["password"]} for e in matched
+                     if not (page_http and self._scheme(e["host"]) == "https")]
+            # Avisa só quando o downgrade foi o único motivo de não haver nada a preencher.
+            withheld = page_http and not creds and any(self._scheme(e["host"]) == "https" for e in matched)
+            return {"creds": creds, "withheld": withheld}
 
-        def done(creds, err):
+        def done(res, err):
             if err:
                 self.failed.emit(err)
-            self.credentialsReady.emit(request_id, host, creds or [])
+            res = res or {"creds": [], "withheld": False}
+            if by_user and res.get("withheld"):
+                self.insecureFillBlocked.emit(host)
+            self.credentialsReady.emit(request_id, host, res.get("creds") or [])
 
         self._submit(op, done)
 
@@ -5875,6 +5889,16 @@ def hw_video_decode_enabled():
 
 # ----------------------------------------------------------------- main
 def main():
+    # PRIMEIRA ação: no modo isolado, drena e FECHA o fd herdado com a chave do cofre e remove a env
+    # KONSTELA_SECRET_FD — antes de o motor web iniciar qualquer processo auxiliar que pudesse herdar
+    # o fd (com a chave ainda no pipe) ou a env. A chave fica só na memória deste processo.
+    secret_bytes = None
+    _fd = os.environ.pop("KONSTELA_SECRET_FD", None)
+    if _fd is not None:
+        try:
+            secret_bytes = read_secret_fd(int(_fd))
+        except (ValueError, OSError):
+            secret_bytes = None
     # Domínios internacionalizados sempre em punycode (xn--…) na interface: impede que um
     # domínio falso em cirílico/grego (ex.: "аррӏе.com") apareça idêntico ao verdadeiro.
     QUrl.setIdnWhitelist([])
@@ -5938,7 +5962,7 @@ def main():
     store = Store(data_dir)
     apply_secure_dns(store.secureDns)              # antes de o motor fazer a primeira consulta
     start_urls = resolve_targets(store, request)
-    passwords = Passwords(data_dir)
+    passwords = Passwords(data_dir, secret=secret_bytes)
     notifier = Notifier(cache_dir)
     adblock = AdBlocker(store, cache_dir)
 

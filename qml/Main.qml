@@ -988,6 +988,9 @@ Kirigami.ApplicationWindow {
         }
         function onSaved(host, user) { root.showPassiveNotification("Senha salva no KWallet") }
         function onFailed(message) { root.showPassiveNotification("KWallet: " + message, "long") }
+        function onInsecureFillBlocked(host) {
+            root.showPassiveNotification("Senha salva para HTTPS — não preenchida nesta página sem criptografia (HTTP).", "long")
+        }
     }
 
     ScreenShareDialog { id: screenShareDialog }
