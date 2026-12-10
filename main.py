@@ -1657,6 +1657,10 @@ class Passwords(QObject):
         return source.replace("HIGHLIGHT", highlight if highlight.startswith("#") else "#3daee9")
 
     @Slot(result=str)
+    def viewSourceScript(self):
+        return (BASE_DIR / "js" / "view-source.js").read_text(encoding="utf-8")
+
+    @Slot(result=str)
     def uaQuirkScript(self):
         return ua_quirk_script()
 

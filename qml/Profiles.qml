@@ -147,6 +147,13 @@ Item {
             injectionPoint: WebEngineScript.DocumentCreation,
             worldId: WebEngineScript.ApplicationWorld,
             runsOnSubFrames: true,
+        }, {
+            // Conserta o branco ao alternar "quebra de linha" na página view-source: do Chromium
+            name: "konstela-view-source",
+            sourceCode: passwords.viewSourceScript(),
+            injectionPoint: WebEngineScript.DocumentReady,
+            worldId: WebEngineScript.ApplicationWorld,
+            runsOnSubFrames: false,
         }])
     }
 
