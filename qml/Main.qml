@@ -830,6 +830,26 @@ Kirigami.ApplicationWindow {
         onAccepted: { if (request) { request.dialogAccept([root.store.localPath(selectedFile.toString())]); request = null } }
         onRejected: { if (request) { request.dialogReject(); request = null } }
     }
+    // Upload SEM isolamento: diálogo nativo normal (navega qualquer pasta). fileMode definido na hora.
+    FileDialog {
+        id: nativeUploadDialog
+        property var request: null
+        currentFolder: (root.store && root.store.uploadRoots.length) ? root.store.uploadRoots[0].url : ""
+        onAccepted: {
+            if (!request) return
+            const urls = (fileMode === FileDialog.OpenFiles) ? selectedFiles : [selectedFile]
+            const paths = []
+            for (let i = 0; i < urls.length; i++) paths.push(root.store.localPath(urls[i].toString()))
+            request.dialogAccept(paths); request = null
+        }
+        onRejected: { if (request) { request.dialogReject(); request = null } }
+    }
+    FolderDialog {
+        id: nativeUploadFolder
+        property var request: null
+        onAccepted: { if (request) { request.dialogAccept([root.store.localPath(selectedFolder.toString())]); request = null } }
+        onRejected: { if (request) { request.dialogReject(); request = null } }
+    }
     // Liga um Loader e devolve o item já pronto; se ele estava sendo pré-carregado aos poucos,
     // termina a criação agora
     function loadNow(loader) {
@@ -1817,9 +1837,20 @@ Kirigami.ApplicationWindow {
                             onInspectRequested: fromMenu => root.inspect(tabDelegate, fromMenu)
                             onContextMenuRequested: info => root.pageMenuItem().show(tabDelegate, info)
                             onUploadFileRequested: (request, multi, folder) => {
-                                const d = root.uploadPickerItem()
-                                d.parent = root.dialogHost()
-                                d.openFor(request, root.store.uploadRoots, multi, folder)
+                                // Só o modo isolado limita às pastas acessíveis; sem isolamento o
+                                // navegador lê qualquer pasta, então abre o diálogo nativo normal.
+                                if (root.appInfo.sandboxed) {
+                                    const d = root.uploadPickerItem()
+                                    d.parent = root.dialogHost()
+                                    d.openFor(request, root.store.uploadRoots, multi, folder)
+                                } else if (folder) {
+                                    nativeUploadFolder.request = request
+                                    nativeUploadFolder.open()
+                                } else {
+                                    nativeUploadDialog.request = request
+                                    nativeUploadDialog.fileMode = multi ? FileDialog.OpenFiles : FileDialog.OpenFile
+                                    nativeUploadDialog.open()
+                                }
                             }
                             onSaveFileRequested: (request) => { saveFileDialog.request = request; saveFileDialog.open() }
                             onElementBlocked: rule => rule
