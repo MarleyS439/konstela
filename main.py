@@ -1280,12 +1280,12 @@ class Passwords(QObject):
 
     def __init__(self, data_dir=None):
         super().__init__()
-        # Onde fica o armazém local cifrado (portal Secret). Fora disso, cai no KWallet.
+        # Onde fica o armazém local cifrado (secrets.kdb).
         self._data_dir = Path(data_dir) if data_dir else None
-        # Chave do portal Secret. O fd (modo isolado) é lido JÁ AQUI — é instantâneo (um pipe que o
-        # sandbox.py já encheu) e fecha o fd cedo, antes de o motor criar processos que o herdariam.
-        # Sem fd (modo sem isolamento), a recuperação por D-Bus fica para a thread de trabalho, para
-        # não travar a interface no arranque.
+        # Chave do armazém (guardada no KWallet). O fd (modo isolado) é lido JÁ AQUI — é instantâneo
+        # (um pipe que o sandbox.py já encheu) e fecha o fd cedo, antes de o motor criar processos que
+        # o herdariam. Sem fd (modo sem isolamento), a leitura do KWallet fica para a thread de
+        # trabalho (ensure_store_key), para não travar a interface no arranque.
         self._secret = None
         self._secret_pending = False
         fd = os.environ.pop("KONSTELA_SECRET_FD", None)   # pop: não vaza para processos filhos
