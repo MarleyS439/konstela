@@ -504,6 +504,12 @@ Item {
                           WebEngineScript.ApplicationWorld)
     }
 
+    // Tira o foco de qualquer campo da página (chamado antes de abrir o diálogo de senha mestra): sem
+    // isso o Chromium segura o foco do teclado e a pessoa digitaria a senha mestra num campo do site.
+    function blurPage() {
+        web.runJavaScript("try{var e=document.activeElement;if(e&&e.blur)e.blur();}catch(_){}", WebEngineScript.ApplicationWorld)
+    }
+
     function fill(user, password, force) {
         const script = "window.__konstelaFill ? window.__konstelaFill(" + JSON.stringify(user) + ","
                         + JSON.stringify(password) + "," + (force ? "true" : "false") + ") : ''"

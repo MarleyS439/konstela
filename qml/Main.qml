@@ -930,6 +930,9 @@ Kirigami.ApplicationWindow {
             // Todas as janelas recebem o pedido: só a que está na frente abre a caixa (uma só)
             if (root.windows.dialogOwner() !== root) return
             if (masterLoader.item && masterLoader.item.opened) return
+            // Tira o foco de qualquer campo da página ANTES de abrir a caixa: senão o Chromium segura
+            // o foco do teclado e a senha mestra seria digitada num campo do site sem a pessoa notar.
+            if (root.currentTab) root.currentTab.blurPage()
             const d = root.masterItem()
             d.parent = root.dialogHost()
             d.ask()

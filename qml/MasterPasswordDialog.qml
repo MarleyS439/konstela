@@ -13,6 +13,9 @@ Kirigami.Dialog {
     property string mode: "unlock"      // unlock | setup | change
     property string error: ""
 
+    function focusField() {
+        (mode === "change" ? current : first).forceActiveFocus()
+    }
     function ask(m) {
         mode = m || (passwords.state === "setup" ? "setup" : "unlock")
         error = ""
@@ -20,7 +23,19 @@ Kirigami.Dialog {
         first.text = ""
         second.text = ""
         open()
-        Qt.callLater(() => (mode === "change" ? current : first).forceActiveFocus())
+    }
+    // O foco vai para o campo só DEPOIS da transição de abertura (o antigo Qt.callLater disparava
+    // cedo demais e a WebEngineView segurava o foco). O Timer reforça por uns instantes, vencendo a
+    // corrida de foco com o motor; para assim que algum campo já está com o foco.
+    onOpened: { focusField(); refocus.restart() }
+    Timer {
+        id: refocus
+        interval: 50; repeat: true
+        property int n: 0
+        onTriggered: {
+            if (current.activeFocus || first.activeFocus || second.activeFocus || ++n >= 6) { stop(); n = 0 }
+            else dialog.focusField()
+        }
     }
 
     readonly property bool valid: mode === "unlock" ? first.text.length > 0
