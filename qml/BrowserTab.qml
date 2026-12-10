@@ -209,6 +209,9 @@ Item {
     signal openInNewTabRequested(url target)
     signal inspectRequested(bool fromMenu)
     signal contextMenuRequested(var info)
+    // Upload (<input type=file>): a janela mostra o seletor limitado às pastas acessíveis
+    signal uploadFileRequested(var request, bool multi, bool folder)
+    signal saveFileRequested(var request)
 
     // "Bloquear elemento" (botão direito): o seletor escolhido vira regra deste site
     signal elementBlocked(string rule)
@@ -659,6 +662,16 @@ Item {
             } else {
                 tab.contextMenuRequested(info)
             }
+        }
+        // Diálogo de arquivo da página (upload / salvar). O seletor de upload é limitado às pastas
+        // que o renderizador consegue ler (ver UploadPicker); salvar usa o diálogo padrão em Downloads.
+        onFileDialogRequested: (request) => {
+            if (request.mode === FileDialogRequest.FileModeSave)
+                tab.saveFileRequested(request)
+            else
+                tab.uploadFileRequested(request,
+                                        request.mode === FileDialogRequest.FileModeOpenMultiple,
+                                        request.mode === FileDialogRequest.FileModeUploadFolder)
         }
         onPermissionRequested: (permission) => tab.permissionRequested(permission)
         onWindowCloseRequested: tab.closeRequested()

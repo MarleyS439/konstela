@@ -518,6 +518,32 @@ class Store(QObject):
                     return item["icon"]
         return ""
 
+    @Property("QVariantList", constant=True)
+    def uploadRoots(self):
+        """Pastas onde o seletor de upload pode buscar arquivos. Calculado em tempo de execução: no
+        modo isolado, as pastas não montadas nem existem aqui, então a lista reflete exatamente o que
+        o renderizador consegue ler (as mesmas pastas que o sandbox expõe)."""
+        dirs = (("Downloads", QStandardPaths.DownloadLocation, "folder-download"),
+                ("Documentos", QStandardPaths.DocumentsLocation, "folder-documents"),
+                ("Imagens", QStandardPaths.PicturesLocation, "folder-pictures"),
+                ("Vídeos", QStandardPaths.MoviesLocation, "folder-videos"),
+                ("Música", QStandardPaths.MusicLocation, "folder-music"),
+                ("Área de trabalho", QStandardPaths.DesktopLocation, "user-desktop"))
+        out = []
+        for name, loc, icon in dirs:
+            p = QStandardPaths.writableLocation(loc)
+            if p and os.path.isdir(p):
+                out.append({"name": name, "path": p, "url": QUrl.fromLocalFile(p).toString(), "icon": icon})
+        return out
+
+    @Slot(str, result=str)
+    def fileUrl(self, path):
+        return QUrl.fromLocalFile(path).toString()
+
+    @Slot(str, result=str)
+    def localPath(self, url):
+        return QUrl(url).toLocalFile()
+
     @Property(int, notify=historyChanged)
     def historyCount(self):
         return len(self._history)

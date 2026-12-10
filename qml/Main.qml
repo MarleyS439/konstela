@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQuick.Dialogs
 import QtWebEngine
 import org.kde.kirigami as Kirigami
 import "Text.js" as T
@@ -810,6 +811,25 @@ Kirigami.ApplicationWindow {
         }
     }
     function pageMenuItem() { return root.loadNow(pageMenuLoader) }
+
+    // Seletor de upload limitado às pastas acessíveis (ver UploadPicker.qml)
+    Loader {
+        id: uploadPickerLoader
+        active: false
+        sourceComponent: Component { UploadPicker { store: root.store } }
+    }
+    function uploadPickerItem() { return root.loadNow(uploadPickerLoader) }
+
+    // Salvar arquivo pedido pela página (raro): diálogo padrão, começando em Downloads. No modo
+    // isolado ele já fica restrito ao que o sandbox monta.
+    FileDialog {
+        id: saveFileDialog
+        property var request: null
+        fileMode: FileDialog.SaveFile
+        currentFolder: (root.store && root.store.uploadRoots.length) ? root.store.uploadRoots[0].url : ""
+        onAccepted: { if (request) { request.dialogAccept([root.store.localPath(selectedFile.toString())]); request = null } }
+        onRejected: { if (request) { request.dialogReject(); request = null } }
+    }
     // Liga um Loader e devolve o item já pronto; se ele estava sendo pré-carregado aos poucos,
     // termina a criação agora
     function loadNow(loader) {
@@ -1796,6 +1816,12 @@ Kirigami.ApplicationWindow {
                             onFillBlocked: (reason, user) => root.askFillAnyway(tabDelegate, reason, user)
                             onInspectRequested: fromMenu => root.inspect(tabDelegate, fromMenu)
                             onContextMenuRequested: info => root.pageMenuItem().show(tabDelegate, info)
+                            onUploadFileRequested: (request, multi, folder) => {
+                                const d = root.uploadPickerItem()
+                                d.parent = root.dialogHost()
+                                d.openFor(request, root.store.uploadRoots, multi, folder)
+                            }
+                            onSaveFileRequested: (request) => { saveFileDialog.request = request; saveFileDialog.open() }
                             onElementBlocked: rule => rule
                                 ? root.showPassiveNotification("Elemento escondido em " + tabDelegate.host, 6000,
                                       "Desfazer", () => { root.store.removeUserRule(rule); tabDelegate.view.reload() })
