@@ -19,6 +19,8 @@
 
   <!-- globo: acento DINÂMICO do Plasma -->
   <circle cx="24" cy="24" r="20" fill="currentColor" class="ColorScheme-Highlight" />
+  <!-- clareia ~10%: fica um tom acima do acento do sistema, sutil -->
+  <circle cx="24" cy="24" r="20" fill="#ffffff" fill-opacity="0.10" />
   <!-- escurecimento diagonal: dá o mesmo volume do degradê azul original, em qualquer cor -->
   <circle cx="24" cy="24" r="20" fill="url(#plasmaDepth)" />
 
