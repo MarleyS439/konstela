@@ -4,8 +4,8 @@ import QtQuick
 
 // Favicon de uma aba, com reserva. Uma página que já passou por "Discarded" (aba que dormiu)
 // nunca mais recebe o ícone do motor (defeito do QtWebEngine 6.12), então tenta, em ordem:
-// o ícone que o motor entregou, o guardado no banco do perfil para a página e o da raiz do site.
-// Um endereço que o banco não conhece volta "pronto" com 0×0: conta como falha.
+// o ícone que o motor entregou e o ícone durável guardado na store para aquele endereço.
+// Um endereço sem ícone conhecido volta "pronto" com 0×0: conta como falha (cai no globo).
 Image {
     id: img
 
@@ -17,19 +17,14 @@ Image {
         const out = []
         const live = tab.view.icon.toString()
         if (live) out.push(live)
-        // O provedor image://favicon do QtWebEngine resolve o ícone tocando o WebContents da aba; se
-        // a aba VIVA é fechada com um pedido ainda pendente, o motor acessa memória já liberada e o
-        // app cai (SIGSEGV em WebContentsAdapter::icon, defeito do QtWebEngine). Por isso só usamos
-        // esse provedor para abas descartadas/preguiçosas, que não têm WebContents vivo para
-        // pendurar (o motor lê do banco de favicons). A aba viva se vira com o ícone do próprio
-        // motor (view.icon); enquanto ela ainda não tem ícone, aparece a reserva (globo).
-        if (tab.discarded) {
-            const page = tab.pageUrl
-            const m = /^https?:\/\/[^\/?#]+/i.exec(page)
-            if (m) {
-                out.push("image://favicon/" + page)
-                if (page !== m[0] + "/") out.push("image://favicon/" + m[0] + "/")
-            }
+        // NÃO usamos o provedor image://favicon do QtWebEngine: ele resolve o ícone tocando o
+        // WebContents VIVO da aba daquele endereço (casa por URL) e, se a aba fecha com o pedido
+        // pendente, o motor acessa memória já liberada e o app cai (SIGSEGV em
+        // WebContentsAdapter::icon). A aba descartada (sem ícone do motor) usa o ícone DURÁVEL que
+        // a store guardou para o endereço; sem ele, aparece a reserva (globo).
+        if (tab.discarded && tab.store) {
+            const stored = tab.store.iconFor(tab.pageUrl)
+            if (stored) out.push(stored)
         }
         return out
     }

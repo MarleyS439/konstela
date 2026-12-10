@@ -342,13 +342,28 @@ class Store(QObject):
     prefsChanged = Signal()
     suggestionsReady = Signal(str, str, "QStringList")   # buscador, termo, sugestões
 
+    @staticmethod
+    def durable_icon(icon):
+        """Só guardamos ícones duráveis. URLs do provedor image://favicon do QtWebEngine são
+        transitórias e, pior, ao serem renderizadas tocam o WebContents vivo da aba daquele
+        endereço — se a aba fecha com o pedido pendente, o motor cai (SIGSEGV em
+        WebContentsAdapter::icon). Então nunca persistimos image:// (nem qrc:)."""
+        return icon if isinstance(icon, str) and icon and not icon.startswith(("image:", "qrc:")) else ""
+
+    def _clean_icons(self, items):
+        for it in items:
+            if isinstance(it, dict) and it.get("icon", "") != self.durable_icon(it.get("icon", "")):
+                it["icon"] = self.durable_icon(it.get("icon", ""))
+        return items
+
     def __init__(self, data_dir: Path):
         super().__init__()
         self._dir = data_dir
         self._dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self._dir, 0o700)                  # histórico e favoritos só para o seu usuário
-        self._bookmarks = self._load("bookmarks.json", [])
-        self._history = self._load("history.json", [])
+        # Limpa ícones transitórios (image://favicon) que versões anteriores possam ter gravado
+        self._bookmarks = self._clean_icons(self._load("bookmarks.json", []))
+        self._history = self._clean_icons(self._load("history.json", []))
         dl = self._load("downloads.json", [])
         self._downloads = [d for d in dl if isinstance(d, dict) and isinstance(d.get("path"), str)] if isinstance(dl, list) else []
         self._settings = self._load("settings.json", {})
@@ -428,7 +443,7 @@ class Store(QObject):
         if self.isBookmarked(url):
             self._bookmarks = [b for b in self._bookmarks if b["url"] != url]
         else:
-            self._bookmarks = self._bookmarks + [{"url": url, "title": title or url, "icon": icon}]
+            self._bookmarks = self._bookmarks + [{"url": url, "title": title or url, "icon": self.durable_icon(icon)}]
         self._save("bookmarks.json", self._bookmarks)
         self.bookmarksChanged.emit()
         self.historyChanged.emit()               # mais visitados excluem os fixados
@@ -465,7 +480,7 @@ class Store(QObject):
         entry = {
             "url": url,
             "title": title or url,
-            "icon": icon or (old or {}).get("icon", ""),
+            "icon": self.durable_icon(icon) or (old or {}).get("icon", ""),
             "time": int(time.time()),
             "visits": (old or {}).get("visits", 0) + 1,
         }
@@ -476,6 +491,7 @@ class Store(QObject):
     @Slot(str, str)
     def updateIcon(self, url, icon):
         """O favicon chega depois do carregamento; atualiza histórico e favoritos."""
+        icon = self.durable_icon(icon)
         if not icon:
             return
         changed = False
@@ -491,6 +507,16 @@ class Store(QObject):
                 sig.emit()
                 changed = True
         return changed
+
+    @Slot(str, result=str)
+    def iconFor(self, url):
+        """Ícone durável guardado para um endereço (histórico ou favoritos), ou "". Usado pela aba
+        descartada no lugar do provedor image://favicon do QtWebEngine, que pode derrubar o app."""
+        for lst in (self._history, self._bookmarks):
+            for item in lst:
+                if item.get("url") == url and item.get("icon"):
+                    return item["icon"]
+        return ""
 
     @Property(int, notify=historyChanged)
     def historyCount(self):
@@ -2416,7 +2442,8 @@ class NextcloudSync(QObject):
             return None
         title, icon = c.get("title", ""), c.get("icon", "")
         return {"url": url, "title": title[:1000] if isinstance(title, str) else "",
-                "icon": icon if isinstance(icon, str) and len(icon) <= 8192 else ""}
+                "icon": icon if isinstance(icon, str) and len(icon) <= 8192
+                               and not icon.startswith(("image:", "qrc:")) else ""}
 
     def _hash(self, c):
         return self._mac(json.dumps(c, sort_keys=True, ensure_ascii=False)) if c is not None else None

@@ -737,9 +737,11 @@ Item {
     // A página inicial é uma só por janela (Main.qml): ela se encaixa na aba vazia que estiver
     // na frente. Assim, abrir uma aba nova não monta página nenhuma.
     readonly property bool showsStart: isBlank && netError === null
-    // Melhor ícone conhecido (o do motor ou o guardado para a página), para favoritos
-    readonly property string iconUrl: web.icon.toString() !== "" ? web.icon.toString()
-                                    : /^https?:/i.test(pageUrl) ? "image://favicon/" + pageUrl : ""
+    // Ícone do motor para persistir em favoritos. NUNCA o provedor image://favicon: além de
+    // transitório, renderizá-lo toca o WebContents vivo da aba e pode derrubar o app ao fechá-la
+    // (SIGSEGV em WebContentsAdapter::icon). Vazio vira o globo de reserva; o updateIcon preenche
+    // o favorito quando o motor entrega o favicon de verdade.
+    readonly property string iconUrl: web.icon.toString()
 
     // As telas abaixo só existem enquanto aparecem (Loader): cada aba não carrega
     // a página inicial, as de erro e a de alerta à toa, o que economiza memória por aba.
