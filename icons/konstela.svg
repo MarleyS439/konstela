@@ -1,26 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" role="img">
   <title>Konstela</title>
-  <style id="current-color-scheme" type="text/css">
-    .ColorScheme-Highlight { color: #3daee9; }
-  </style>
   <defs>
+    <!-- roxo FIXO (não segue o destaque do Plasma), mais claro/vivo que o roxo de tema comum -->
+    <linearGradient id="kglobe" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#7c3aed"/>
+    </linearGradient>
     <linearGradient id="kdepth" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#000000" stop-opacity="0"/>
-      <stop offset="1" stop-color="#000000" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.25"/>
     </linearGradient>
   </defs>
 
-  <!-- globo: cor de destaque do Plasma (acento) -->
-  <circle cx="24" cy="24" r="20" fill="currentColor" class="ColorScheme-Highlight"/>
+  <!-- contorno claro: garante que o formato apareça mesmo quando a barra pinta um fundo roxo igual -->
+  <circle cx="24" cy="24" r="20.4" fill="none" stroke="#f5f2ff" stroke-width="1.5" stroke-opacity="0.65"/>
+  <!-- globo: roxo próprio do app (não segue o acento do sistema) -->
+  <circle cx="24" cy="24" r="20" fill="url(#kglobe)"/>
   <!-- volume: sombreado em CÍRCULO (sem clip-path, pra nunca virar um quadrado) -->
   <circle cx="24" cy="24" r="20" fill="url(#kdepth)"/>
-  <circle cx="24" cy="24" r="15" fill="none" stroke="#fcfcfc" stroke-width="1.2" stroke-opacity="0.35"/>
+  <circle cx="24" cy="24" r="15" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-opacity="0.40"/>
 
-  <!-- agulha neutra (branco/translúcido), contrasta em qualquer acento -->
-  <polygon points="24,24 32,16 21,21" fill="#fcfcfc"/>
-  <polygon points="24,24 32,16 27,27" fill="#eff0f1"/>
-  <polygon points="24,24 16,32 21,21" fill="#ffffff" fill-opacity="0.60"/>
-  <polygon points="24,24 16,32 27,27" fill="#ffffff" fill-opacity="0.38"/>
+  <!-- agulha branca: alto contraste contra o roxo em qualquer tema -->
+  <polygon points="24,24 32,16 21,21" fill="#ffffff"/>
+  <polygon points="24,24 32,16 27,27" fill="#e9e3ff"/>
+  <polygon points="24,24 16,32 21,21" fill="#ffffff" fill-opacity="0.62"/>
+  <polygon points="24,24 16,32 27,27" fill="#ffffff" fill-opacity="0.40"/>
 
-  <circle cx="24" cy="24" r="2" fill="#232629"/>
+  <circle cx="24" cy="24" r="2" fill="#3b1d6e"/>
 </svg>
