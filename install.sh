@@ -51,6 +51,11 @@ SERVICES="$DATA/dbus-1/services"
 
 refresh_caches() {
   command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" 2>/dev/null || true
+  # Icon theme cache: without this the launcher may keep showing a previously cached icon
+  # even after the SVG changed (-t: no index.theme needed; -f: force; touch bumps the mtime
+  # so KDE/GTK notice the change).
+  touch "$DATA/icons/hicolor" 2>/dev/null || true
+  command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -f -t "$DATA/icons/hicolor" 2>/dev/null || true
   command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
   # KRunner reads its plugins when it starts: restart it so it sees the change
   command -v kquitapp6 >/dev/null && kquitapp6 krunner >/dev/null 2>&1 || true
