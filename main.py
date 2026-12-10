@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
-from secret_store import SecretStore, read_secret_fd, retrieve_portal_secret
+from secret_store import SecretStore, read_secret_fd, ensure_store_key
 
 from PySide6.QtCore import (
     Property, QMetaObject, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
@@ -1318,62 +1318,26 @@ class Passwords(QObject):
     def _run_on_main(self, fn):
         fn()
 
-    def _migrate_from_kwallet(self, dbus, store):
-        """Copia a pasta do KWallet para o armazém novo, TUDO-ou-nada (não apaga do KWallet).
-        Devolve 'none' (nada a migrar — usuário novo), 'migrated' (copiado) ou 'fail' (há dados
-        mas não deu para lê-los agora → usar o KWallet nesta sessão e tentar de novo depois)."""
-        if dbus is None:
-            return "none"
-        try:
-            bus = dbus.SessionBus()
-            kw = dbus.Interface(bus.get_object("org.kde.kwalletd6", "/modules/kwalletd6"), "org.kde.KWallet")
-            h = int(kw.open(kw.networkWallet(), dbus.Int64(0), APP_ID, timeout=300))
-            if h < 0:
-                return "fail"
-            if not kw.hasFolder(h, self.FOLDER, APP_ID):
-                return "none"
-            entries = list(kw.entryList(h, self.FOLDER, APP_ID))
-            if not entries:
-                return "none"
-            pairs = [(str(k), str(kw.readPassword(h, self.FOLDER, k, APP_ID) or "")) for k in entries]
-        except Exception:                 # noqa: BLE001 — falha de leitura: não arrisca migração parcial
-            return "fail"
-        for k, v in pairs:                # só grava depois de ler tudo com sucesso
-            store.writePassword(0, self.FOLDER, k, v, APP_ID)
-        return "migrated"
-
-    def _make_backend(self, dbus):
-        """SecretStore (portal) quando há chave e o armazém está pronto/migrável; senão o KWallet
-        cru — comportamento antigo e fallback seguro."""
-        if self._secret is None and self._secret_pending:   # modo sem isolamento: recupera aqui (fora da UI)
-            self._secret = retrieve_portal_secret()
+    def _make_backend(self):
+        """Armazém local cifrado (secrets.kdb) com a chave guardada no KWallet. No modo sem isolamento
+        a chave é obtida AQUI (ensure_store_key também migra o que havia no KWallet); no isolado ela
+        veio por fd (sandbox.py já fez a migração fora do bwrap, onde o kwalletd é acessível)."""
+        if self._secret is None and self._secret_pending:
+            self._secret = ensure_store_key(self._data_dir)
             self._secret_pending = False
-        if self._secret is not None and self._data_dir is not None:
-            store = SecretStore(self._data_dir / "secrets.kdb", self._secret)
-            if not store.is_empty():
-                return store              # já migrado/em uso
-            if self._migrate_from_kwallet(dbus, store) != "fail":
-                return store              # 'none' (novo) ou 'migrated'
-            # 'fail': dados no KWallet inacessíveis agora → KWallet nesta sessão
-        if dbus is None:
-            raise RuntimeError("python-dbus não está instalado")
-        bus = dbus.SessionBus()
-        return dbus.Interface(bus.get_object("org.kde.kwalletd6", "/modules/kwalletd6"), "org.kde.KWallet")
+        if self._secret is None or self._data_dir is None:
+            raise RuntimeError("não foi possível obter a chave do armazém de senhas (KWallet)")
+        return SecretStore(self._data_dir / "secrets.kdb", self._secret)
 
     def _worker(self):
-        try:
-            import dbus
-        except ImportError:
-            dbus = None
-        backend = None                    # SecretStore (portal) ou a interface do KWallet
+        backend = None
         while True:
             op, done = self._q.get()
             result, error = None, None
             try:
                 if backend is None:
-                    backend = self._make_backend(dbus)
-                winid = dbus.Int64(0) if dbus is not None else 0
-                handle = int(backend.open(backend.networkWallet(), winid, APP_ID, timeout=300))
+                    backend = self._make_backend()        # só atribui se der certo; senão tenta de novo
+                handle = int(backend.open(backend.networkWallet(), 0, APP_ID, timeout=300))
                 if handle < 0:
                     raise RuntimeError("A carteira não foi aberta.")
                 if not backend.hasFolder(handle, self.FOLDER, APP_ID):
@@ -1381,8 +1345,6 @@ class Passwords(QObject):
                 result = op(backend, handle)
             except Exception as exc:          # noqa: BLE001 — qualquer erro vira mensagem
                 error = str(exc) or exc.__class__.__name__
-                if "dbus" in exc.__class__.__module__:
-                    backend = None
             # done entra como argumento padrão: a variável do laço muda com o próximo pedido
             self._post.emit(lambda r=result, e=error, d=done: d(r, e))
 

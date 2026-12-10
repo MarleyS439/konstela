@@ -10,18 +10,17 @@ próprio Konstela) dê a um site controle do processo do navegador, ele fica pre
     a pasta de Downloads e as pastas de documentos/imagens/vídeos/música/área de trabalho
     (escrita, para enviar arquivos e para o "Salvar como"). O resto da sua pasta pessoal — ~/.ssh,
     ~/.gnupg, senhas de outros programas, código-fonte, configurações — simplesmente não existe.
-  • D-Bus: só o que o navegador precisa (KWallet, notificações, portais do Plasma, controles
-    de mídia, impedir descanso de tela). Nada de systemd, kded, KWin, executar programas…
+  • D-Bus: só o que o navegador precisa (notificações, portais do Plasma, controles de mídia,
+    impedir descanso de tela). Nada de kwalletd, systemd, kded, KWin, executar programas…
   • Processos, IPC e hostname próprios; variáveis de ambiente filtradas (sem SSH_AUTH_SOCK,
     sem desligar a sandbox do Chromium por variável de ambiente).
   • A sandbox do próprio Chromium (namespaces + seccomp) continua ativa por dentro.
 
-Ressalva do KWallet: o acesso ao kwalletd é por D-Bus (--talk) e o KWallet NÃO isola por
-aplicativo. No cenário acima (motor comprometido), enquanto a carteira estiver desbloqueada as
-senhas de OUTROS programas guardadas no KWallet ainda estariam alcançáveis pelo barramento — ao
-contrário dos arquivos de senha, que não existem aqui. O isolamento por aplicativo exigiria migrar
-para o portal org.freedesktop.portal.Secret (chave por app), o que move onde as senhas ficam
-guardadas e pede uma migração dos dados existentes — mudança planejada à parte.
+Senhas sem kwalletd no sandbox: o motor isolado NÃO fala com o kwalletd (não está no DBUS_RULES),
+então um motor comprometido não alcança mais os segredos de OUTROS programas pelo barramento. O
+Konstela guarda os próprios segredos num arquivo local cifrado (secrets.kdb); a chave desse arquivo
+fica no KWallet e é lida AQUI, fora do bwrap (ensure_store_key no secret_store.py), e passada ao
+processo de dentro por um fd. Ver secret_store.py.
 
 Sem bwrap ou xdg-dbus-proxy instalados, o Konstela se recusa a abrir sem isolamento, a menos
 que KONSTELA_NO_SANDBOX=1 seja definido de propósito.
@@ -37,7 +36,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
-from secret_store import retrieve_portal_secret
+from secret_store import ensure_store_key
 
 APP_DIR = Path(__file__).resolve().parent
 APP_ID = "konstela"
@@ -339,7 +338,7 @@ ENV_KEEP = re.compile(r"^(HOME|USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z_]+|TZ|PATH|TER
 # que moram em processos grandes (notificações e painel de tarefas → plasmashell; protetor de
 # tela → KWin; energia → powerdevil) recebem --call: só os métodos e caminhos usados.
 DBUS_RULES = [
-    "--talk=org.kde.kwalletd6", "--talk=org.kde.kwalletd5",       # senhas (ver "Ressalva do KWallet" no topo)
+    # (kwalletd NÃO entra: o motor isolado não fala com ele — a chave do armazém é lida fora do bwrap)
     "--talk=org.freedesktop.portal.Desktop",                       # compartilhar tela, abrir links, tema
     "--talk=org.freedesktop.portal.Documents",
     # notificações dos sites (plasmashell)
@@ -617,10 +616,11 @@ def main():
     extra = dict({"KONSTELA_LANDLOCK": "1"} if locked else {}, **nextcloud_hint())
     if compact_fd is not None:
         extra["KONSTELA_COMPACT_FD"] = str(compact_fd)
-    # Chave do portal Secret recuperada AQUI (fora do bwrap, onde o portal vê o próprio Konstela) e
-    # passada por um fd herdado — o processo de dentro guarda as senhas cifradas com ela, sem precisar
-    # falar com o kwalletd. 64 bytes cabem no buffer do pipe, então dá para escrever e fechar sem leitor.
-    secret = retrieve_portal_secret()
+    # Chave do armazém de senhas lida/criada AQUI, FORA do bwrap (onde o KWallet é acessível com a
+    # identidade do próprio Konstela) e migração das entradas antigas; a chave vai por um fd herdado.
+    # Assim o motor isolado NUNCA fala com o kwalletd — por isso o --talk=kwalletd saiu do DBUS_RULES.
+    # 32 bytes cabem no buffer do pipe, então dá para escrever e fechar a ponta de escrita sem leitor.
+    secret = ensure_store_key(DATA_DIR)
     if secret:
         sr, sw = os.pipe()
         os.write(sw, secret)
