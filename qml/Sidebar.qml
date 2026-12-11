@@ -471,6 +471,8 @@ Rectangle {
                 readonly property string revealToken: Math.random().toString(36).slice(2) + Date.now()
                 // Token para copiar a senha sem mostrá-la na tela
                 readonly property string copyToken: "copy:" + Math.random().toString(36).slice(2) + Date.now()
+                // Token para trazer a senha atual ao diálogo de edição (preenche o campo, não a tela)
+                readonly property string editToken: "edit:" + Math.random().toString(36).slice(2) + Date.now()
                 // Senha revelada some sozinha depois de 30 s
                 Timer { id: hideRevealed; interval: 30000; onTriggered: passwordsPage.revealedMap = ({}) }
 
@@ -479,6 +481,13 @@ Rectangle {
                     function onRevealed(host, user, password, requester) {
                         // Pedido de cópia: copia a senha sem exibi-la na tela
                         if (requester === passwordsPage.copyToken) { side.store.copySecret(password); return }
+                        // Edição: traz a senha atual para o campo do diálogo (sem sobrescrever o que já foi digitado)
+                        if (requester === passwordsPage.editToken) {
+                            if (passwordDialog.visible && passwordDialog.origHost === host
+                                && passwordDialog.origUser === user && dlgPass.text.length === 0)
+                                dlgPass.text = password
+                            return
+                        }
                         if (requester !== passwordsPage.revealToken) return
                         hideRevealed.restart()
                         const m = Object.assign({}, passwordsPage.revealedMap)
@@ -494,8 +503,101 @@ Rectangle {
                     function onSectionChanged() { passwordsPage.revealedMap = ({}) }
                 }
                 onVisibleChanged: {
-                    if (!visible) passwordsPage.revealedMap = ({})
+                    if (!visible) { passwordsPage.revealedMap = ({}); passwordDialog.close() }
                     else if (side.passwords.unlocked && !side.passwords.loaded) side.passwords.refresh()
+                }
+
+                // Abre o diálogo para adicionar (editing=false) ou editar (editing=true) uma credencial.
+                function openEditor(editing, host, user) {
+                    passwordDialog.editing = editing
+                    passwordDialog.origHost = editing ? host : ""
+                    passwordDialog.origUser = editing ? user : ""
+                    dlgHost.text = editing ? host : ""
+                    dlgUser.text = editing ? user : ""
+                    dlgPass.text = ""
+                    showPass.checked = false
+                    passwordDialog.open()
+                    // Traz a senha atual para o campo (via editToken); a tela não mostra nada até Mostrar
+                    if (editing) side.passwords.reveal(host, user, passwordsPage.editToken)
+                    dlgHost.forceActiveFocus()
+                }
+
+                Kirigami.Dialog {
+                    id: passwordDialog
+                    parent: QQC2.Overlay.overlay
+                    property bool editing: false
+                    property string origHost: ""
+                    property string origUser: ""
+                    title: editing ? "Editar senha" : "Adicionar senha"
+                    padding: Kirigami.Units.largeSpacing
+                    standardButtons: Kirigami.Dialog.NoButton
+                    readonly property bool valid: dlgHost.text.trim().length > 0 && dlgPass.text.length > 0
+
+                    customFooterActions: [
+                        Kirigami.Action {
+                            text: "Salvar"
+                            icon.name: "document-save"
+                            enabled: passwordDialog.valid
+                            onTriggered: {
+                                side.passwords.update(passwordDialog.origHost, passwordDialog.origUser,
+                                                      dlgHost.text.trim(), dlgUser.text.trim(), dlgPass.text)
+                                passwordDialog.close()
+                            }
+                        },
+                        Kirigami.Action {
+                            text: "Cancelar"
+                            icon.name: "dialog-cancel"
+                            onTriggered: passwordDialog.close()
+                        }
+                    ]
+                    // Nada da senha fica para trás ao fechar
+                    onClosed: { dlgHost.text = ""; dlgUser.text = ""; dlgPass.text = ""; showPass.checked = false }
+
+                    ColumnLayout {
+                        spacing: Kirigami.Units.smallSpacing
+                        implicitWidth: Kirigami.Units.gridUnit * 22
+
+                        QQC2.Label { text: "Site"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+                        QQC2.TextField {
+                            id: dlgHost
+                            Layout.fillWidth: true
+                            placeholderText: "exemplo.com"
+                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhUrlCharactersOnly
+                        }
+                        QQC2.Label {
+                            Layout.topMargin: Kirigami.Units.smallSpacing
+                            text: "Usuário"; font: Kirigami.Theme.smallFont; opacity: 0.7
+                        }
+                        QQC2.TextField {
+                            id: dlgUser
+                            Layout.fillWidth: true
+                            placeholderText: "e-mail ou nome de usuário"
+                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        }
+                        QQC2.Label {
+                            Layout.topMargin: Kirigami.Units.smallSpacing
+                            text: "Senha"; font: Kirigami.Theme.smallFont; opacity: 0.7
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Kirigami.Units.smallSpacing
+                            QQC2.TextField {
+                                id: dlgPass
+                                Layout.fillWidth: true
+                                echoMode: showPass.checked ? TextInput.Normal : TextInput.Password
+                                placeholderText: "senha"
+                                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
+                            }
+                            QQC2.ToolButton {
+                                id: showPass
+                                checkable: true
+                                flat: true
+                                icon.name: checked ? "password-show-off" : "password-show-on"
+                                QQC2.ToolTip.text: checked ? "Ocultar senha" : "Mostrar senha"
+                                QQC2.ToolTip.visible: hovered
+                            }
+                        }
+                    }
                 }
 
                 Kirigami.InlineMessage {
@@ -543,13 +645,25 @@ Rectangle {
                         onClicked: side.passwords.unlocked ? side.passwords.lock() : side.masterPasswordRequested("")
                     }
                 }
-                Kirigami.SearchField {
-                    focusSequences: []    // sem atalho próprio (evita Ctrl+F ambíguo)
-                    id: passwordSearch
+                RowLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: Kirigami.Units.largeSpacing
                     Layout.rightMargin: Kirigami.Units.largeSpacing
-                    placeholderText: "Filtrar por site ou usuário"
+                    spacing: Kirigami.Units.smallSpacing
+                    Kirigami.SearchField {
+                        focusSequences: []    // sem atalho próprio (evita Ctrl+F ambíguo)
+                        id: passwordSearch
+                        Layout.fillWidth: true
+                        placeholderText: "Filtrar por site ou usuário"
+                    }
+                    QQC2.Button {
+                        visible: side.passwords.unlocked
+                        text: "Adicionar"
+                        icon.name: "list-add"
+                        onClicked: passwordsPage.openEditor(false, "", "")
+                        QQC2.ToolTip.text: "Adicionar uma senha manualmente"
+                        QQC2.ToolTip.visible: hovered
+                    }
                 }
                 QQC2.ScrollView {
                     Layout.fillWidth: true
@@ -591,6 +705,15 @@ Rectangle {
                                             text: pwRow.modelData.host
                                             elide: Text.ElideRight
                                             font.weight: Font.DemiBold
+                                        }
+                                        QQC2.ToolButton {
+                                            flat: true
+                                            icon.name: "document-edit"
+                                            implicitWidth: Kirigami.Units.iconSizes.medium + Kirigami.Units.smallSpacing
+                                            implicitHeight: implicitWidth
+                                            onClicked: passwordsPage.openEditor(true, pwRow.modelData.host, pwRow.modelData.user)
+                                            QQC2.ToolTip.text: "Editar"
+                                            QQC2.ToolTip.visible: hovered
                                         }
                                         QQC2.ToolButton {
                                             flat: true
@@ -707,7 +830,7 @@ Rectangle {
                                 ? (side.passwords.legacyCount > 0 ? side.passwords.legacyCount + " senha(s) antigas estão sem criptografia. " : "")
                                   + "A senha mestra cifra as senhas antes de guardar no KWallet."
                                 : !side.passwords.unlocked ? "Desbloqueie com a senha mestra para ver e usar as senhas."
-                                : side.passwords.loaded ? "Ao entrar num site, o Konstela pergunta se quer salvar." : ""
+                                : side.passwords.loaded ? "Ao entrar num site, o Konstela pergunta se quer salvar. Você também pode usar Adicionar para incluir uma manualmente." : ""
                         }
                     }
                 }
