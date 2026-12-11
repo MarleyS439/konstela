@@ -1867,6 +1867,44 @@ class Passwords(QObject):
 
         self._require(go)
 
+    @Slot(str, str, str, str, str)
+    def update(self, old_host, old_user, new_host, new_user, new_password):
+        """Edita um login (muda site, usuário e/ou senha) ou adiciona um manualmente.
+
+        Para adicionar, old_host e old_user vêm vazios. Ao editar, o id da entrada é preservado,
+        então a credencial não "pula" de lugar. Se o novo par (site, usuário) coincidir com OUTRA
+        entrada já salva, ela é removida para não ficarem duplicatas. Exige o cofre desbloqueado.
+        """
+        new_host = (new_host or "").strip()
+        new_user = (new_user or "").strip()
+        if not new_host or not new_password:
+            self.failed.emit("Informe o site e a senha.")
+            return
+
+        def go():
+            key = self._key
+
+            def op(kw, h):
+                # Lê a carteira fresca (não a lista em memória, que pode estar recarregando)
+                all_e = self._read_all(kw, h, key)
+                entry_id = next((e["id"] for e in all_e if e["host"] == old_host and e["user"] == old_user), None) \
+                    or self.PREFIX + secrets.token_hex(12)
+                for e in all_e:
+                    if e["id"] != entry_id and e["host"] == new_host and e["user"] == new_user:
+                        kw.removeEntry(h, self.FOLDER, e["id"], APP_ID)
+                self._write(kw, h, key, entry_id, new_host, new_user, new_password)
+
+            def done(_, err):
+                if err:
+                    self.failed.emit(err)
+                    return
+                self.saved.emit(new_host, new_user)
+                self.refresh()
+
+            self._submit(op, done)
+
+        self._require(go)
+
     @Slot(str, str)
     def remove(self, host, user):
         entry_id = self._id_for(host, user)
