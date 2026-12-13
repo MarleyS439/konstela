@@ -277,7 +277,7 @@ Item {
                                 }
                                 Kirigami.Icon {
                                     visible: sp.s ? !sp.s.busy : false
-                                    source: (sp.s && sp.s.error) ? "dialog-error" : "vault"
+                                    source: (sp.s && sp.s.error) ? "dialog-error" : "folder-sync"
                                     color: (sp.s && sp.s.error) ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor
                                     implicitWidth: Kirigami.Units.iconSizes.small
                                     implicitHeight: implicitWidth
