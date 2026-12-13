@@ -3770,6 +3770,7 @@ class Permissions(QObject):
         self._private_rules = {}
         self._tabs = {}                          # id da aba → (anônima, origem)
         self._live = {}                          # (anônima, origem) → {TipoPermissao: "once"|"always"}
+        self._live_owner = {}                    # (anônima, origem, tipo) → id da aba que recebeu a concessão
         self._once_tab = {}                      # (anônima, origem, tipo) → id da aba que pediu "desta vez"
         self._migrate_and_switch()
 
@@ -3829,6 +3830,7 @@ class Permissions(QObject):
         self._incognito = profile
         self._private_rules = {}
         self._live = {k: v for k, v in self._live.items() if not k[0]}
+        self._live_owner = {k: v for k, v in self._live_owner.items() if not k[0]}
         self._tabs = {k: v for k, v in self._tabs.items() if not v[0]}
         self._once_tab = {k: v for k, v in self._once_tab.items() if not k[0]}
         self.liveChanged.emit()
@@ -3860,6 +3862,7 @@ class Permissions(QObject):
         else:
             self._once_tab[(private, origin, t)] = tab_id
         self._live.setdefault((private, origin), {})[t] = mode
+        self._live_owner[(private, origin, t)] = tab_id
         self.liveChanged.emit()
 
     @Slot(str, int, bool)
@@ -3890,6 +3893,7 @@ class Permissions(QObject):
                 dropped.append(int(t.value))
                 live.pop(t, None)
                 self._once_tab.pop((private, origin, t), None)
+                self._live_owner.pop((private, origin, t), None)
         if not live:
             self._live.pop((private, origin), None)
         # As abas revogam pelos objetos de pedido que guardaram (inclusive tipos ainda não
@@ -3908,8 +3912,15 @@ class Permissions(QObject):
 
     @Slot(str)
     def navigated(self, tab_id):
-        """A aba começou a carregar uma página (inclusive recarregar): "desta vez" acabou."""
+        """A aba começou a carregar uma página (inclusive recarregar): toda captura desta aba acaba."""
         for (private, origin, t), owner in list(self._once_tab.items()):
+            if owner == tab_id:
+                self._drop_live(private, origin, {t})
+
+        # A navegação também limpa uma concessão viva registrada para esta aba,
+        # mesmo que a página tenha sido concedida com "sempre" ou o Qt não tenha
+        # emitido outro sinal. Permissões de mídia são transitórias por projeto.
+        for (private, origin, t), owner in list(self._live_owner.items()):
             if owner == tab_id:
                 self._drop_live(private, origin, {t})
 
@@ -3923,9 +3934,26 @@ class Permissions(QObject):
         for (p, o, t), owner in list(self._once_tab.items()):
             if owner == tab_id:
                 self._drop_live(p, o, {t})
+
+        for (p, o, t), owner in list(self._live_owner.items()):
+            if owner == tab_id and p == private and o == origin:
+                self._drop_live(p, o, {t})
+
         # Nenhuma aba do site aberta: o motor esquece tudo o que tinha concedido a ele
         if not any(v == (private, origin) for v in self._tabs.values()) and (private, origin) in self._live:
             self._drop_live(private, origin)
+
+    def syncSystemCapture(self, camera, mic):
+        """Remove do indicador permissões cuja captura real já terminou no sistema."""
+        for (private, origin), types in list(self._live.items()):
+            camera_types = {t for t in types if t in CAMERA_TYPES}
+            mic_types = {t for t in types if t in MIC_TYPES}
+            if not camera and camera_types:
+                self._drop_live(private, origin, camera_types)
+            if not mic:
+                mic_types = {t for t in list(self._live.get((private, origin), {})) if t in MIC_TYPES}
+                if mic_types:
+                    self._drop_live(private, origin, mic_types)
 
     @Slot(str, bool)
     def blockMedia(self, origin, private):
@@ -4130,6 +4158,7 @@ class CaptureMonitor(QObject):
         if (camera, mic) != (self._camera, self._mic):
             self._camera, self._mic = camera, mic
             self.changed.emit()
+        self._permissions.syncSystemCapture(camera, mic)
 
     @Property(bool, notify=changed)
     def cameraActive(self):
