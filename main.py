@@ -5323,10 +5323,25 @@ class Windows(QObject):
         self._extra = extra             # definidas depois de criar (extensões, privacidade…)
         self._url = QUrl.fromLocalFile(str(BASE_DIR / "qml" / "Main.qml"))
         self._windows = []
+        self._defer_start = False
+        self._tab_factory_component = QQmlComponent(
+            engine, QUrl.fromLocalFile(str(BASE_DIR / "qml" / "TabFactory.qml"))
+        )
+        self._tab_factory = self._tab_factory_component.create(engine.rootContext())
+        if self._tab_factory is None:
+            errors = "; ".join(error.toString() for error in self._tab_factory_component.errors())
+            raise RuntimeError(f"Não foi possível preparar o gerenciador de abas: {errors}")
+        self._tab_factory.setParent(self)
+
+    @Property(QObject, constant=True)
+    def tabFactory(self):
+        """Componente de criação de abas com contexto que sobrevive à janela de origem."""
+        return self._tab_factory
 
     @Slot("QVariantList", bool, float, float, float, float)
     def open(self, urls, incognito, x=-1, y=-1, width=0, height=0):
-        props = dict(self._shared, windows=self, startUrls=list(urls), startIncognito=bool(incognito))
+        props = dict(self._shared, windows=self, startUrls=list(urls), startIncognito=bool(incognito),
+                     startDeferred=self._defer_start)
         # engine.load (e não QQmlComponent): com ele o QtWebEngine renderiza a janela corretamente
         before = set(self._engine.rootObjects())
         self._engine.setInitialProperties(props)
@@ -5350,6 +5365,21 @@ class Windows(QObject):
         win.setProperty("visible", True)
         QMetaObject.invokeMethod(win, "start")
         return win
+
+    @Slot(bool, float, float, float, float, result=QObject)
+    def openForTransfer(self, incognito, x=-1, y=-1, width=0, height=0):
+        """Cria uma janela vazia sem aba provisória, pronta para receber uma BrowserTab viva."""
+        self._defer_start = True
+        try:
+            return self.open([], incognito, x, y, width, height)
+        finally:
+            self._defer_start = False
+
+    @Slot(QObject)
+    def keepTab(self, tab):
+        """Mantém a BrowserTab sob o gerenciador para sobreviver à janela de origem."""
+        if tab is not None:
+            tab.setParent(self)
 
     @Slot(QObject)
     def closed(self, win):
@@ -5465,12 +5495,12 @@ class Windows(QObject):
         self.restoreChanged.emit()
 
     # ---- arrastar abas entre janelas
-    # A janela de origem registra a aba ao começar o arrasto; a janela onde ela cai pergunta
-    # aqui o que fazer. O identificador no arrasto é só uma confirmação: endereço e perfil vêm
-    # deste registro, nunca de dados soltos por outro programa.
-    @Slot(QObject, str, str, bool)
-    def startTabDrag(self, win, tab_id, url, incognito):
-        self._drag = {"win": win, "tab": tab_id, "url": url, "incognito": bool(incognito)}
+    # A janela de origem registra a própria BrowserTab ao começar o arrasto. A janela de destino
+    # recebe esse objeto, não um endereço que teria de carregar de novo.
+    @Slot(QObject, str, bool, QObject)
+    def startTabDrag(self, win, tab_id, incognito, tab):
+        self._drag = {"win": win, "tab": tab_id,
+                      "incognito": bool(incognito), "item": tab}
 
     @Slot()
     def endTabDrag(self):
@@ -5488,9 +5518,16 @@ class Windows(QObject):
         # aba anônima continua anônima em qualquer janela.
         if not d["incognito"] and target.property("incognitoWindow"):
             return ""
-        QMetaObject.invokeMethod(target, "insertTransferredTab", Q_ARG("QVariant", d["url"]),
-                                 Q_ARG("QVariant", d["incognito"]), Q_ARG("QVariant", int(index)))
-        return "moved"
+        if not d.get("item"):
+            return ""
+        moved = QMetaObject.invokeMethod(
+            target, "insertTransferredTab", Q_ARG("QVariant", d["item"]),
+            Q_ARG("QVariant", int(index)),
+        )
+        if moved:
+            self._drag = None
+            return "moved"
+        return ""
 
     # ---- abas abertas (KRunner)
     TAB_ID = re.compile(r"^[0-9a-f]{32}$")

@@ -11,7 +11,7 @@ Rectangle {
     id: strip
 
     property var model
-    property var tabRepeater
+    property var tabItems: []
     property alias listView: list
     property int currentIndex: 0
     property color activeColor: Kirigami.Theme.backgroundColor
@@ -167,7 +167,7 @@ Rectangle {
             delegate: Item {
                 id: tabItem
                 required property int index
-                readonly property var page: strip.tabRepeater.count, strip.tabRepeater.itemAt(index)
+                readonly property var page: strip.tabItems.length, strip.tabItems[index]
                 readonly property bool current: index === strip.currentIndex
                 readonly property bool blank: !page || page.isBlank
                 readonly property bool incognito: page && page.incognito

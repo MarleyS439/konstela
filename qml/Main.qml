@@ -67,7 +67,7 @@ Kirigami.ApplicationWindow {
     function sessionUrls() {
         const out = []
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (t && !tabs.get(i).incognito && !t.isBlank) out.push(t.pageUrl)
         }
         return out
@@ -75,7 +75,7 @@ Kirigami.ApplicationWindow {
     function sessionTitles() {
         const out = []
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (t && !tabs.get(i).incognito && !t.isBlank) out.push(t.pageTitle)
         }
         return out
@@ -84,7 +84,7 @@ Kirigami.ApplicationWindow {
     function sessionTabs() {
         const out = []
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (t && !tabs.get(i).incognito && !t.isBlank)
                 out.push({ id: t.tabId, title: t.pageTitle, url: t.pageUrl })
         }
@@ -98,7 +98,7 @@ Kirigami.ApplicationWindow {
     // Pedido do KRunner: mostrar uma aba já aberta
     function activateTab(id) {
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (t && t.tabId === id && !tabs.get(i).incognito) {
                 currentIndex = i
                 raiseWindow()
@@ -112,10 +112,10 @@ Kirigami.ApplicationWindow {
     function restoreTabs(urls, current, titles) {
         // Troca a aba vazia inicial pelas abas restauradas. Elas entram sem carregar: só a que
         // ficar visível carrega (BrowserTab.wake); as outras, quando você clicar nelas.
-        const onlyBlank = tabs.count === 1 && tabRepeater.itemAt(0) && tabRepeater.itemAt(0).isBlank
+        const onlyBlank = tabs.count === 1 && tabAt(0) && tabAt(0).isBlank
         urls.forEach((u, i) => {
             tabs.append({ initialUrl: "", incognito: false })
-            const t = tabRepeater.itemAt(tabs.count - 1)
+            const t = createTabItem("", false)
             if (t) { t.lazyTitle = (titles && typeof titles[i] === "string") ? titles[i] : ""; t.lazyUrl = store.fixUrl(u) }
         })
         if (onlyBlank) closeTab(0)
@@ -142,8 +142,24 @@ Kirigami.ApplicationWindow {
         requestActivate()
     }
     property var startUrls: []
+    property bool startDeferred: false
 
     property int currentIndex: 0
+    property var tabItems: []
+    function tabAt(index) { return tabItems[index] || null }
+    function createTabItem(target, incognito) {
+        const item = windows.tabFactory.createTab(tabStack, root, target ? target.toString() : "", incognito === true)
+        if (!item) return null
+        windows.keepTab(item)
+        const next = tabItems.slice()
+        next.push(item)
+        tabItems = next
+        return item
+    }
+    function closeTabObject(item) {
+        const index = tabItems.indexOf(item)
+        if (index >= 0) closeTab(index)
+    }
     // Downloads anônimos só aparecem em janelas que têm abas anônimas
     readonly property var downloads: hasIncognitoTabs || incognitoWindow ? profiles.downloads
         : profiles.downloads.filter(d => !profiles.privateDownloads.includes(d))
@@ -157,7 +173,7 @@ Kirigami.ApplicationWindow {
     // Largura da lista de abas verticais (quando ligada em Ajustes)
     property real verticalTabsWidth: Kirigami.Units.gridUnit * 15
 
-    readonly property var currentTab: tabRepeater.count, tabRepeater.itemAt(currentIndex)
+    readonly property var currentTab: tabItems.length, tabAt(currentIndex)
     readonly property var currentView: currentTab ? currentTab.view : null
 
     width: Kirigami.Units.gridUnit * 70
@@ -215,7 +231,7 @@ Kirigami.ApplicationWindow {
     function openTabCount() {
         let n = 0
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (t && !t.isBlank) n++
         }
         return n
@@ -306,7 +322,10 @@ Kirigami.ApplicationWindow {
         devPanel.close()
         for (let i = 0; i < tabs.count; i++)
             if (tabs.get(i).incognito) profiles.incognitoTabRemoved()
+        const closingTabs = tabItems.slice()
+        tabItems = []
         tabs.clear()
+        for (const item of closingTabs) if (item) item.destroy()
         windows.closed(root)
     }
 
@@ -317,7 +336,7 @@ Kirigami.ApplicationWindow {
     function start() {
         if (startUrls.length > 0)
             for (const u of startUrls) newTab(store.fixUrl(u), false, startIncognito)
-        else
+        else if (!startDeferred)
             newTab("", false, startIncognito)
     }
 
@@ -325,16 +344,17 @@ Kirigami.ApplicationWindow {
         if (incognitoWindow) incognito = true
         if (incognito === true) profiles.incognitoTabAdded()
         tabs.append({ initialUrl: target ? target.toString() : "", incognito: incognito === true })
+        const item = createTabItem(target, incognito)
         const index = tabs.count - 1
-        if (!background)
-            currentIndex = index
+        if (!item) { tabs.remove(index); if (incognito === true) profiles.incognitoTabRemoved(); return null }
+        if (!background) currentIndex = index
         if (!target && !background)
             if (startPage) startPage.focusSearch()   // a página já existe: o foco vai na hora
-        return tabRepeater.itemAt(index)
+        return item
     }
 
     function closeTab(index) {
-        const item = tabRepeater.itemAt(index)
+        const item = tabAt(index)
         // Pedidos de permissão da aba que fecha: descartados sem resposta (o Chromium os
         // cancela com a página). deny() aqui gravaria um bloqueio permanente do site.
         if (pendingPermissions.some(r => r.tab === item))
@@ -351,32 +371,29 @@ Kirigami.ApplicationWindow {
             // somaria uma aba anônima antes de descontar, e a sessão nunca terminaria.
             if (incognitoWindow) { root.close(); return }
             tabs.remove(0)
+            tabItems = []
+            if (item) item.destroy()
             newTab("")
         } else {
             if (index < currentIndex || (index === currentIndex && index === tabs.count - 1))
                 currentIndex = currentIndex - 1
+            const next = tabItems.slice()
+            next.splice(index, 1)
+            tabItems = next
             tabs.remove(index)
+            if (item) item.destroy()
         }
         // Fechou a última aba anônima (de todas as janelas): a sessão inteira é descartada.
         if (wasIncognito) profiles.incognitoTabRemoved()
     }
 
-    // Desanexa a aba para uma janela nova (arrastar para fora da faixa de abas)
+    // Desanexa a mesma BrowserTab para outra janela; a WebEngineView continua viva e não navega de novo.
     function detachTab(index, globalX, globalY) {
-        const item = tabRepeater.itemAt(index)
+        const item = tabAt(index)
         if (!item) return
-        const incognito = tabs.get(index).incognito
-        const url = item.isBlank ? "" : item.pageUrl
         if (tabs.count === 1 && globalX < 0) return       // única aba e sem posição: nada a fazer
-        windows.open(url ? [url] : [], incognito, globalX, globalY, root.width, root.height)
-        if (tabs.count === 1) {
-            root.close()                                  // era a única: a janela vai junto
-            return
-        }
-        if (index < currentIndex || (index === currentIndex && index === tabs.count - 1))
-            currentIndex = currentIndex - 1
-        tabs.remove(index)
-        if (incognito) profiles.incognitoTabRemoved()
+        const detached = windows.openForTransfer(tabs.get(index).incognito, globalX, globalY, root.width, root.height)
+        if (detached) detached.insertTransferredTab(item, 0)
     }
 
     // ---- arrastar abas entre janelas (o main.py guarda qual aba está sendo arrastada)
@@ -385,42 +402,78 @@ Kirigami.ApplicationWindow {
         const r = windows.dropTab(root, id, index)
         return r === "self" ? Qt.CopyAction : r === "moved" ? Qt.MoveAction : Qt.IgnoreAction
     }
+    function reorderTab(from, to) {
+        if (from < 0 || from >= tabs.count || to < 0 || to >= tabs.count || from === to) return
+        const current = currentTab
+        tabs.move(from, to, 1)
+        const next = tabItems.slice()
+        next.splice(to, 0, next.splice(from, 1)[0])
+        tabItems = next
+        for (let i = 0; i < tabItems.length; i++) if (tabItems[i] === current) currentIndex = i
+    }
     function moveTabTo(id, index) {
         for (let from = 0; from < tabs.count; from++) {
-            const t = tabRepeater.itemAt(from)
+            const t = tabAt(from)
             if (!t || t.tabId !== id) continue
             const to = Math.max(0, Math.min(tabs.count - 1, index > from ? index - 1 : index))
-            if (to !== from) tabs.move(from, to, 1)
+            if (to !== from) {
+                tabs.move(from, to, 1)
+                const next = tabItems.slice()
+                next.splice(to, 0, next.splice(from, 1)[0])
+                tabItems = next
+            }
             currentIndex = to
             return
         }
     }
-    function insertTransferredTab(url, incognito, index) {
-        newTab(url, false, incognito === true)
-        const last = tabs.count - 1
-        const to = Math.max(0, Math.min(index, last))
-        if (to !== last) tabs.move(last, to, 1)
+    function insertTransferredTab(item, index) {
+        if (!item || !item.hostWindow || item.hostWindow === root) return
+        const source = item.hostWindow
+        const from = source.tabItems.indexOf(item)
+        if (from < 0) return
+        const to = Math.max(0, Math.min(index, tabs.count))
+        const incognito = item.incognito === true
+
+        // Reparenta primeiro: a janela de origem pode fechar quando esta era sua única aba.
+        item.hostWindow = root
+        item.parent = tabStack
+        tabs.insert(to, { initialUrl: "", incognito: incognito })
+        const next = tabItems.slice()
+        next.splice(to, 0, item)
+        tabItems = next
+
+        const requests = source.pendingPermissions.filter(req => req.tab === item)
+        source.pendingPermissions = source.pendingPermissions.filter(req => req.tab !== item)
+        pendingPermissions = pendingPermissions.concat(requests)
+        source.completeTabTransfer(item)
+
         currentIndex = to
         raiseWindow()
+        item.view.forceActiveFocus()
+        saveSession()
     }
-    // Fim do arrasto na janela de origem: a aba foi para outra janela (sai daqui) ou caiu
-    // fora de qualquer janela (vira janela nova). Cópia = reordenou aqui mesmo; nada a fazer.
+    function completeTabTransfer(item) {
+        const index = tabItems.indexOf(item)
+        if (index < 0) return
+        const oldCurrent = currentIndex
+        const wasCurrent = index === oldCurrent
+        const next = tabItems.slice()
+        next.splice(index, 1)
+        tabItems = next
+        tabs.remove(index)
+        if (tabs.count === 0) {
+            currentIndex = 0
+            root.close()
+        } else {
+            currentIndex = oldCurrent > index ? oldCurrent - 1
+                         : wasCurrent ? Math.min(index, tabs.count - 1) : oldCurrent
+            saveSession()
+        }
+    }
+    // A transferência já removeu a aba da origem ao inserir o mesmo objeto no destino.
     function finishTabDrag(index, action) {
         windows.endTabDrag()
-        if (action === Qt.MoveAction) removeTransferredTab(index)
-        else if (action === Qt.IgnoreAction) detachTab(index, -1, -1)
-    }
-    function removeTransferredTab(index) {
-        if (index < 0 || index >= tabs.count) return
-        const incognito = tabs.get(index).incognito
-        if (tabs.count === 1) {
-            root.close()                                  // era a única: a janela vai junto
-            return
-        }
-        if (index < currentIndex || (index === currentIndex && index === tabs.count - 1))
-            currentIndex = currentIndex - 1
-        tabs.remove(index)
-        if (incognito) profiles.incognitoTabRemoved()
+        if (action === Qt.IgnoreAction) detachTab(index, -1, -1)
     }
 
     // ---- repouso das abas (economia de memória e processador)
@@ -452,14 +505,14 @@ Kirigami.ApplicationWindow {
         const pidOf = t => (t && !t.pending) ? Number(t.view.renderProcessPid) || 0 : 0
         const shared = {}, busyPids = {}
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i), pid = pidOf(t)
+            const t = tabAt(i), pid = pidOf(t)
             if (!pid || t.view.lifecycleState === Discarded) continue
             shared[pid] = (shared[pid] || 0) + 1
             if (i === currentIndex || !t.canSleep) busyPids[pid] = true      // a CPU desse processo é de quem está em uso
         }
         const background = []
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (i !== currentIndex && t && !t.pending && t.canSleep && t.view.lifecycleState === Active && pidOf(t))
                 background.push(t)
         }
@@ -472,7 +525,7 @@ Kirigami.ApplicationWindow {
             t.hotNow = pct >= 50 || cpuBusy
         }
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (!t || t.pending) continue
             if (i === currentIndex) { t.lastActive = now; continue }
             if (!t.canSleep) { if (!t.view.loading) t.lastActive = Math.max(t.lastActive, now - 60000); continue }
@@ -567,8 +620,8 @@ Kirigami.ApplicationWindow {
     Connections {
         target: root.permissions
         function onDropRequested(priv, origin, types) {
-            for (let i = 0; i < tabRepeater.count; i++) {
-                const t = tabRepeater.itemAt(i)
+            for (let i = 0; i < tabs.count; i++) {
+                const t = tabAt(i)
                 if (t && t.incognito === priv) t.dropGrants(origin, types)
             }
         }
@@ -576,8 +629,8 @@ Kirigami.ApplicationWindow {
 
     function tabForView(view) {
         if (!view) return null
-        for (let i = 0; i < tabRepeater.count; i++) {
-            const t = tabRepeater.itemAt(i)
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabAt(i)
             if (t && t.view === view) return t
         }
         return null
@@ -850,6 +903,22 @@ Kirigami.ApplicationWindow {
         onAccepted: { if (request) { request.dialogAccept([root.store.localPath(selectedFolder.toString())]); request = null } }
         onRejected: { if (request) { request.dialogReject(); request = null } }
     }
+    function handleTabUpload(request, multi, folder) {
+        if (appInfo.sandboxed) {
+            const d = uploadPickerItem()
+            d.parent = dialogHost()
+            d.openFor(request, store.uploadRoots, multi, folder)
+        } else if (folder) {
+            nativeUploadFolder.request = request
+            nativeUploadFolder.open()
+        } else {
+            nativeUploadDialog.request = request
+            nativeUploadDialog.fileMode = multi ? FileDialog.OpenFiles : FileDialog.OpenFile
+            nativeUploadDialog.open()
+        }
+    }
+    function handleTabSave(request) { saveFileDialog.request = request; saveFileDialog.open() }
+    function handleTabScreenShare(request, host) { screenShareDialog.ask(request, host) }
     // Liga um Loader e devolve o item já pronto; se ele estava sendo pré-carregado aos poucos,
     // termina a criação agora
     function loadNow(loader) {
@@ -882,7 +951,7 @@ Kirigami.ApplicationWindow {
     function tabsInfo() {
         const out = []
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (!t) continue
             const inc = tabs.get(i).incognito
             out.push({
@@ -897,7 +966,7 @@ Kirigami.ApplicationWindow {
     }
     function tabCommand(id, action) {
         for (let i = 0; i < tabs.count; i++) {
-            const t = tabRepeater.itemAt(i)
+            const t = tabAt(i)
             if (!t || t.tabId !== id) continue
             if (action === "show") { currentIndex = i; raiseWindow() }
             else if (action === "close") closeTab(i)
@@ -1046,7 +1115,7 @@ Kirigami.ApplicationWindow {
         target: root.notifier
         function onActivated(origin) {
             for (let i = 0; i < tabs.count; i++) {
-                const item = tabRepeater.itemAt(i)
+                const item = tabAt(i)
                 if (item && item.pageUrl.startsWith(origin)) {
                     root.currentIndex = i
                     break
@@ -1140,7 +1209,7 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
                 visible: !root.webFullScreen && !(root.store && root.store.verticalTabs)
                 model: tabs
-                tabRepeater: tabRepeater
+                tabItems: root.tabItems
                 currentIndex: root.currentIndex
                 activeColor: navBar.Kirigami.Theme.backgroundColor
                 audioWaves: !!(root.store && root.store.audioWaves)
@@ -1150,16 +1219,12 @@ Kirigami.ApplicationWindow {
                 onNewTabRequested: root.newTab("")
                 onDetachRequested: (index, gx, gy) => root.detachTab(index, gx, gy)
                 onTabDragStarting: (index) => {
-                    const t = tabRepeater.itemAt(index)
-                    if (t) windows.startTabDrag(root, t.tabId, t.isBlank ? "" : t.pageUrl, tabs.get(index).incognito)
+                    const t = tabAt(index)
+                    if (t) windows.startTabDrag(root, t.tabId, tabs.get(index).incognito, t)
                 }
                 onTabDragFinished: (index, action) => root.finishTabDrag(index, action)
                 tabDropHandler: (id, index) => root.acceptTabDrop(id, index)
-                onMoveRequested: (from, to) => {
-                    const cur = root.currentTab
-                    tabs.move(from, to, 1)
-                    for (let i = 0; i < tabs.count; i++) if (tabRepeater.itemAt(i) === cur) root.currentIndex = i
-                }
+                onMoveRequested: (from, to) => root.reorderTab(from, to)
             }
 
             // Navegação
@@ -1375,7 +1440,7 @@ Kirigami.ApplicationWindow {
                     }
                     MediaButton {
                         id: mediaButton
-                        tabRepeater: tabRepeater
+                        tabItems: root.tabItems
                         tabCount: tabs.count
                         onActivateTab: (index) => root.currentIndex = index
                     }
@@ -1695,7 +1760,7 @@ Kirigami.ApplicationWindow {
                     Behavior on Layout.preferredWidth { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
                     visible: shown
                     model: tabs
-                    tabRepeater: tabRepeater
+                    tabItems: root.tabItems
                     currentIndex: root.currentIndex
                     activeColor: navBar.Kirigami.Theme.backgroundColor
                     collapsed: !!(root.store && root.store.verticalTabsCollapsed)
@@ -1706,11 +1771,7 @@ Kirigami.ApplicationWindow {
                     onCloseRequested: (index) => root.closeTab(index)
                     onNewTabRequested: root.newTab("")
                     onDetachRequested: (index, gx, gy) => root.detachTab(index, gx, gy)
-                    onMoveRequested: (from, to) => {
-                        const cur = root.currentTab
-                        tabs.move(from, to, 1)
-                        for (let i = 0; i < tabs.count; i++) if (tabRepeater.itemAt(i) === cur) root.currentIndex = i
-                    }
+                    onMoveRequested: (from, to) => root.reorderTab(from, to)
                 }
                 // Borda arrastável para ajustar a largura da lista de abas verticais
                 Rectangle {
@@ -1806,63 +1867,11 @@ Kirigami.ApplicationWindow {
                     orientation: devPanel.dock === "right" ? Qt.Horizontal : Qt.Vertical
 
                 StackLayout {
+                    id: tabStack
                     QQC2.SplitView.fillWidth: true
                     QQC2.SplitView.fillHeight: true
                     currentIndex: root.currentIndex
 
-                    Repeater {
-                        id: tabRepeater
-                        model: tabs
-                        delegate: BrowserTab {
-                            id: tabDelegate
-                            required property int index
-                            required property var model
-                            store: root.store
-                            passwords: root.passwords
-                            security: root.security
-                            adblock: root.adblock
-                            incognito: model.incognito
-                            // Onda de áudio na aba: mede o nível em QUALQUER aba que esteja tocando som
-                            // (inclusive em segundo plano), com as waves ligadas. Assim a aba que toca pulsa.
-                            waveActive: !!(root.store && root.store.audioWaves) && view.recentlyAudible && !root.webFullScreen
-                            onOpenInNewTabRequested: (target) => root.newTab(target, true, model.incognito)
-                            profile: model.incognito ? root.incognitoProfile : root.browserProfile
-                            initialUrl: model.initialUrl
-                            onNewWindowRequested: (request) => root.handleNewWindow(request, model.incognito)
-                            permissions: root.permissions
-                            securityLog: root.securityLog
-                            onSecurityLogRequested: root.openSidebar("security")
-                            onPermissionRequested: (permission) => root.handlePermission(permission, tabDelegate, model.incognito)
-                            onFullScreenToggled: (on) => root.setWebFullScreen(on)
-                            onCloseRequested: root.closeTab(index)
-                            onLoginSubmitted: (host, user, password) => root.onLoginSubmitted(host, user, password)
-                            onFillBlocked: (reason, user) => root.askFillAnyway(tabDelegate, reason, user)
-                            onInspectRequested: fromMenu => root.inspect(tabDelegate, fromMenu)
-                            onContextMenuRequested: info => root.pageMenuItem().show(tabDelegate, info)
-                            onUploadFileRequested: (request, multi, folder) => {
-                                // Só o modo isolado limita às pastas acessíveis; sem isolamento o
-                                // navegador lê qualquer pasta, então abre o diálogo nativo normal.
-                                if (root.appInfo.sandboxed) {
-                                    const d = root.uploadPickerItem()
-                                    d.parent = root.dialogHost()
-                                    d.openFor(request, root.store.uploadRoots, multi, folder)
-                                } else if (folder) {
-                                    nativeUploadFolder.request = request
-                                    nativeUploadFolder.open()
-                                } else {
-                                    nativeUploadDialog.request = request
-                                    nativeUploadDialog.fileMode = multi ? FileDialog.OpenFiles : FileDialog.OpenFile
-                                    nativeUploadDialog.open()
-                                }
-                            }
-                            onSaveFileRequested: (request) => { saveFileDialog.request = request; saveFileDialog.open() }
-                            onElementBlocked: rule => rule
-                                ? root.showPassiveNotification("Elemento escondido em " + tabDelegate.host, 6000,
-                                      "Desfazer", () => { root.store.removeUserRule(rule); tabDelegate.view.reload() })
-                                : root.showPassiveNotification("Elemento escondido só nesta página (aba anônima não guarda regras)", "short")
-                            onScreenShareRequested: request => screenShareDialog.ask(request, tabDelegate.host)
-                        }
-                    }
                 }
 
                 DevToolsPanel {
