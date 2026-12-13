@@ -5324,6 +5324,7 @@ class Windows(QObject):
         self._url = QUrl.fromLocalFile(str(BASE_DIR / "qml" / "Main.qml"))
         self._windows = []
         self._defer_start = False
+        self._screen_share_dialog_owner = ""
         self._tab_factory_component = QQmlComponent(
             engine, QUrl.fromLocalFile(str(BASE_DIR / "qml" / "TabFactory.qml"))
         )
@@ -5380,6 +5381,21 @@ class Windows(QObject):
         """Mantém a BrowserTab sob o gerenciador para sobreviver à janela de origem."""
         if tab is not None:
             tab.setParent(self)
+
+    @Slot(str, result=bool)
+    def claimScreenShareDialog(self, tab_id):
+        """Permite somente um seletor de tela aberto em todo o aplicativo."""
+        if not tab_id:
+            return False
+        if self._screen_share_dialog_owner:
+            return False
+        self._screen_share_dialog_owner = tab_id
+        return True
+
+    @Slot(str)
+    def releaseScreenShareDialog(self, tab_id):
+        if self._screen_share_dialog_owner == tab_id:
+            self._screen_share_dialog_owner = ""
 
     @Slot(QObject)
     def closed(self, win):

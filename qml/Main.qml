@@ -319,6 +319,7 @@ Kirigami.ApplicationWindow {
             }
         }
         saveSession()
+        screenShareDialog.close()
         devPanel.close()
         for (let i = 0; i < tabs.count; i++)
             if (tabs.get(i).incognito) profiles.incognitoTabRemoved()
@@ -355,6 +356,7 @@ Kirigami.ApplicationWindow {
 
     function closeTab(index) {
         const item = tabAt(index)
+        if (screenShareDialog.ownerTab === item) screenShareDialog.close()
         // Pedidos de permissão da aba que fecha: descartados sem resposta (o Chromium os
         // cancela com a página). deny() aqui gravaria um bloqueio permanente do site.
         if (pendingPermissions.some(r => r.tab === item))
@@ -918,7 +920,17 @@ Kirigami.ApplicationWindow {
         }
     }
     function handleTabSave(request) { saveFileDialog.request = request; saveFileDialog.open() }
-    function handleTabScreenShare(request, host) { screenShareDialog.ask(request, host) }
+    function handleTabScreenShare(tab, request, host) {
+        if (!windows.claimScreenShareDialog(tab.tabId)) {
+            request.cancel()
+            tab.finishScreenShareRequest(false)
+            return
+        }
+        if (!screenShareDialog.ask(request, host, tab)) {
+            windows.releaseScreenShareDialog(tab.tabId)
+            tab.finishScreenShareRequest(false)
+        }
+    }
     // Liga um Loader e devolve o item já pronto; se ele estava sendo pré-carregado aos poucos,
     // termina a criação agora
     function loadNow(loader) {
@@ -1063,6 +1075,14 @@ Kirigami.ApplicationWindow {
     }
 
     ScreenShareDialog { id: screenShareDialog }
+    Connections {
+        target: screenShareDialog
+        function onRequestFinished(tab, selected) {
+            if (!tab) return
+            root.windows.releaseScreenShareDialog(tab.tabId)
+            tab.finishScreenShareRequest(selected)
+        }
+    }
 
     // ---- ferramentas do desenvolvedor
     function inspect(tab, fromMenu) {
