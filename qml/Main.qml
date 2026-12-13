@@ -1584,7 +1584,7 @@ Kirigami.ApplicationWindow {
                             }
                             HintMenuItem { hint: "F11"; text: "Tela cheia"; icon.name: "view-fullscreen"; onTriggered: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
                             QQC2.MenuSeparator {}
-                            QQC2.MenuItem { text: "Painel lateral"; icon.name: "sidebar-expand-left"; onTriggered: root.sidebarVisible = true }
+                            HintMenuItem { hint: "Ctrl+Shift+O"; text: "Painel lateral"; icon.name: "sidebar-expand-left"; onTriggered: root.showSidebar("bookmarks") }
                             HintMenuItem { hint: "F12"; text: "Ferramentas do desenvolvedor"; icon.name: "tools"; onTriggered: devPanel.toggle(root.currentTab) }
                             HintMenuItem { hint: "Ctrl+S"; text: "Salvar página como…"; icon.name: "document-save-as"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentView.triggerWebAction(WebEngineView.SavePage) }
                             HintMenuItem { hint: "Ctrl+P"; text: "Imprimir…"; icon.name: "document-print"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.printPage(root.currentTab) }
