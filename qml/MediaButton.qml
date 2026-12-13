@@ -10,30 +10,30 @@ import org.kde.kirigami as Kirigami
 QQC2.ToolButton {
     id: button
 
-    property var tabRepeater
+    property var tabItems: []
     property int tabCount: 0
     signal activateTab(int index)
 
     readonly property var mediaTabs: {
         const out = []
         tabCount
-        for (let i = 0; i < tabRepeater.count; i++) {
-            const t = tabRepeater.itemAt(i)
+        for (let i = 0; i < tabCount; i++) {
+            const t = tabItems[i]
             if (t && t.hasMedia) out.push(i)              // só mídia real (não "apenas audível", ex.: chamadas)
         }
         return out
     }
     readonly property bool anyPlaying: mediaTabs.some(i => {
-        const t = tabRepeater.itemAt(i)
+        const t = tabItems[i]
         return t && t.media.playing
     })
 
     // Toca/pausa a aba de mídia mais recente (teclas de mídia, clique do meio)
     function toggleLatest() {
         if (mediaTabs.length === 0) return
-        const playing = mediaTabs.filter(i => tabRepeater.itemAt(i).media.playing)
-        if (playing.length > 0) playing.forEach(i => tabRepeater.itemAt(i).mediaPause())
-        else tabRepeater.itemAt(mediaTabs[mediaTabs.length - 1]).mediaToggle()
+        const playing = mediaTabs.filter(i => tabItems[i].media.playing)
+        if (playing.length > 0) playing.forEach(i => tabItems[i].mediaPause())
+        else tabItems[mediaTabs[mediaTabs.length - 1]].mediaToggle()
     }
 
     visible: mediaTabs.length > 0
@@ -85,7 +85,7 @@ QQC2.ToolButton {
             repeat: true
             triggeredOnStart: true
             running: panel.visible
-            onTriggered: { for (const i of button.mediaTabs) button.tabRepeater.itemAt(i).refreshMedia() }
+            onTriggered: { for (const i of button.mediaTabs) button.tabItems[i].refreshMedia() }
         }
 
         background: Kirigami.ShadowedRectangle {
@@ -108,7 +108,7 @@ QQC2.ToolButton {
                 delegate: ColumnLayout {
                     id: row
                     required property int modelData
-                    readonly property var tab: button.tabRepeater.itemAt(modelData)
+                    readonly property var tab: button.tabItems[modelData]
                     readonly property var m: tab ? tab.media : ({})
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
@@ -222,7 +222,7 @@ QQC2.ToolButton {
                 flat: true
                 text: "Pausar tudo"
                 icon.name: "media-playback-pause"
-                onClicked: { for (const i of button.mediaTabs) button.tabRepeater.itemAt(i).mediaPause() }
+                onClicked: { for (const i of button.mediaTabs) button.tabItems[i].mediaPause() }
             }
         }
     }
