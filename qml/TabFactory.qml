@@ -44,7 +44,7 @@ QtObject {
                 ? hostWindow.showPassiveNotification("Elemento escondido em " + tabDelegate.host, 6000,
                       "Desfazer", () => { hostWindow.store.removeUserRule(rule); tabDelegate.view.reload() })
                 : hostWindow.showPassiveNotification("Elemento escondido só nesta página (aba anônima não guarda regras)", "short")
-            onScreenShareRequested: request => hostWindow.handleTabScreenShare(request, tabDelegate.host)
+            onScreenShareRequested: request => hostWindow.handleTabScreenShare(tabDelegate, request, tabDelegate.host)
         }
     }
 }

@@ -231,6 +231,33 @@ Item {
         web.printToPdf(printingPath)
     }
     signal screenShareRequested(var request)
+    property bool screenSharePending: false
+    Timer {
+        id: screenShareTimeout
+        interval: 30000
+        onTriggered: tab.screenSharePending = false
+    }
+    onUsingScreenChanged: if (usingScreen) {
+        screenSharePending = false
+        screenShareTimeout.stop()
+    }
+    function requestScreenShare(request) {
+        if (!visible || usingScreen || screenSharePending) {
+            request.cancel()
+            return
+        }
+        screenSharePending = true
+        screenShareTimeout.restart()
+        screenShareRequested(request)
+    }
+    function finishScreenShareRequest(selected) {
+        if (selected) {
+            screenShareTimeout.restart()  // espera o estado de captura real; o temporizador é a reserva
+            return
+        }
+        screenSharePending = false
+        screenShareTimeout.stop()
+    }
 
     // "Inspecionar" do menu do botão direito: o Main abre as ferramentas e repete a ação
     Connections {
@@ -705,10 +732,7 @@ Item {
         }
 
         // Compartilhar tela: a janela pergunta qual tela/janela (sem isto, ia a tela principal direto)
-        onDesktopMediaRequested: (request) => {
-            if (!tab.visible) { request.cancel(); return }      // aba em segundo plano não pede
-            tab.screenShareRequested(request)
-        }
+        onDesktopMediaRequested: (request) => tab.requestScreenShare(request)
 
         // Canal com os scripts do navegador (mundo isolado; a página não o alcança)
         webChannel: channel

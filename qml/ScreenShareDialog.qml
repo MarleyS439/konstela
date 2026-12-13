@@ -12,19 +12,29 @@ Kirigami.Dialog {
     id: dialog
 
     property var request: null
+    property var ownerTab: null
     property string host: ""
     property bool answered: false
+    property bool selected: false
+    signal requestFinished(var ownerTab, bool selected)
 
-    function ask(req, siteHost) {
-        if (request && !answered) request.cancel()      // um pedido por vez
+    function ask(req, siteHost, sourceTab) {
+        if (request) {
+            if (request !== req) req.cancel()
+            return false
+        }
         request = req
+        ownerTab = sourceTab
         host = siteHost || ""
         answered = false
+        selected = false
         open()
+        return true
     }
     function choose(kind, row) {
         if (!request || answered) return
         answered = true
+        selected = true
         if (kind === "screen") request.selectScreen(request.screensModel.index(row, 0))
         else request.selectWindow(request.windowsModel.index(row, 0))
         close()
@@ -35,9 +45,19 @@ Kirigami.Dialog {
     preferredWidth: Kirigami.Units.gridUnit * 26
     standardButtons: Kirigami.Dialog.Cancel
     onClosed: {
+        const finishedTab = ownerTab
+        const wasSelected = selected
         if (request && !answered) request.cancel()
         answered = true
         request = null
+        ownerTab = null
+        selected = false
+        requestFinished(finishedTab, wasSelected)
+    }
+    Connections {
+        target: dialog.ownerTab
+        function onPageUrlChanged() { dialog.close() }
+        function onDestroyed() { dialog.close() }
     }
 
     ColumnLayout {
