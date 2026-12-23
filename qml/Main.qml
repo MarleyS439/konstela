@@ -1175,7 +1175,7 @@ Kirigami.ApplicationWindow {
         delegate: Item {
             required property int index
             Shortcut {
-                sequence: "Alt+" + (index + 1)
+                sequences: ["Ctrl+" + (index + 1), "Alt+" + (index + 1)]
                 onActivated: root.currentIndex = index === 8 ? tabs.count - 1 : Math.min(index, tabs.count - 1)
             }
         }
