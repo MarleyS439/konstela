@@ -3532,11 +3532,35 @@ class PortalPrinter(QObject):
             path.unlink(missing_ok=True)
 
 
+def _open_portal_fd(method, path):
+    """Abre arquivo ou pasta local pelo portal OpenURI (OpenFile/OpenDirectory) via fd."""
+    from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage, QDBusUnixFileDescriptor
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError as exc:
+        print(f"Konstela: falha ao abrir {path!r} via {method}: {exc}", file=sys.stderr)
+        return
+    try:
+        msg = QDBusMessage.createMethodCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                            "org.freedesktop.portal.OpenURI", method)
+        msg.setArguments(["", QDBusUnixFileDescriptor(fd), {}])
+        QDBusConnection.sessionBus().call(msg, QDBus.CallMode.NoBlock)
+    finally:
+        os.close(fd)
+
+
 def open_externally(uri):
     """Fora do isolamento: xdg-open. Dentro: portal OpenURI do Plasma (o aplicativo abre FORA
-    da caixa de areia do navegador, como deve ser)."""
+    da caixa de areia do navegador, como deve ser). Para caminhos locais, o portal exige
+    OpenFile/OpenDirectory com file descriptor em vez de file:// no OpenURI."""
     if not os.environ.get("KONSTELA_SANDBOXED"):
         QProcess.startDetached("xdg-open", [uri])
+        return
+    qurl = QUrl(uri)
+    if qurl.isLocalFile():
+        path = qurl.toLocalFile()
+        method = "OpenDirectory" if os.path.isdir(path) else "OpenFile"
+        _open_portal_fd(method, path)
         return
     from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
     msg = QDBusMessage.createMethodCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
@@ -5607,7 +5631,7 @@ class Windows(QObject):
 
     @Slot(str, str, result=bool)
     def tabCommand(self, tab_id, action):
-        if not self.TAB_ID.match(tab_id or "") or action not in ("show", "discard", "close"):
+        if not self.TAB_ID.match(tab_id or "") or action not in ("show", "discard", "close", "toggleLock"):
             return False
         for win in self._windows:
             if QMetaObject.invokeMethod(win, "tabCommand", Q_RETURN_ARG("QVariant"),

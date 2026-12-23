@@ -54,10 +54,11 @@ Item {
     function useValue(now) { return useScore * Math.pow(0.5, (now - useAt) / useHalfLife) }
     function touchUse(now) { useScore = useValue(now) + 1; useAt = now; hotChecks = 0 }
     property bool hasUnsavedInput: false
+    property bool keepAwake: false     // travada pelo gerenciador de tarefas: não suspende nem é descartada
     readonly property bool sleeping: pending || (!isBlank && web.lifecycleState !== WebEngineView.LifecycleState.Active)
     readonly property bool discarded: pending || (!isBlank && web.lifecycleState === WebEngineView.LifecycleState.Discarded)
-    // Nunca dorme: tocando som ou vídeo, usando câmera/microfone/tela, carregando
-    readonly property bool canSleep: !isBlank && !pending && !capturing && !web.recentlyAudible && !web.loading
+    // Nunca dorme: travada, tocando som ou vídeo, usando câmera/microfone/tela, carregando
+    readonly property bool canSleep: !isBlank && !pending && !keepAwake && !capturing && !web.recentlyAudible && !web.loading
                                      && !(hasMedia && media.playing === true)
     function wake() {
         lastActive = Date.now()

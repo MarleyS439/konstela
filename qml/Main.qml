@@ -971,7 +971,8 @@ Kirigami.ApplicationWindow {
                 title: t.isBlank ? (inc ? "Aba anônima" : "Nova aba") : (t.pageTitle || T.displayUrl(t.pageUrl)),
                 pid: t.pending ? 0 : Number(t.view.renderProcessPid),
                 state: t.pending ? "pending" : t.isBlank ? "active" : ["active", "frozen", "discarded"][t.view.lifecycleState],
-                current: i === currentIndex, audible: t.view.recentlyAudible === true, unsaved: t.hasUnsavedInput
+                current: i === currentIndex, audible: t.view.recentlyAudible === true, unsaved: t.hasUnsavedInput,
+                keepAwake: t.keepAwake
             })
         }
         return out
@@ -982,7 +983,12 @@ Kirigami.ApplicationWindow {
             if (!t || t.tabId !== id) continue
             if (action === "show") { currentIndex = i; raiseWindow() }
             else if (action === "close") closeTab(i)
-            else if (action === "discard" && i !== currentIndex && !t.pending && !t.hasUnsavedInput
+            else if (action === "toggleLock") {
+                t.keepAwake = !t.keepAwake
+                if (t.keepAwake && !t.pending && t.view.lifecycleState === WebEngineView.LifecycleState.Frozen)
+                    t.wake()
+            }
+            else if (action === "discard" && i !== currentIndex && !t.pending && !t.hasUnsavedInput && !t.keepAwake
                      && t.view.lifecycleState !== WebEngineView.LifecycleState.Discarded)
                 t.view.lifecycleState = WebEngineView.LifecycleState.Discarded
             return true

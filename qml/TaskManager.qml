@@ -33,7 +33,8 @@ Kirigami.Dialog {
     // Colunas de largura fixa, as mesmas no cabeçalho e nas linhas (nada estica com o conteúdo)
     readonly property real colMem: Kirigami.Units.gridUnit * 5
     readonly property real colCpu: Kirigami.Units.gridUnit * 3.5
-    readonly property real colActions: actionProbe.implicitWidth * 3
+    readonly property real colActions: actionProbe.implicitWidth * 4
+    readonly property int lockedCount: rows.filter(x => x.keepAwake === true).length
     readonly property real colIcon: Kirigami.Units.iconSizes.small
     readonly property real colSpacing: Kirigami.Units.largeSpacing
 
@@ -139,6 +140,19 @@ Kirigami.Dialog {
                   + (dialog.resources ? " · livre no sistema: " + (dialog.resources.availableMB / 1024).toFixed(1) + " GB" : "")
                   + ". Abas do mesmo site dividem um processo: a memória aparece em cada uma delas. Abas em repouso comprimidas mostram só o que ficou na RAM."
         }
+        QQC2.Label {
+            visible: dialog.lockedCount > 0
+            Layout.fillWidth: true
+            Layout.preferredWidth: 0
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.bottomMargin: Kirigami.Units.largeSpacing
+            wrapMode: Text.WordWrap
+            font: Kirigami.Theme.smallFont
+            opacity: 0.75
+            text: (dialog.lockedCount === 1 ? "1 aba travada" : dialog.lockedCount + " abas travadas")
+                  + ". Manter muitas abas travadas impede a economia de memória e CPU, podendo causar aquecimento ou travamentos."
+        }
     }
 
     Component {
@@ -179,6 +193,7 @@ Kirigami.Dialog {
                         opacity: 0.7
                         visible: text !== ""
                         text: d.fixed ? d.r.detail : [
+                            d.r.keepAwake ? "Travada (não suspende)" : "",
                             dialog.stateText[d.r.state] || "",
                             d.r.zram >= 1 ? "comprimida: " + d.r.zram + " MB no zram" : "",
                             d.r.shared > 1 ? "processo dividido com " + (d.r.shared - 1) + (d.r.shared === 2 ? " aba" : " abas") : "",
@@ -214,12 +229,23 @@ Kirigami.Dialog {
                         onClicked: { dialog.windows.tabCommand(d.r.id, "show"); dialog.close() }
                     }
                     QQC2.ToolButton {
+                        icon.name: d.r.keepAwake ? "object-locked" : "object-unlocked"
+                        checked: d.r.keepAwake === true
+                        display: QQC2.AbstractButton.IconOnly
+                        text: d.r.keepAwake
+                            ? "Destravar aba (permitir suspender)"
+                            : "Travar aba (não suspender)\nTravar muitas abas aumenta o uso de memória e CPU, podendo causar aquecimento ou travamentos."
+                        QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: text
+                        onClicked: { dialog.windows.tabCommand(d.r.id, "toggleLock"); dialog.refresh(); later.restart() }
+                    }
+                    QQC2.ToolButton {
                         icon.name: "media-playback-pause"
                         display: QQC2.AbstractButton.IconOnly
                         text: d.r.current ? "É a aba aberta: não dá para tirar da memória"
+                            : d.r.keepAwake ? "Aba travada: destrave para poder tirar da memória"
                             : d.r.unsaved ? "Tem texto digitado e não enviado: tirar da memória o perderia"
                             : "Tirar da memória (recarrega ao abrir)"
-                        enabled: !d.r.current && !d.r.unsaved && (d.r.state === "active" || d.r.state === "frozen")
+                        enabled: !d.r.current && !d.r.keepAwake && !d.r.unsaved && (d.r.state === "active" || d.r.state === "frozen")
                         QQC2.ToolTip.visible: hovered; QQC2.ToolTip.text: text
                         onClicked: { dialog.windows.tabCommand(d.r.id, "discard"); later.restart() }
                     }
