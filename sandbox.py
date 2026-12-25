@@ -341,6 +341,8 @@ DBUS_RULES = [
     # (kwalletd NÃO entra: o motor isolado não fala com ele — a chave do armazém é lida fora do bwrap)
     "--talk=org.freedesktop.portal.Desktop",                       # compartilhar tela, abrir links, tema
     "--talk=org.freedesktop.portal.Documents",
+    # abrir uma pasta pelo FileManager1 (o OpenDirectory do portal abre a pasta-mãe, --select)
+    "--call=org.freedesktop.FileManager1=org.freedesktop.FileManager1.ShowFolders@/org/freedesktop/FileManager1",
     # notificações dos sites (plasmashell)
     "--call=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications",
     "--broadcast=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications",

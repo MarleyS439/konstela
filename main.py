@@ -47,7 +47,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.34"
+APP_VERSION = "1.0.35"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -3532,6 +3532,25 @@ class PortalPrinter(QObject):
             path.unlink(missing_ok=True)
 
 
+def _show_folder_in_file_manager(path, _bus=None):
+    """Abre uma pasta direto no gerenciador de arquivos padrão (org.freedesktop.FileManager1).
+    No xdg-desktop-portal-kde, o portal OpenURI.OpenDirectory chama o Dolphin com --select,
+    o que abre a pasta-mãe com a pasta selecionada (a Home, para Downloads) em vez de entrar
+    nela. ShowFolders abre a própria pasta, como o xdg-open faz fora do isolamento."""
+    from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+    try:
+        msg = QDBusMessage.createMethodCall("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                                            "org.freedesktop.FileManager1", "ShowFolders")
+        msg.setArguments([[QUrl.fromLocalFile(path).toString()],
+                          os.environ.get("XDG_ACTIVATION_TOKEN") or os.environ.get("DESKTOP_STARTUP_ID") or ""])
+        bus = _bus if _bus is not None else QDBusConnection.sessionBus()
+        reply = bus.call(msg, QDBus.CallMode.Block, 3000)
+        return reply.type() == QDBusMessage.MessageType.ReplyMessage
+    except Exception as exc:                          # noqa: BLE001  (sem barramento: usa o portal)
+        print(f"Konstela: falha ao abrir a pasta {path!r} pelo FileManager1: {exc}", file=sys.stderr)
+        return False
+
+
 def _open_portal_fd(method, path):
     """Abre arquivo ou pasta local pelo portal OpenURI (OpenFile/OpenDirectory) via fd."""
     from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage, QDBusUnixFileDescriptor
@@ -3559,8 +3578,12 @@ def open_externally(uri):
     qurl = QUrl(uri)
     if qurl.isLocalFile():
         path = qurl.toLocalFile()
-        method = "OpenDirectory" if os.path.isdir(path) else "OpenFile"
-        _open_portal_fd(method, path)
+        if os.path.isdir(path):
+            if _show_folder_in_file_manager(path):
+                return
+            _open_portal_fd("OpenDirectory", path)
+            return
+        _open_portal_fd("OpenFile", path)
         return
     from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
     msg = QDBusMessage.createMethodCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
