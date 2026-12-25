@@ -439,6 +439,26 @@ Kirigami.ApplicationWindow {
         else if (g !== "" && a !== g && b !== g && groupMembers(g).length > 1) ungroupTabs([item])
         Qt.callLater(syncGroups)
     }
+    function groupRange(id) {
+        const at = groupMembers(id).map(t => tabItems.indexOf(t))
+        return { first: Math.min(...at), last: Math.max(...at) }
+    }
+    // Aba solta depois de arrastada na própria faixa
+    function releaseTab(from, to, steps) {
+        const item = tabAt(from)
+        if (!item) return
+        const g = item.tabGroupId
+        if (g !== "") {
+            const r = groupRange(g)
+            const fromEdge = (steps < 0 && from === r.first) || (steps > 0 && from === r.last)
+            if (fromEdge || to < r.first || to > r.last) {
+                ungroupTabs([item])
+                // um passo a partir da ponta: só sai do grupo, sem trocar de lugar
+                if (fromEdge && Math.abs(steps) === 1) return
+            }
+        }
+        if (to !== from) reorderTab(from, to)
+    }
     function setGroupCollapsed(id, collapsed) {
         const members = groupMembers(id)
         if (collapsed && members.indexOf(currentTab) >= 0) {
@@ -753,6 +773,7 @@ Kirigami.ApplicationWindow {
         const item = tabAt(index)
         if (!item) return
         if (tabs.count === 1 && globalX < 0) return       // única aba e sem posição: nada a fazer
+        if (tabs.count > 1) ungroupTabs([item])            // saiu da janela: sai do grupo
         const detached = windows.openForTransfer(tabs.get(index).incognito, globalX, globalY, root.width, root.height)
         if (detached) detached.insertTransferredTab(item, 0)
     }
@@ -777,6 +798,10 @@ Kirigami.ApplicationWindow {
         for (let from = 0; from < tabs.count; from++) {
             const t = tabAt(from)
             if (!t || t.tabId !== id) continue
+            if (t.tabGroupId !== "") {
+                const r = groupRange(t.tabGroupId)
+                if (index < r.first || index > r.last) ungroupTabs([t])
+            }
             const to = Math.max(0, Math.min(tabs.count - 1, index > from ? index - 1 : index))
             if (to !== from) {
                 tabs.move(from, to, 1)
@@ -798,6 +823,7 @@ Kirigami.ApplicationWindow {
         const incognito = item.incognito === true
 
         // Reparenta primeiro: a janela de origem pode fechar quando esta era sua única aba.
+        source.ungroupTabs([item])
         item.hostWindow = root
         item.parent = tabStack
         tabs.insert(to, { initialUrl: "", incognito: incognito, group: "" })
@@ -1597,6 +1623,7 @@ Kirigami.ApplicationWindow {
                 selectedTabs: root.selectedTabs
                 groupInfo: root.groupInfo
                 onGroupToggled: (id) => root.toggleGroup(id)
+                onDragReleased: (from, to, steps) => root.releaseTab(from, to, steps)
                 onGroupMenuRequested: (id) => root.openGroupMenu(id)
                 onTabClicked: (index, modifiers) => root.handleTabClick(index, modifiers)
                 onContextRequested: (index) => root.prepareTabContext(index)
@@ -2168,6 +2195,7 @@ Kirigami.ApplicationWindow {
                     selectedTabs: root.selectedTabs
                     groupInfo: root.groupInfo
                     onGroupToggled: (id) => root.toggleGroup(id)
+                    onDragReleased: (from, to, steps) => root.releaseTab(from, to, steps)
                     onGroupMenuRequested: (id) => root.openGroupMenu(id)
                     onTabClicked: (index, modifiers) => root.handleTabClick(index, modifiers)
                     onContextRequested: (index) => root.prepareTabContext(index)
