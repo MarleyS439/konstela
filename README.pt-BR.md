@@ -79,6 +79,9 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
    * **KDE Connect**: mande a página atual para o celular.
    * **Atividades**: cada janela reabre na Atividade em que estava.
    * Janela de **configurações em Kirigami** (Ctrl+Shift+,), visual Breeze e o esquema de cores do sistema.
+8. **Downloads**
+   * Downloads pausados ou em andamento **sobrevivem a fechar e reabrir o Konstela**: o arquivo parcial fica numa pasta privada de dados, aparece em Downloads e continua de onde parou (HTTP Range), inclusive pelo painel de downloads.
+   * Histórico de downloads, aviso de conclusão e integração com Recentes; downloads de janelas anônimas duram só até a sessão anônima terminar e nunca são guardados.
 
 ## Instalação
 
@@ -87,10 +90,10 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
 Baixe o pacote e o `SHA256SUMS` da [versão mais recente](https://github.com/MarleyS439/konstela/releases/latest), confira e instale:
 
 ```bash
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.23/konstela-1.0.23-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.23/SHA256SUMS
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.34/konstela-1.0.34-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.34/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.23-1-any.pkg.tar.zst
+sudo pacman -U konstela-1.0.34-1-any.pkg.tar.zst
 ```
 
 O pacote é gerado pelo GitHub Actions a partir do código da tag, com o [`packaging/PKGBUILD`](packaging/PKGBUILD); as dependências vêm dos repositórios oficiais.

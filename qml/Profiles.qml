@@ -15,6 +15,7 @@ Item {
     property var adblock: null              // definido por main.py (filtro cosmético)
     property var privacy: null              // definido por main.py
     property var security: null             // definido por main.py
+    property var downloadResume: null       // downloads pausados guardados entre execuções (main.py)
 
     // Perfil em disco: cookies, logins e permissões persistem entre execuções.
     // (UA de Chrome, client hints e idioma são definidos em main.py.)
@@ -87,6 +88,18 @@ Item {
         Qt.callLater(() => { downloads = downloads.filter(x => x !== d) })
     }
     signal sessionEnded()
+
+    // Chamado no aboutToQuit do main.py: os downloads normais ainda não concluídos são
+    // preservados pelo DownloadResume (o QtWebEngine apagaria o parcial ao destruir o perfil).
+    function preserveActiveForExit() {
+        if (!downloadResume) return
+        for (const d of downloads) {
+            if (privateDownloads.indexOf(d) >= 0) continue
+            if (d.state !== WebEngineDownloadRequest.DownloadRequested
+                && d.state !== WebEngineDownloadRequest.DownloadInProgress) continue
+            downloadResume.preserve(d)
+        }
+    }
 
     Component.onCompleted: {
         browserProfile = profilePrototype.instance()

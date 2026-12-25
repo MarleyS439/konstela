@@ -295,6 +295,11 @@ Rectangle {
                 spacing: Kirigami.Units.smallSpacing
                 readonly property var rows: {
                     const out = []
+                    // Downloads pausados/retomáveis guardados entre execuções
+                    const pend = side.profiles && side.profiles.downloadResume
+                               ? side.profiles.downloadResume.downloads.slice().reverse() : []
+                    for (const p of pend)
+                        out.push({ kind: "pending", p: p, group: "Baixando" })
                     const sess = side.downloads.slice().reverse()
                     for (const d of sess)
                         if (d.state !== WebEngineDownloadRequest.DownloadCompleted)
@@ -326,29 +331,35 @@ Rectangle {
                                 width: parent.width
                                 visible: dlRow.index === 0 || downloadList.model[dlRow.index - 1].group !== dlRow.modelData.group
                                 text: dlRow.modelData.group === "Baixando"
-                                      ? "Baixando (" + downloadList.model.filter(x => x.kind === "active").length + ")" : dlRow.modelData.group
+                                      ? "Baixando (" + downloadList.model.filter(x => x.kind === "active" || x.kind === "pending").length + ")" : dlRow.modelData.group
                             }
                         QQC2.ItemDelegate {
                             id: dl
                             readonly property var modelData: dlRow.modelData
                             readonly property var d: modelData.d || null
+                            readonly property var p: modelData.p || null
                             readonly property var r: modelData.r || null
+                            readonly property bool pendingRow: modelData.kind === "pending"
                             readonly property bool running: d !== null && d.state === WebEngineDownloadRequest.DownloadInProgress
+                            readonly property bool pendingActive: pendingRow && p !== null && p.state === "downloading"
                             readonly property bool failed: d !== null && (d.state === WebEngineDownloadRequest.DownloadInterrupted
                                                                             || d.state === WebEngineDownloadRequest.DownloadCancelled)
-                            readonly property bool finished: modelData.kind !== "active"
+                            readonly property bool pendingFailed: pendingRow && p !== null && p.state === "interrupted"
+                            readonly property bool anyFailed: failed || pendingFailed
+                            readonly property bool finished: modelData.kind !== "active" && !pendingRow
                             readonly property bool missing: r !== null && !r.exists
                             width: dlRow.width
                             // Clique: abre o arquivo baixado (programas só pela pasta)
                             onClicked: if (r && r.exists) side.store.openDownloadedFile(r.path)
                                        else if (modelData.kind === "private") side.store.openFolder(d.downloadDirectory)
-                            QQC2.ToolTip.visible: hovered && r !== null && r.url !== ""
+                                       else if (pendingRow && p) side.store.openFolder(p.dir)
+                            QQC2.ToolTip.visible: hovered && (r ? r.url !== "" : p ? p.url !== "" : false)
                             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                            QQC2.ToolTip.text: r ? r.url : ""
+                            QQC2.ToolTip.text: r ? r.url : p ? p.url : ""
                             contentItem: RowLayout {
                                 spacing: Kirigami.Units.largeSpacing
                                 Kirigami.Icon {
-                                    source: dl.r ? (dl.r.icon || "text-x-generic") : dl.failed ? "dialog-error" : dl.finished ? "document-save" : "download"
+                                    source: dl.r ? (dl.r.icon || "text-x-generic") : dl.anyFailed ? "dialog-error" : dl.finished ? "document-save" : "download"
                                     opacity: dl.missing ? 0.4 : 1
                                     implicitWidth: Kirigami.Units.iconSizes.medium
                                     implicitHeight: implicitWidth
@@ -359,18 +370,20 @@ Rectangle {
                                     QQC2.Label {
                                         textFormat: Text.PlainText
                                         Layout.fillWidth: true
-                                        text: dl.r ? dl.r.name : dl.d.downloadFileName
+                                        text: dl.r ? dl.r.name : dl.p ? dl.p.name : dl.d.downloadFileName
                                         elide: Text.ElideMiddle
                                         font.strikeout: dl.missing
                                         opacity: dl.missing ? 0.6 : 1
                                     }
                                     QQC2.ProgressBar {
                                         Layout.fillWidth: true
-                                        visible: dl.running
+                                        visible: dl.running || (dl.pendingRow && dl.p !== null)
                                         from: 0
-                                        to: dl.d && dl.d.totalBytes > 0 ? dl.d.totalBytes : 1
-                                        value: dl.d ? dl.d.receivedBytes : 0
-                                        indeterminate: dl.d !== null && dl.d.totalBytes <= 0
+                                        to: dl.d ? (dl.d.totalBytes > 0 ? dl.d.totalBytes : 1)
+                                                 : (dl.p && dl.p.total > 0 ? dl.p.total : 1)
+                                        value: dl.d ? dl.d.receivedBytes : (dl.p ? dl.p.received : 0)
+                                        indeterminate: dl.d !== null ? dl.d.totalBytes <= 0
+                                                       : (dl.p !== null && dl.p.total <= 0 && dl.p.state === "downloading")
                                     }
                                     QQC2.Label {
                                         Layout.fillWidth: true
@@ -381,7 +394,7 @@ Rectangle {
                                         maximumLineCount: 2
                                         elide: Text.ElideRight
                                         // repinta a cada segundo com a taxa nova
-                                        property int tick: side.profiles ? Math.round(side.profiles.totalSpeed) + side.profiles.activeReceived : 0
+                                        property int tick: side.profiles ? Math.round(side.profiles.totalSpeed) + side.profiles.activeReceived + (side.profiles.downloadResume ? Math.round(side.profiles.downloadResume.totalSpeed) : 0) : 0
                                         text: {
                                             tick
                                             if (dl.r) {
@@ -391,6 +404,21 @@ Rectangle {
                                                      : side.formatBytes(dl.r.size) + " · " + when + (host ? " · " + host : "")
                                             }
                                             if (dl.modelData.kind === "private") return side.formatBytes(dl.d.receivedBytes) + " · aba anônima"
+                                            if (dl.pendingRow && dl.p) {
+                                                const p = dl.p
+                                                const host = side.hostOf(p.url)
+                                                if (p.state === "downloading") {
+                                                    let t = side.formatBytes(p.received) + (p.total > 0 ? " de " + side.formatBytes(p.total) : " (tamanho desconhecido)")
+                                                    if (p.speed > 0) {
+                                                        t += " · " + side.formatBytes(p.speed) + "/s"
+                                                        if (p.total > 0) t += " · " + side.formatEta((p.total - p.received) / p.speed).trim() + " restantes"
+                                                    }
+                                                    return host ? t + " · " + host : t
+                                                }
+                                                if (p.state === "paused")
+                                                    return "Pausado · " + side.formatBytes(p.received) + (p.total > 0 ? " de " + side.formatBytes(p.total) : "") + (host ? " · " + host : "")
+                                                return "Interrompido: " + (p.error || "erro de rede") + (host ? " · " + host : "")
+                                            }
                                             if (dl.failed) return dl.d.state === WebEngineDownloadRequest.DownloadCancelled ? "Cancelado"
                                                                   : "Interrompido: " + (dl.d.interruptReasonString || "erro de rede")
                                             return side.progressText(dl.d)
@@ -398,18 +426,32 @@ Rectangle {
                                     }
                                 }
                                 QQC2.ToolButton {
-                                    visible: dl.running
-                                    icon.name: dl.d && dl.d.isPaused ? "media-playback-start" : "media-playback-pause"
-                                    onClicked: dl.d.isPaused ? dl.d.resume() : dl.d.pause()
-                                    QQC2.ToolTip.text: dl.d && dl.d.isPaused ? "Continuar" : "Pausar"
+                                    visible: dl.running || (dl.pendingRow && dl.p !== null)
+                                    icon.name: dl.pendingRow ? (dl.p.state === "downloading" ? "media-playback-pause" : "media-playback-start")
+                                                             : (dl.d && dl.d.isPaused ? "media-playback-start" : "media-playback-pause")
+                                    onClicked: {
+                                        if (dl.pendingRow) {
+                                            if (dl.p.state === "downloading") side.profiles.downloadResume.pause(dl.p.id)
+                                            else side.profiles.downloadResume.start(dl.p.id)
+                                        } else if (dl.d.isPaused) {
+                                            dl.d.resume()
+                                        } else {
+                                            dl.d.pause()
+                                        }
+                                    }
+                                    QQC2.ToolTip.text: dl.pendingRow ? (dl.p.state === "downloading" ? "Pausar" : "Continuar")
+                                                                     : (dl.d && dl.d.isPaused ? "Continuar" : "Pausar")
                                     QQC2.ToolTip.visible: hovered
                                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                                 }
                                 QQC2.ToolButton {
-                                    visible: dl.running
+                                    visible: dl.running || (dl.pendingRow && dl.p !== null)
                                     icon.name: "dialog-cancel"
-                                    onClicked: dl.d.cancel()
-                                    QQC2.ToolTip.text: "Cancelar download"
+                                    onClicked: {
+                                        if (dl.pendingRow) side.profiles.downloadResume.cancel(dl.p.id)
+                                        else dl.d.cancel()
+                                    }
+                                    QQC2.ToolTip.text: dl.pendingRow ? "Cancelar download (apaga o parcial)" : "Cancelar download"
                                     QQC2.ToolTip.visible: hovered
                                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                                 }
@@ -422,7 +464,7 @@ Rectangle {
                                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                                 }
                                 QQC2.ToolButton {
-                                    visible: dl.r !== null || dl.failed
+                                    visible: dl.r !== null || (dl.d !== null && dl.failed)
                                     icon.name: "edit-delete-remove"
                                     onClicked: dl.r ? side.store.removeDownloadRecord(dl.r.id)
                                                     : side.profiles.downloads = side.profiles.downloads.filter(x => x !== dl.d)

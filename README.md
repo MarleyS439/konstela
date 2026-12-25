@@ -79,6 +79,9 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
    * **KDE Connect**: send the current page to your phone.
    * **Activities**: each window reopens in the Activity where it was.
    * **Kirigami settings** window (Ctrl+Shift+,), Breeze look and the system color scheme.
+8. **Downloads**
+   * Paused or in-progress downloads **survive closing and reopening Konstela**: the partial file stays in a private data folder, appears under Downloads, and continues from where it stopped (HTTP Range), including through the downloads panel.
+   * Downloads history, completion notice and Recent files integration; private-window downloads stay only until the private session ends and are never saved.
 
 ## Install
 
@@ -87,10 +90,10 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
 Download the package and `SHA256SUMS` from the [latest release](https://github.com/MarleyS439/konstela/releases/latest), check them and install:
 
 ```bash
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.23/konstela-1.0.23-1-any.pkg.tar.zst
-curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.23/SHA256SUMS
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.34/konstela-1.0.34-1-any.pkg.tar.zst
+curl -LO https://github.com/MarleyS439/konstela/releases/download/v1.0.34/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-sudo pacman -U konstela-1.0.23-1-any.pkg.tar.zst
+sudo pacman -U konstela-1.0.34-1-any.pkg.tar.zst
 ```
 
 The package is built by GitHub Actions from the tagged source with [`packaging/PKGBUILD`](packaging/PKGBUILD); its dependencies come from the official repositories.
