@@ -80,6 +80,16 @@ Kirigami.ApplicationWindow {
         }
         return out
     }
+    function sessionGroups() {
+        const out = []
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabAt(i)
+            if (t && !tabs.get(i).incognito && !t.isBlank)
+                out.push(t.tabGroupId === "" ? null : { id: t.tabGroupId, name: t.tabGroupName,
+                                                        color: t.tabGroupColor, collapsed: t.tabGroupCollapsed })
+        }
+        return out
+    }
     // Abas normais abertas, para o KRunner encontrar e pular direto para elas (anônimas nunca entram)
     function sessionTabs() {
         const out = []
@@ -92,7 +102,7 @@ Kirigami.ApplicationWindow {
     }
     function saveSession() {
         if (incognitoWindow) return
-        windows.update(root, sessionUrls(), currentIndex, sessionTitles())
+        windows.update(root, sessionUrls(), currentIndex, sessionTitles(), sessionGroups())
         windows.updateTabs(root, sessionTabs())
     }
     // Pedido do KRunner: mostrar uma aba já aberta
@@ -109,17 +119,27 @@ Kirigami.ApplicationWindow {
     }
     Timer { interval: 3000; repeat: true; running: true; onTriggered: root.saveSession() }
 
-    function restoreTabs(urls, current, titles) {
+    function restoreTabs(urls, current, titles, groups) {
         // Troca a aba vazia inicial pelas abas restauradas. Elas entram sem carregar: só a que
         // ficar visível carrega (BrowserTab.wake); as outras, quando você clicar nelas.
         const onlyBlank = tabs.count === 1 && tabAt(0) && tabAt(0).isBlank
         urls.forEach((u, i) => {
-            tabs.append({ initialUrl: "", incognito: false })
+            tabs.append({ initialUrl: "", incognito: false, group: "" })
             const t = createTabItem("", false)
             if (t) { t.lazyTitle = (titles && typeof titles[i] === "string") ? titles[i] : ""; t.lazyUrl = store.fixUrl(u) }
+            const g = groups && groups[i]
+            if (t && g && g.id) {
+                t.tabGroupId = String(g.id)
+                t.tabGroupName = String(g.name || "Grupo")
+                t.tabGroupColor = tabGroupColors.indexOf(g.color) >= 0 ? g.color : tabGroupColors[0]
+                t.tabGroupCollapsed = g.collapsed === true
+                const n = parseInt(t.tabGroupName.replace("Grupo ", ""))
+                if (n >= nextTabGroupNumber) nextTabGroupNumber = n + 1
+            }
         })
         if (onlyBlank) closeTab(0)
         currentIndex = Math.max(0, Math.min(tabs.count - 1, (onlyBlank ? 0 : tabs.count - urls.length) + (current || 0)))
+        syncGroups()
         if (currentTab) currentTab.wake()
     }
     function openExternal(url, priv) { newTab(url, false, priv === true) }
@@ -146,6 +166,7 @@ Kirigami.ApplicationWindow {
 
     property int currentIndex: 0
     property var tabItems: []
+    onTabItemsChanged: { pruneTabSelection(); Qt.callLater(syncGroups) }
     function tabAt(index) { return tabItems[index] || null }
     function createTabItem(target, incognito) {
         const item = windows.tabFactory.createTab(tabStack, root, target ? target.toString() : "", incognito === true)
@@ -211,7 +232,7 @@ Kirigami.ApplicationWindow {
         if (!first || first === second) {
             const idx = tabs.count
             const priv = incognitoWindow === true
-            tabs.append({ initialUrl: "", incognito: priv })
+            tabs.append({ initialUrl: "", incognito: priv, group: "" })
             if (priv) profiles.incognitoTabAdded()
             second = createTabItem("", priv)
             if (!second) {
@@ -232,6 +253,7 @@ Kirigami.ApplicationWindow {
     }
     function toggleSplit() {
         if (splitActive) { closeSplit(); return }
+        if (selectedTabs.length === 2) { splitSelectedTabs(); return }
         if (tabs.count > 1) {
             const other = currentIndex + 1 < tabs.count ? currentIndex + 1 : currentIndex - 1
             openSplitWith(other)
@@ -254,6 +276,272 @@ Kirigami.ApplicationWindow {
     }
     function clearSplitIfRemoved(item) {
         if (item && (item === splitFirstTab || item === splitSecondTab)) closeSplit()
+    }
+    // Abre duas abas já existentes lado a lado, respeitando a ordem delas na faixa.
+    function openSplitWithTabs(first, second) {
+        if (!first || !second || first === second) return
+        const i1 = tabItems.indexOf(first)
+        const i2 = tabItems.indexOf(second)
+        if (i1 < 0 || i2 < 0) return
+        if (i1 > i2) { const a = first; first = second; second = a }
+        splitFirstTab = first
+        splitSecondTab = second
+        // Se a aba atual não é uma das escolhidas, foca o primeiro painel para a divisão aparecer.
+        if (currentTab !== first && currentTab !== second) currentIndex = tabItems.indexOf(first)
+        if (first.wake) first.wake()
+        if (second.wake) second.wake()
+        Qt.callLater(tabStack.layoutTabs)
+    }
+
+    // ---- seleção múltipla de abas (clique normal, Ctrl+clique, Shift+clique) e grupos
+    property var selectedTabs: []          // abas marcadas na faixa (objetos BrowserTab)
+    property var selectionAnchorTab: null  // âncora do Shift+clique
+    property int nextTabGroupNumber: 1
+    readonly property int selectedTabCount: selectedTabs.length
+    readonly property bool hasTabSelection: selectedTabs.length > 1
+    readonly property bool selectionHasGroup: selectedTabs.some(t => t && t.tabGroupId !== "")
+    readonly property var tabGroupColors: ["#3daee9", "#2ec27e", "#e5a50a", "#ff7800", "#e01b24", "#9141ac", "#1a9fd4", "#e66100"]
+
+    function isTabSelected(item) { return selectedTabs.indexOf(item) >= 0 }
+    function clearTabSelection() {
+        selectedTabs = []
+        selectionAnchorTab = null
+    }
+    function pruneTabSelection() {
+        const valid = selectedTabs.filter(t => t && tabItems.indexOf(t) >= 0)
+        if (valid.length !== selectedTabs.length) selectedTabs = valid
+        if (selectionAnchorTab && tabItems.indexOf(selectionAnchorTab) < 0) selectionAnchorTab = null
+    }
+    function handleTabClick(index, modifiers) {
+        const t = tabAt(index)
+        if (!t) return
+        if (modifiers & Qt.ShiftModifier) {
+            let anchor = selectionAnchorTab
+            if (!anchor || tabItems.indexOf(anchor) < 0) anchor = currentTab || t
+            const ai = tabItems.indexOf(anchor)
+            if (ai < 0) return
+            const from = Math.min(ai, index)
+            const to = Math.max(ai, index)
+            const picked = []
+            for (let i = from; i <= to && i < tabItems.length; i++) if (tabItems[i] && !tabItems[i].tabGroupCollapsed) picked.push(tabItems[i])
+            selectedTabs = picked
+            selectionAnchorTab = anchor
+            return
+        }
+        if (modifiers & Qt.ControlModifier) {
+            const picked = selectedTabs.slice()
+            const at = picked.indexOf(t)
+            if (at >= 0) picked.splice(at, 1)
+            else picked.push(t)
+            picked.sort((a, b) => tabItems.indexOf(a) - tabItems.indexOf(b))
+            selectedTabs = picked
+            selectionAnchorTab = picked.length ? t : null
+            return
+        }
+        currentIndex = index
+        selectedTabs = [t]
+        selectionAnchorTab = t
+    }
+    // Botão direito: se a aba clicada faz parte de uma seleção múltipla, mantém a seleção;
+    // senão, o menu passa a valer só para a aba clicada.
+    function prepareTabContext(index) {
+        const t = tabAt(index)
+        if (!t) return
+        if (selectedTabs.length > 1 && selectedTabs.indexOf(t) >= 0) return
+        selectedTabs = [t]
+        selectionAnchorTab = t
+    }
+    function selectedTabsInOrder() {
+        return selectedTabs.filter(t => tabItems.indexOf(t) >= 0)
+                           .sort((a, b) => tabItems.indexOf(a) - tabItems.indexOf(b))
+    }
+    function groupSelectedTabs() {
+        const members = selectedTabsInOrder()
+        if (members.length < 2) return
+        const n = nextTabGroupNumber++
+        const color = tabGroupColors[(n - 1) % tabGroupColors.length]
+        const id = "group-" + Date.now().toString(36) + "-" + n
+        for (const t of members) {
+            t.tabGroupId = id
+            t.tabGroupName = "Grupo " + n
+            t.tabGroupColor = color
+            t.tabGroupCollapsed = false
+        }
+        clearTabSelection()
+        syncGroups()
+    }
+    function ungroupTabs(items) {
+        let changed = false
+        for (const t of items || []) {
+            if (t && (t.tabGroupId !== "" || t.tabGroupName !== "" || t.tabGroupColor !== "")) {
+                t.tabGroupId = ""
+                t.tabGroupName = ""
+                t.tabGroupColor = ""
+                t.tabGroupCollapsed = false
+                changed = true
+            }
+        }
+        if (changed) Qt.callLater(syncGroups)
+        return changed
+    }
+    function ungroupSelectedTabs() {
+        if (ungroupTabs(selectedTabs)) clearTabSelection()
+    }
+    function ungroupTab(index) { ungroupTabs([tabAt(index)]) }
+    // ---- pastas de abas
+    property var groupInfo: ({})       // id → {name, color, collapsed, count}
+    function groupMembers(id) { return tabItems.filter(t => t && t.tabGroupId === id) }
+    // Mantém os membros de cada grupo juntos (o cabeçalho depende disso) e atualiza o modelo
+    function syncGroups() {
+        const current = currentTab
+        const order = []
+        for (const t of tabItems) {
+            if (order.indexOf(t) >= 0) continue
+            if (t.tabGroupId === "") order.push(t)
+            else order.push(...groupMembers(t.tabGroupId))
+        }
+        if (order.some((t, i) => t !== tabItems[i])) {
+            const now = tabItems.slice()
+            for (let i = 0; i < order.length; i++) {
+                const from = now.indexOf(order[i])
+                if (from === i) continue
+                tabs.move(from, i, 1)
+                now.splice(i, 0, now.splice(from, 1)[0])
+            }
+            tabItems = now
+            if (current) currentIndex = now.indexOf(current)
+        }
+        const info = {}
+        for (let i = 0; i < tabItems.length && i < tabs.count; i++) {
+            const t = tabItems[i]
+            const id = t.tabGroupId
+            tabs.setProperty(i, "group", id)
+            if (id === "") continue
+            if (!info[id]) info[id] = { name: t.tabGroupName, color: t.tabGroupColor, collapsed: t.tabGroupCollapsed, count: 0 }
+            info[id].count++
+        }
+        groupInfo = info
+    }
+    function copyGroup(from, to) {
+        to.tabGroupId = from.tabGroupId
+        to.tabGroupName = from.tabGroupName
+        to.tabGroupColor = from.tabGroupColor
+        to.tabGroupCollapsed = false
+    }
+    // Depois de arrastar: entre duas abas de um grupo, entra nele; longe do próprio grupo, sai
+    function adoptGroup(item) {
+        const i = tabItems.indexOf(item)
+        if (i < 0) return
+        const prev = tabAt(i - 1), next = tabAt(i + 1)
+        const a = prev ? prev.tabGroupId : "", b = next ? next.tabGroupId : ""
+        const g = item.tabGroupId
+        if (a !== "" && a === b) { if (g !== a) { setGroupCollapsed(a, false); copyGroup(prev, item) } }
+        else if (g !== "" && a !== g && b !== g && groupMembers(g).length > 1) ungroupTabs([item])
+        Qt.callLater(syncGroups)
+    }
+    function groupRange(id) {
+        const at = groupMembers(id).map(t => tabItems.indexOf(t))
+        return { first: Math.min(...at), last: Math.max(...at) }
+    }
+    // Aba solta depois de arrastada na própria faixa
+    function releaseTab(from, to, steps) {
+        const item = tabAt(from)
+        if (!item) return
+        const g = item.tabGroupId
+        if (g !== "") {
+            const r = groupRange(g)
+            const fromEdge = (steps < 0 && from === r.first) || (steps > 0 && from === r.last)
+            if (fromEdge || to < r.first || to > r.last) {
+                ungroupTabs([item])
+                // um passo a partir da ponta: só sai do grupo, sem trocar de lugar
+                if (fromEdge && Math.abs(steps) === 1) return
+            }
+        }
+        if (to !== from) reorderTab(from, to)
+    }
+    function setGroupCollapsed(id, collapsed) {
+        const members = groupMembers(id)
+        if (collapsed && members.indexOf(currentTab) >= 0) {
+            // a aba atual não pode ficar escondida: vai para a visível mais próxima
+            const free = t => t.tabGroupId !== id && !t.tabGroupCollapsed
+            const other = tabItems.slice(currentIndex + 1).find(free) || tabItems.slice(0, currentIndex).reverse().find(free)
+            if (other) currentIndex = tabItems.indexOf(other)
+            else if (!newTab("")) return
+        }
+        if (collapsed && members.some(t => t === splitFirstTab || t === splitSecondTab)) closeSplit()
+        for (const t of members) t.tabGroupCollapsed = collapsed
+        clearTabSelection()
+        syncGroups()
+    }
+    function toggleGroup(id) { const g = groupInfo[id]; if (g) setGroupCollapsed(id, !g.collapsed) }
+    function newTabInGroup(id) {
+        const first = groupMembers(id)[0]
+        if (!first) return
+        setGroupCollapsed(id, false)
+        const item = newTab("")
+        if (item) { copyGroup(first, item); syncGroups() }
+    }
+    function suspendGroup(id) {
+        setGroupCollapsed(id, true)
+        Qt.callLater(() => groupMembers(id).forEach(t => t.suspend()))
+    }
+    function closeGroup(id) {
+        const members = groupMembers(id)
+        if (members.length === tabItems.length && !newTab("")) return
+        members.forEach(t => closeTabObject(t))
+    }
+    property string menuGroupId: ""
+    function openGroupMenu(id) { menuGroupId = id; groupMenu.popup() }
+    QQC2.Menu {
+        id: groupMenu
+        QQC2.MenuItem { text: "Nova aba no grupo"; icon.name: "tab-new"; onTriggered: root.newTabInGroup(root.menuGroupId) }
+        QQC2.MenuItem { text: "Renomear…"; icon.name: "edit-rename"; onTriggered: renameGroupDialog.openFor(root.menuGroupId) }
+        QQC2.Menu {
+            title: "Cor"
+            Repeater {
+                model: ["Azul", "Verde", "Amarelo", "Laranja", "Vermelho", "Roxo"]
+                delegate: QQC2.MenuItem {
+                    required property int index
+                    required property string modelData
+                    text: modelData
+                    onTriggered: {
+                        for (const t of root.groupMembers(root.menuGroupId)) t.tabGroupColor = root.tabGroupColors[index]
+                        root.syncGroups()
+                    }
+                }
+            }
+        }
+        QQC2.MenuItem { text: "Recolher e suspender"; icon.name: "media-playback-pause"; onTriggered: root.suspendGroup(root.menuGroupId) }
+        QQC2.MenuSeparator {}
+        QQC2.MenuItem { text: "Desagrupar"; icon.name: "list-remove"; onTriggered: root.ungroupTabs(root.groupMembers(root.menuGroupId)) }
+        QQC2.MenuItem { text: "Fechar grupo"; icon.name: "window-close"; onTriggered: root.closeGroup(root.menuGroupId) }
+    }
+    Kirigami.PromptDialog {
+        id: renameGroupDialog
+        property string groupId: ""
+        title: "Renomear grupo"
+        standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+        function openFor(id) {
+            groupId = id
+            nameField.text = root.groupInfo[id] ? root.groupInfo[id].name : ""
+            open()
+            nameField.forceActiveFocus()
+            nameField.selectAll()
+        }
+        onAccepted: {
+            const name = nameField.text.trim().slice(0, 40)
+            if (!name) return
+            for (const t of root.groupMembers(groupId)) t.tabGroupName = name
+            root.syncGroups()
+        }
+        QQC2.TextField { id: nameField; maximumLength: 40; onAccepted: renameGroupDialog.accept() }
+    }
+
+    function splitSelectedTabs() {
+        const members = selectedTabsInOrder()
+        if (members.length !== 2) return
+        openSplitWithTabs(members[0], members[1])
+        clearTabSelection()
     }
 
     width: Kirigami.Units.gridUnit * 70
@@ -434,13 +722,13 @@ Kirigami.ApplicationWindow {
     function newTab(target, background, incognito) {
         if (incognitoWindow) incognito = true
         if (incognito === true) profiles.incognitoTabAdded()
-        tabs.append({ initialUrl: target ? target.toString() : "", incognito: incognito === true })
+        tabs.append({ initialUrl: target ? target.toString() : "", incognito: incognito === true, group: "" })
         const item = createTabItem(target, incognito)
         const index = tabs.count - 1
         if (!item) { tabs.remove(index); if (incognito === true) profiles.incognitoTabRemoved(); return null }
         if (!background) currentIndex = index
-        if (!target && !background)
-            if (startPage) startPage.focusSearch()   // a página já existe: o foco vai na hora
+        if (!target && !background && item.focusStartSearch)
+            item.focusStartSearch()   // a página da aba já está carregando; o foco vai nela
         return item
     }
 
@@ -485,6 +773,7 @@ Kirigami.ApplicationWindow {
         const item = tabAt(index)
         if (!item) return
         if (tabs.count === 1 && globalX < 0) return       // única aba e sem posição: nada a fazer
+        if (tabs.count > 1) ungroupTabs([item])            // saiu da janela: sai do grupo
         const detached = windows.openForTransfer(tabs.get(index).incognito, globalX, globalY, root.width, root.height)
         if (detached) detached.insertTransferredTab(item, 0)
     }
@@ -503,11 +792,16 @@ Kirigami.ApplicationWindow {
         next.splice(to, 0, next.splice(from, 1)[0])
         tabItems = next
         for (let i = 0; i < tabItems.length; i++) if (tabItems[i] === current) currentIndex = i
+        adoptGroup(next[to])
     }
     function moveTabTo(id, index) {
         for (let from = 0; from < tabs.count; from++) {
             const t = tabAt(from)
             if (!t || t.tabId !== id) continue
+            if (t.tabGroupId !== "") {
+                const r = groupRange(t.tabGroupId)
+                if (index < r.first || index > r.last) ungroupTabs([t])
+            }
             const to = Math.max(0, Math.min(tabs.count - 1, index > from ? index - 1 : index))
             if (to !== from) {
                 tabs.move(from, to, 1)
@@ -516,6 +810,7 @@ Kirigami.ApplicationWindow {
                 tabItems = next
             }
             currentIndex = to
+            adoptGroup(t)
             return
         }
     }
@@ -528,9 +823,10 @@ Kirigami.ApplicationWindow {
         const incognito = item.incognito === true
 
         // Reparenta primeiro: a janela de origem pode fechar quando esta era sua única aba.
+        source.ungroupTabs([item])
         item.hostWindow = root
         item.parent = tabStack
-        tabs.insert(to, { initialUrl: "", incognito: incognito })
+        tabs.insert(to, { initialUrl: "", incognito: incognito, group: "" })
         const next = tabItems.slice()
         next.splice(to, 0, item)
         tabItems = next
@@ -541,6 +837,7 @@ Kirigami.ApplicationWindow {
         source.completeTabTransfer(item)
 
         currentIndex = to
+        adoptGroup(item)
         raiseWindow()
         item.view.forceActiveFocus()
         saveSession()
@@ -580,6 +877,7 @@ Kirigami.ApplicationWindow {
     // 30 s congela antes, quando o computador disputa CPU ou ela come meio núcleo.
     property var lastCurrentTab: null
     onCurrentTabChanged: {
+        if (currentTab && currentTab.tabGroupCollapsed) setGroupCollapsed(currentTab.tabGroupId, false)
         if (lastCurrentTab && lastCurrentTab !== currentTab) lastCurrentTab.lastActive = Date.now()
         if (currentTab) { currentTab.touchUse(Date.now()); currentTab.wake() }
         lastCurrentTab = currentTab
@@ -1203,7 +1501,6 @@ Kirigami.ApplicationWindow {
 
     onCurrentViewChanged: {
         if (devPanel.opened && currentTab) devPanel.attach(currentTab)   // as ferramentas seguem a aba atual
-        if (startPage) startPage.reset()            // a página inicial é uma só: limpa a busca da outra aba
         // Troca de aba: a barra sempre mostra o endereço da aba nova, mesmo se estava com foco
         urlBar.reset()
         // (a barra só enxerga a aba nova no próximo ciclo)
@@ -1295,27 +1592,15 @@ Kirigami.ApplicationWindow {
         enabled: root.webFullScreen && !mediaButton.down
         onActivated: root.currentView.triggerWebAction(WebEngineView.ExitFullScreen)
     }
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.selectedTabs.length > 1 && !root.webFullScreen
+        onActivated: root.clearTabSelection()
+    }
 
     // ---------------------------------------------------------- página
-    // Página inicial: uma só por janela, montada junto com ela e encaixada na aba vazia que
-    // estiver na frente. Abrir aba nova não cria página nenhuma (nada de cartões surgindo).
-    // (criada assim que a janela recebe o store; síncrona: aparece inteira, de uma vez)
-    readonly property var startPage: startLoader.item
-    Loader {
-        id: startLoader
-        active: root.store !== null
-        parent: root.currentTab && root.currentTab.showsStart ? root.currentTab : startPark
-        anchors.fill: parent
-        z: 1
-        visible: parent !== startPark
-        sourceComponent: StartPage {
-            store: root.store
-            incognito: root.currentTab ? root.currentTab.incognito : root.incognitoWindow
-            onOpenRequested: (target) => { if (root.currentTab) root.currentTab.load(target) }
-            onOpenInNewTabRequested: (target) => root.newTab(target, true, root.currentTab ? root.currentTab.incognito : false)
-        }
-    }
-    Item { id: startPark; visible: false }
+    // A página inicial vive dentro de cada BrowserTab (qml/BrowserTab.qml), montada só quando a
+    // aba está visível. No modo dividido cada painel vazio tem a sua, sem depender do foco.
 
     property Kirigami.Page mainPage: Kirigami.Page {
         padding: 0
@@ -1335,6 +1620,17 @@ Kirigami.ApplicationWindow {
                 activeColor: navBar.Kirigami.Theme.backgroundColor
                 audioWaves: !!(root.store && root.store.audioWaves)
                 audioWaveStyle: root.store ? root.store.audioWaveStyle : 0
+                selectedTabs: root.selectedTabs
+                groupInfo: root.groupInfo
+                onGroupToggled: (id) => root.toggleGroup(id)
+                onDragReleased: (from, to, steps) => root.releaseTab(from, to, steps)
+                onGroupMenuRequested: (id) => root.openGroupMenu(id)
+                onTabClicked: (index, modifiers) => root.handleTabClick(index, modifiers)
+                onContextRequested: (index) => root.prepareTabContext(index)
+                onGroupSelectionRequested: root.groupSelectedTabs()
+                onUngroupSelectionRequested: root.ungroupSelectedTabs()
+                onSplitSelectionRequested: root.splitSelectedTabs()
+                onUngroupRequested: (index) => root.ungroupTab(index)
                 onSelected: (index) => root.currentIndex = index
                 onCloseRequested: (index) => root.closeTab(index)
                 onNewTabRequested: root.newTab("")
@@ -1896,6 +2192,17 @@ Kirigami.ApplicationWindow {
                     audioWaves: !!(root.store && root.store.audioWaves)
                     audioWaveStyle: root.store ? root.store.audioWaveStyle : 0
                     onCollapseToggled: if (root.store) root.store.setVerticalTabsCollapsed(!root.store.verticalTabsCollapsed)
+                    selectedTabs: root.selectedTabs
+                    groupInfo: root.groupInfo
+                    onGroupToggled: (id) => root.toggleGroup(id)
+                    onDragReleased: (from, to, steps) => root.releaseTab(from, to, steps)
+                    onGroupMenuRequested: (id) => root.openGroupMenu(id)
+                    onTabClicked: (index, modifiers) => root.handleTabClick(index, modifiers)
+                    onContextRequested: (index) => root.prepareTabContext(index)
+                    onGroupSelectionRequested: root.groupSelectedTabs()
+                    onUngroupSelectionRequested: root.ungroupSelectedTabs()
+                    onSplitSelectionRequested: root.splitSelectedTabs()
+                    onUngroupRequested: (index) => root.ungroupTab(index)
                     onSelected: (index) => root.currentIndex = index
                     onCloseRequested: (index) => root.closeTab(index)
                     onNewTabRequested: root.newTab("")

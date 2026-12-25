@@ -18,6 +18,15 @@ Item {
     property var security
     property var adblock
     property bool incognito: false
+    // Grupo de abas (atribuído por Main.qml ao agrupar; vazio = aba sem grupo)
+    property string tabGroupId: ""
+    property string tabGroupName: ""
+    property string tabGroupColor: ""
+    property bool tabGroupCollapsed: false
+    // "Suspender grupo": tira a página da memória; ela recarrega quando você voltar
+    function suspend() {
+        if (canSleep && !visible) web.lifecycleState = WebEngineView.LifecycleState.Discarded
+    }
     property url initialUrl
     readonly property bool isBlank: !pending && (web.url.toString() === "" || web.url.toString() === "about:blank")
     // Aba restaurada que ainda não carregou: guarda endereço e título até você abri-la
@@ -694,6 +703,8 @@ Item {
         // Diálogo de arquivo da página (upload / salvar). O seletor de upload é limitado às pastas
         // que o renderizador consegue ler (ver UploadPicker); salvar usa o diálogo padrão em Downloads.
         onFileDialogRequested: (request) => {
+            // Sem isto o QtWebEngine abre TAMBÉM o diálogo padrão dele (duas janelas)
+            request.accepted = true
             if (request.mode === FileDialogRequest.FileModeSave)
                 tab.saveFileRequested(request)
             else
@@ -772,9 +783,19 @@ Item {
         }
     }
 
-    // A página inicial é uma só por janela (Main.qml): ela se encaixa na aba vazia que estiver
-    // na frente. Assim, abrir uma aba nova não monta página nenhuma.
+    // Página inicial da aba vazia. Pertence à própria aba (e só é montada quando ela está
+    // visível): assim, no modo dividido, os dois painéis em branco mostram sua própria página
+    // inicial, em vez de só o painel com foco receber a página única da janela.
     readonly property bool showsStart: isBlank && netError === null
+    readonly property var startPage: startLoader.item
+    property bool startFocusPending: false
+    function focusStartSearch() {
+        if (startLoader.item) startLoader.item.focusSearch()
+        else startFocusPending = true
+    }
+    function resetStartPage() {
+        if (startLoader.item) startLoader.item.reset()
+    }
     // Ícone do motor para persistir em favoritos. NUNCA o provedor image://favicon: além de
     // transitório, renderizá-lo toca o WebContents vivo da aba e pode derrubar o app ao fechá-la
     // (SIGSEGV em WebContentsAdapter::icon). Vazio vira o globo de reserva; o updateIcon preenche
@@ -783,6 +804,24 @@ Item {
 
     // As telas abaixo só existem enquanto aparecem (Loader): cada aba não carrega
     // a página inicial, as de erro e a de alerta à toa, o que economiza memória por aba.
+    Loader {
+        id: startLoader
+        anchors.fill: parent
+        z: 1
+        active: tab.showsStart && tab.visible && !!tab.store
+        sourceComponent: Component {
+            StartPage {
+                store: tab.store
+                incognito: tab.incognito
+                onOpenRequested: (target) => tab.load(target)
+                onOpenInNewTabRequested: (target) => tab.openInNewTabRequested(target)
+            }
+        }
+        onLoaded: if (tab.startFocusPending && item) {
+            tab.startFocusPending = false
+            item.focusSearch()
+        }
+    }
 
     // ------------------------------------------------- tela: erro de rede
     Loader {

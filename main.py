@@ -6136,10 +6136,14 @@ class Windows(QObject):
         return w or self.first()
 
     # ---- sessão
-    @Slot(QObject, "QVariantList", int, "QVariantList")
-    def update(self, win, urls, current, titles):
-        pairs = [(u, t if isinstance(t, str) else "") for u, t in zip(urls, list(titles) + [""] * len(urls)) if u]
-        snap = {"urls": [u for u, _ in pairs], "titles": [t[:300] for _, t in pairs],
+    @Slot(QObject, "QVariantList", int, "QVariantList", "QVariantList")
+    def update(self, win, urls, current, titles, groups):
+        titles = list(titles) + [""] * len(urls)
+        groups = list(groups) + [None] * len(urls)
+        rows = [(u, t if isinstance(t, str) else "", g if isinstance(g, dict) else None)
+                for u, t, g in zip(urls, titles, groups) if u]
+        snap = {"urls": [u for u, _, _ in rows], "titles": [t[:300] for _, t, _ in rows],
+                "groups": [g for _, _, g in rows],
                 "current": current, "activity": self._activity_of.get(win, "")}
         # A janela manda o estado a cada 3 s; só grava quando algo mudou (num HD, cada gravação
         # é um acesso ao disco; parado, o arquivo não era tocado de verdade 28 mil vezes por dia)
@@ -6155,9 +6159,11 @@ class Windows(QObject):
         if win is None:
             return
         titles = w.get("titles") if isinstance(w.get("titles"), list) else []
+        groups = w.get("groups") if isinstance(w.get("groups"), list) else []
         QMetaObject.invokeMethod(win, "restoreTabs", Q_ARG("QVariant", w["urls"]),
                                  Q_ARG("QVariant", w.get("current", 0)),
-                                 Q_ARG("QVariant", [t if isinstance(t, str) else "" for t in titles]))
+                                 Q_ARG("QVariant", [t if isinstance(t, str) else "" for t in titles]),
+                                 Q_ARG("QVariant", [g if isinstance(g, dict) else None for g in groups]))
 
     def _current_activity(self):
         return self._plasma.activity if self._plasma is not None else ""
@@ -6707,6 +6713,43 @@ def hw_video_decode_enabled():
 
 
 # ----------------------------------------------------------------- main
+def kde_setting(filename, group, key):
+    """Lê uma chave dos arquivos de configuração do KDE (o do usuário vence o kdedefaults)."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    for path in (base / filename, base / "kdedefaults" / filename):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        current = ""
+        for line in lines:
+            line = line.strip()
+            if line.startswith("["):
+                current = line
+            elif current == f"[{group}]":
+                name, sep, value = line.partition("=")
+                if sep and name.strip() == key:
+                    return value.strip()
+    return ""
+
+
+def themed_icon_file():
+    """Arte do ícone conforme o tema do sistema.
+
+    Oxygen é tema de ícones; Air é tema do Plasma (não existe como tema de ícones), por isso
+    as duas configurações são consultadas. Qualquer outro tema usa o SVG, que segue o acento."""
+    icons = BASE_DIR / "icons"
+    icon_theme = QIcon.themeName().lower()
+    plasma_theme = kde_setting("plasmarc", "Theme", "name").lower()
+    if icon_theme.startswith("oxygen"):
+        art = icons / "oxygen" / "konstela.png"
+    elif plasma_theme.startswith(("air", "oxygen")):
+        art = icons / "air" / "konstela.png"
+    else:
+        art = icons / "konstela.svg"
+    return art if art.is_file() else icons / "konstela.svg"
+
+
 def main():
     # PRIMEIRA ação: no modo isolado, drena e FECHA o fd herdado com a chave do cofre e remove a env
     # KONSTELA_SECRET_FD — antes de o motor web iniciar qualquer processo auxiliar que pudesse herdar
@@ -6740,7 +6783,7 @@ def main():
     # ícones pode não vir definido; sem isto a interface ficaria sem ícones. Fora da sandbox o
     # plasma-integration já define o tema, então só completamos quando está vazio.
     if not QIcon.themeName():
-        QIcon.setThemeName("breeze")
+        QIcon.setThemeName(kde_setting("kdeglobals", "Icons", "Theme") or "breeze")
     QIcon.setFallbackThemeName("breeze")
     # Menus do motor web (botão direito nas páginas) e diálogos do Qt no idioma do sistema
     translations = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
@@ -6760,10 +6803,10 @@ def main():
     # pequeno, que o Plasma amplia → pixela na barra de tarefas. Então renderizamos o SVG em vários
     # tamanhos, dando buffers nítidos até painéis grandes/HiDPI. (O ícone do lançador no .desktop
     # continua sendo recolorido para o acento pelo KIconLoader; aqui o importante é a nitidez.)
-    _svg_icon = str(BASE_DIR / "icons" / "konstela.svg")
+    _icon_file = str(themed_icon_file())
     win_icon = QIcon()
     for _sz in (16, 22, 24, 32, 48, 64, 96, 128, 256, 512):
-        win_icon.addFile(_svg_icon, QSize(_sz, _sz))
+        win_icon.addFile(_icon_file, QSize(_sz, _sz))
     if win_icon.isNull():
         win_icon = QIcon.fromTheme(APP_ID)
     app.setWindowIcon(win_icon)

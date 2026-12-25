@@ -30,32 +30,62 @@ else
 fi
 say() { printf '%s==>%s %s\n' "$C_BLUE" "$C_OFF" "$*"; }
 warn() { printf '%swarning:%s %s\n' "$C_YELLOW" "$C_OFF" "$*" >&2; }
-die() { printf '%serror:%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 1; }
+die() {
+  printf '%serror:%s %s\n' "$C_RED" "$C_OFF" "$*" >&2
+  exit 1
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --ref) [ $# -ge 2 ] || die "--ref needs a value"; REF="$2"; shift 2 ;;
-    --uninstall) ACTION="uninstall"; shift ;;
-    --help|-h) sed -n '3,20p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) die "unknown option: $1 (see --help)" ;;
+  --ref)
+    [ $# -ge 2 ] || die "--ref needs a value"
+    REF="$2"
+    shift 2
+    ;;
+  --uninstall)
+    ACTION="uninstall"
+    shift
+    ;;
+  --help | -h)
+    sed -n '3,20p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  *) die "unknown option: $1 (see --help)" ;;
   esac
 done
 
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 DIR="$DATA/konstela-app"
 APPS="$DATA/applications"
-ICONS="$DATA/icons/hicolor/scalable/apps"
+ICONS_ROOT="$DATA/icons"
+ICON_HICOLOR="$ICONS_ROOT/hicolor/scalable/apps"
+ICON_BREEZE="$ICONS_ROOT/breeze/apps/48"
+ICON_BREEZE_DARK="$ICONS_ROOT/breeze-dark/apps/48"
+ICON_OXYGEN="$ICONS_ROOT/oxygen/256x256/apps"
+ICON_AIR="$ICONS_ROOT/air/scalable/apps"
 BIN="$HOME/.local/bin"
 RUNNERS="$DATA/krunner/dbusplugins"
 SERVICES="$DATA/dbus-1/services"
 
+install_icon() {
+  local src="$1" dst="$2"
+  if [ -f "$src" ]; then
+    install -Dm644 "$src" "$dst"
+  fi
+}
+
 refresh_caches() {
   command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" 2>/dev/null || true
   # Icon theme cache: without this the launcher may keep showing a previously cached icon
-  # even after the SVG changed (-t: no index.theme needed; -f: force; touch bumps the mtime
+  # even after the SVG/PNG changed (-t: no index.theme needed; -f: force; touch bumps the mtime
   # so KDE/GTK notice the change).
-  touch "$DATA/icons/hicolor" 2>/dev/null || true
-  command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -f -t "$DATA/icons/hicolor" 2>/dev/null || true
+  for theme_dir in hicolor breeze breeze-dark oxygen; do
+    if [ -d "$ICONS_ROOT/$theme_dir" ]; then
+      touch "$ICONS_ROOT/$theme_dir" 2>/dev/null || true
+      # cache só no hicolor: nas pastas parciais dos outros temas ele poderia ficar desatualizado
+      [ "$theme_dir" = hicolor ] && command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -f -t "$ICONS_ROOT/$theme_dir" 2>/dev/null || true
+    fi
+  done
   command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
   # KRunner reads its plugins when it starts: restart it so it sees the change
   command -v kquitapp6 >/dev/null && kquitapp6 krunner >/dev/null 2>&1 || true
@@ -64,8 +94,14 @@ refresh_caches() {
 if [ "$ACTION" = "uninstall" ]; then
   say "Removing Konstela from $DIR"
   rm -rf "$DIR" "$DIR.novo"
-  rm -f "$APPS/konstela.desktop" "$APPS/konstela-no-sandbox.desktop" "$ICONS/konstela.svg" "$RUNNERS/konstela.desktop" \
-        "$SERVICES/org.kde.konstela.krunner.service"
+  rm -f "$APPS/konstela.desktop" "$APPS/konstela-no-sandbox.desktop" \
+    "$ICON_HICOLOR/konstela.svg" \
+    "$ICON_BREEZE/konstela.svg" \
+    "$ICON_BREEZE_DARK/konstela.svg" \
+    "$ICON_OXYGEN/konstela.png" "$ICON_OXYGEN/konstela.svg" \
+    "$ICON_AIR/konstela.svg" "$ICON_AIR/konstela.png" \
+    "$RUNNERS/konstela.desktop" \
+    "$SERVICES/org.kde.konstela.krunner.service"
   if [ -f "$BIN/konstela" ] && grep -q "Konstela" "$BIN/konstela"; then rm -f "$BIN/konstela"; fi
   refresh_caches
   say "Done. Your data (bookmarks, history, passwords, settings) is still in $DATA/konstela."
@@ -140,7 +176,7 @@ fi
 check_deps
 
 # ---------------------------------------------------------------- install
-mkdir -p "$APPS" "$ICONS" "$BIN" "$RUNNERS" "$SERVICES"
+mkdir -p "$APPS" "$BIN" "$RUNNERS" "$SERVICES"
 if [ "$SRC" != "$DIR" ]; then
   rm -rf "$DIR.novo"
   mkdir -p "$DIR.novo"
@@ -150,7 +186,7 @@ if [ "$SRC" != "$DIR" ]; then
   find "$DIR.novo" -name __pycache__ -type d -prune -exec rm -rf {} +
   # A local source folder (e.g. in Downloads) is hidden inside the sandbox: a site that took
   # over the browser could not change the code used by the next installation
-  if [ "$LOCAL_SOURCE" -eq 1 ]; then printf '%s\n' "$SRC" > "$DIR.novo/sandbox-mask"; fi
+  if [ "$LOCAL_SOURCE" -eq 1 ]; then printf '%s\n' "$SRC" >"$DIR.novo/sandbox-mask"; fi
   chmod -R go-w "$DIR.novo"
   rm -rf "$DIR"
   mv "$DIR.novo" "$DIR"
@@ -159,7 +195,7 @@ fi
 # Supervisor de lançamento: roda o navegador (isolado ou não, conforme a preferência decidida
 # pelo sandbox.py). Se ele sair pedindo troca de modo de isolamento (código 97), reabre — é o
 # "fecha e abre de novo" ao ligar/desligar o isolamento nas configurações de Segurança.
-cat > "$DIR/launch.sh" <<SCRIPT
+cat >"$DIR/launch.sh" <<SCRIPT
 #!/bin/sh
 # Konstela launcher/supervisor (created by install.sh)
 /usr/bin/python3 -I "$DIR/sandbox.py" "\$@"
@@ -173,11 +209,30 @@ SCRIPT
 chmod +x "$DIR/launch.sh"
 
 # Ícone único: o lançador decide o modo pela preferência; o .desktop chama o supervisor
-sed "s|@DIR@|$DIR|g" "$DIR/konstela.desktop" > "$APPS/konstela.desktop"
-cp "$DIR/icons/konstela.svg" "$ICONS/konstela.svg"
-rm -f "$APPS/navegador-kde.desktop" "$APPS/konstela-no-sandbox.desktop"   # tira o ícone antigo "sem isolamento"
+sed "s|@DIR@|$DIR|g" "$DIR/konstela.desktop" >"$APPS/konstela.desktop"
 
-cat > "$BIN/konstela" <<SCRIPT
+# 1. Fallback universal (hicolor)
+if [ -f "$DIR/icons/hicolor/konstela.svg" ]; then
+  install_icon "$DIR/icons/hicolor/konstela.svg" "$ICON_HICOLOR/konstela.svg"
+else
+  install_icon "$DIR/icons/konstela.svg" "$ICON_HICOLOR/konstela.svg"
+fi
+
+# 2. Breeze e Breeze Dark
+install_icon "$DIR/icons/breeze/konstela.svg" "$ICON_BREEZE/konstela.svg"
+install_icon "$DIR/icons/breeze/konstela.svg" "$ICON_BREEZE_DARK/konstela.svg"
+
+# 3. Oxygen (.png ou .svg)
+install_icon "$DIR/icons/oxygen/konstela.png" "$ICON_OXYGEN/konstela.png"
+install_icon "$DIR/icons/oxygen/konstela.svg" "$ICON_OXYGEN/konstela.svg"
+
+# Air é tema do Plasma, não de ícones: nada a instalar (o main.py escolhe a arte na janela).
+# Remove o que versões anteriores deste script possam ter deixado.
+rm -f "$ICON_AIR/konstela.svg" "$ICON_AIR/konstela.png"
+
+rm -f "$APPS/navegador-kde.desktop" "$APPS/konstela-no-sandbox.desktop" # tira o ícone antigo "sem isolamento"
+
+cat >"$BIN/konstela" <<SCRIPT
 #!/bin/sh
 # Konstela (created by install.sh)
 # runs sandboxed (bubblewrap) by default; toggle it in Settings → Security,
@@ -187,8 +242,8 @@ SCRIPT
 chmod +x "$BIN/konstela"
 
 # KRunner plugin (small process started by D-Bus when KRunner needs it)
-sed "s|@DIR@|$DIR|g" "$DIR/krunner/konstela-krunner.desktop" > "$RUNNERS/konstela.desktop"
-sed "s|@DIR@|$DIR|g" "$DIR/krunner/org.kde.konstela.krunner.service" > "$SERVICES/org.kde.konstela.krunner.service"
+sed "s|@DIR@|$DIR|g" "$DIR/krunner/konstela-krunner.desktop" >"$RUNNERS/konstela.desktop"
+sed "s|@DIR@|$DIR|g" "$DIR/krunner/org.kde.konstela.krunner.service" >"$SERVICES/org.kde.konstela.krunner.service"
 
 refresh_caches
 
