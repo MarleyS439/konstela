@@ -36,6 +36,9 @@ jobs:
       - name: Resumed downloads (preserve, Range resume, pause, cancel)
         run: python -I tests/test_download_resume.py
 
+      - name: Open folder actions (FileManager1 ShowFolders)
+        run: python -I tests/test_open_folder.py
+
       - name: QML syntax
         run: |
           lint=$(command -v qmllint6 || command -v qmllint || ls /usr/lib/qt6/bin/qmllint)
