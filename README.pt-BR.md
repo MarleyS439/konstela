@@ -67,6 +67,7 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
    * Decodificação de vídeo pela placa de vídeo (VA-API) pelo Qt WebEngine, e a opção de **vídeo mais leve no YouTube**: sem AV1 e, se a placa de vídeo não decodificar VP9 (o próprio motor informa), H.264, o formato mais leve para o processador.
 6. **Abas e janelas**
    * Arraste abas entre janelas, ou para fora da janela para abrir uma nova.
+   * **Visualização dividida** lado a lado ou empilhada (Ctrl+Shift+D ou menu do botão direito da aba), com divisória arrastável, controles de trocar/orientação/fechar e duplo clique para centralizar; **Ctrl+1..9** troca de aba e **Ctrl+N** abre uma nova janela.
    * Reabrir abas fechadas, sites fixados e mais visitados na página inicial, buscadores com atalhos.
    * Modo escuro nos sites, código QR da página, extensões e ferramentas de desenvolvedor.
    * **Menu do botão direito** para links, imagens, texto e páginas (compartilhar, código QR, salvar como MHTML, imprimir pelo Plasma, código-fonte, inspecionar), com os atalhos de teclado em todos os menus.

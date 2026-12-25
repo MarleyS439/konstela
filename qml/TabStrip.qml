@@ -24,6 +24,7 @@ Rectangle {
     signal closeRequested(int index)
     signal newTabRequested()
     signal detachRequested(int index, real globalX, real globalY)
+    signal splitRequested(int index)
     signal moveRequested(int from, int to)
     // Arrastar entre janelas (arrastar-e-soltar do sistema: no Wayland é o único jeito de saber
     // em que janela a aba caiu). Main.qml registra o arrasto e decide o que fazer ao soltar.
@@ -299,6 +300,11 @@ Rectangle {
                         icon.name: "window-new"
                         enabled: list.count > 1
                         onTriggered: strip.detachRequested(tabItem.index, -1, -1)
+                    }
+                    QQC2.MenuItem {
+                        text: "Abrir lado a lado"
+                        icon.name: "view-split-left-right"
+                        onTriggered: strip.splitRequested(tabItem.index)
                     }
                     QQC2.MenuItem {
                         text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"

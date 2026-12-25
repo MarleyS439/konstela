@@ -29,6 +29,7 @@ Rectangle {
     signal closeRequested(int index)
     signal newTabRequested()
     signal detachRequested(int index, real globalX, real globalY)
+    signal splitRequested(int index)
     signal moveRequested(int from, int to)
     signal collapseToggled()
 
@@ -151,6 +152,10 @@ Rectangle {
                         text: "Mover para nova janela"; icon.name: "window-new"
                         enabled: list.count > 1
                         onTriggered: strip.detachRequested(tabItem.index, -1, -1)
+                    }
+                    QQC2.MenuItem {
+                        text: "Abrir lado a lado"; icon.name: "view-split-left-right"
+                        onTriggered: strip.splitRequested(tabItem.index)
                     }
                     QQC2.MenuItem {
                         text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"

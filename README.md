@@ -67,6 +67,7 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
    * Hardware video decoding (VA-API) through Qt WebEngine, and an option for **lighter YouTube video**: no AV1 and, when the GPU does not decode VP9 (the engine says so), H.264, the cheapest format for the processor.
 6. **Tabs and windows**
    * Drag tabs between windows, or out of the window to open a new one.
+   * **Split view** side by side or stacked (Ctrl+Shift+D or the tab's right-click menu), with a draggable divider, swap/orientation/close controls and double-click to reset; **Ctrl+1..9** switches tabs and **Ctrl+N** opens a new window.
    * Reopen closed tabs, pinned sites and most visited sites on the start page, search engines with shortcuts.
    * Dark mode for sites, page QR code, browser extensions and developer tools.
    * **Right-click menu** for links, images, text and pages (share, QR code, save as MHTML, print through Plasma, page source, inspect), with keyboard shortcuts shown in every menu.
