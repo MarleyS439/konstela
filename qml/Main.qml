@@ -163,6 +163,19 @@ Kirigami.ApplicationWindow {
     // Downloads anônimos só aparecem em janelas que têm abas anônimas
     readonly property var downloads: hasIncognitoTabs || incognitoWindow ? profiles.downloads
         : profiles.downloads.filter(d => !profiles.privateDownloads.includes(d))
+    readonly property int activeDownloadCount: downloads.filter(d => d.state === WebEngineDownloadRequest.DownloadInProgress).length
+                                               + (profiles.downloadResume ? profiles.downloadResume.activeCount : 0)
+    readonly property real runningReceived: profiles.activeReceived
+                                            + (profiles.downloadResume ? profiles.downloadResume.activeReceived : 0)
+    readonly property real runningSpeed: profiles.totalSpeed
+                                         + (profiles.downloadResume ? profiles.downloadResume.totalSpeed : 0)
+    readonly property real runningTotal: {
+        const a = profiles.activeDownloads.length > 0
+        const b = profiles.downloadResume && profiles.downloadResume.activeCount > 0
+        if (a && profiles.activeTotal <= 0) return 0
+        if (b && profiles.downloadResume.activeTotal <= 0) return 0
+        return (a ? profiles.activeTotal : 0) + (b ? profiles.downloadResume.activeTotal : 0)
+    }
     property var pendingPermissions: []
     property var pendingLogin: null          // {host, user, password, update}
     property var closedUrls: []
@@ -289,6 +302,16 @@ Kirigami.ApplicationWindow {
                 root.showPassiveNotification("Download concluído: " + T.plain(download.downloadFileName),
                                              "long", "Abrir pasta",
                                              () => root.store.openFolder(download.downloadDirectory))
+        }
+    }
+    // Downloads retomados após reiniciar (DownloadResume)
+    Connections {
+        target: root.profiles.downloadResume
+        function onFinished(name, path) {
+            if (!root.active) return
+            root.showPassiveNotification("Download concluído: " + T.plain(name),
+                                         "long", "Abrir pasta",
+                                         () => root.store.openFolder(path.substring(0, path.lastIndexOf("/"))))
         }
     }
 
@@ -1342,7 +1365,7 @@ Kirigami.ApplicationWindow {
 
                     NavButton {
                         id: sidebarButton
-                        readonly property int activeDownloads: root.downloads.filter(d => d.state === WebEngineDownloadRequest.DownloadInProgress).length
+                        readonly property int activeDownloads: root.activeDownloadCount
                         icon.name: root.sidebarVisible ? "sidebar-collapse-left" : "sidebar-expand-left"
                         checkable: true
                         checked: root.sidebarVisible
@@ -1351,11 +1374,11 @@ Kirigami.ApplicationWindow {
                                                                                 : root.sidebarVisible = !root.sidebarVisible
                         tip: activeDownloads > 0
                              ? (activeDownloads === 1 ? "Baixando 1 arquivo" : "Baixando " + activeDownloads + " arquivos") + "\n"
-                               + root.formatBytes(root.profiles.activeReceived)
-                               + (root.profiles.activeTotal > 0 ? " de " + root.formatBytes(root.profiles.activeTotal) : "")
-                               + (root.profiles.totalSpeed > 0 ? " · " + root.formatBytes(root.profiles.totalSpeed) + "/s" : "")
-                               + (root.profiles.activeTotal > 0 && root.profiles.totalSpeed > 0
-                                  ? " · " + root.formatEta((root.profiles.activeTotal - root.profiles.activeReceived) / root.profiles.totalSpeed).trim() + " restantes" : "")
+                               + root.formatBytes(root.runningReceived)
+                               + (root.runningTotal > 0 ? " de " + root.formatBytes(root.runningTotal) : "")
+                               + (root.runningSpeed > 0 ? " · " + root.formatBytes(root.runningSpeed) + "/s" : "")
+                               + (root.runningTotal > 0 && root.runningSpeed > 0
+                                  ? " · " + root.formatEta((root.runningTotal - root.runningReceived) / root.runningSpeed).trim() + " restantes" : "")
                              : "Favoritos, histórico, downloads, senhas e mais (Ctrl+Shift+O)"
                         // Progresso total dos downloads, numa barra fina na base do botão
                         Rectangle {
@@ -1371,8 +1394,8 @@ Kirigami.ApplicationWindow {
                                 height: parent.height
                                 radius: parent.radius
                                 color: Kirigami.Theme.highlightColor
-                                width: root.profiles.activeTotal > 0
-                                       ? parent.width * Math.min(1, root.profiles.activeReceived / root.profiles.activeTotal) : parent.width
+                                width: root.runningTotal > 0
+                                       ? parent.width * Math.min(1, root.runningReceived / root.runningTotal) : parent.width
                                 Behavior on width { NumberAnimation { duration: 400 } }
                             }
                         }
@@ -1545,15 +1568,15 @@ Kirigami.ApplicationWindow {
                     }
                     DownloadButton {
                         id: downloadButton
-                        count: root.downloads.filter(d => d.state === WebEngineDownloadRequest.DownloadInProgress).length
-                        progress: root.profiles.activeTotal > 0
-                                  ? Math.min(1, root.profiles.activeReceived / root.profiles.activeTotal) : 0
+                        count: root.activeDownloadCount
+                        progress: root.runningTotal > 0
+                                  ? Math.min(1, root.runningReceived / root.runningTotal) : 0
                         tip: (count === 1 ? "Baixando 1 arquivo" : "Baixando " + count + " arquivos") + "\n"
-                             + root.formatBytes(root.profiles.activeReceived)
-                             + (root.profiles.activeTotal > 0 ? " de " + root.formatBytes(root.profiles.activeTotal) : "")
-                             + (root.profiles.totalSpeed > 0 ? " · " + root.formatBytes(root.profiles.totalSpeed) + "/s" : "")
-                             + (root.profiles.activeTotal > 0 && root.profiles.totalSpeed > 0
-                                ? " · " + root.formatEta((root.profiles.activeTotal - root.profiles.activeReceived) / root.profiles.totalSpeed).trim() + " restantes" : "")
+                             + root.formatBytes(root.runningReceived)
+                             + (root.runningTotal > 0 ? " de " + root.formatBytes(root.runningTotal) : "")
+                             + (root.runningSpeed > 0 ? " · " + root.formatBytes(root.runningSpeed) + "/s" : "")
+                             + (root.runningTotal > 0 && root.runningSpeed > 0
+                                ? " · " + root.formatEta((root.runningTotal - root.runningReceived) / root.runningSpeed).trim() + " restantes" : "")
                         onOpenRequested: root.showSidebar("downloads")   // alterna: reabrir fecha
                     }
                     NavButton {

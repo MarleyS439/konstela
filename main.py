@@ -47,7 +47,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.33"
+APP_VERSION = "1.0.34"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -5153,6 +5153,38 @@ class Plasma(QObject):
         if d is not None:
             QMetaObject.invokeMethod(d, "resume")
 
+    @Slot(QObject)
+    def preserveDownload(self, download):
+        """Ao fechar o Konstela, pausa o job do Plasma sem tratá-lo como falha/cancelamento:
+        o download foi guardado e volta na lista de downloads na próxima abertura."""
+        key = id(download)
+        job = self._jobs.pop(key, None)
+        if job is None:
+            return
+        if job.get("path"):
+            self._by_path.pop(job["path"], None)
+            if not job.get("done"):
+                job["done"] = True
+                self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "update", "(a{sv})",
+                                 [{"infoMessage": ("s", "Pausado para continuar no Konstela"),
+                                   "suspended": ("b", True), "speed": ("t", 0)}])
+                self._send_typed(self.JOB_SERVICE, job["path"], "org.kde.JobViewV3", "terminate",
+                                 "(usa{sv})", [0, "", {}])
+        if not any(not j["done"] for j in self._jobs.values()):
+            self._poll.stop()
+            self._update_launcher()
+
+    @Slot(str, str)
+    def resumedCompleted(self, path, url):
+        """Download retomado pelo DownloadResume terminou: mesmos efeitos de um concluído normal."""
+        if not path or not os.path.isfile(path):
+            return
+        self._mark_origin(path, QUrl(url))
+        if self._store.plasmaPref("recentDownloads"):
+            self._send_typed(self.AM, "/ActivityManager/Resources", "org.kde.ActivityManager.Resources",
+                             "RegisterResourceEvent", "(susu)",
+                             [APP_ID, 0, QUrl.fromLocalFile(path).toString(), 0])
+
     def _forget(self, key):
         job = self._jobs.pop(key, None)
         if job and job["path"]:
@@ -5308,6 +5340,626 @@ class Plasma(QObject):
 def T_plain(text):
     """Texto para mostrar fora do navegador: sem caracteres de controle nem de disfarce."""
     return _NAME_SNEAKY.sub("", str(text or "")).strip()
+
+
+class DownloadResume(QObject):
+    """Downloads pausados/em andamento preservados entre execuções.
+
+    O QtWebEngine cancela o pedido e apaga o `.download` parcial quando o perfil termina no
+    fechamento. Aqui o parcial é guardado em ~/.local/share/konstela/pending-downloads e, na
+    próxima abertura, aparece no painel lateral; "Continuar" retoma do ponto salvo com um
+    pedido HTTP Range próprio (QNetworkAccessManager) e, ao concluir, entrega o arquivo na
+    pasta original e registra no histórico normal."""
+
+    changed = Signal()
+    finished = Signal(str, str)             # nome final, caminho final
+
+    _ID = re.compile(r"^[0-9a-f]{16}$")
+    _CONTENT_RANGE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
+
+    def __init__(self, data_dir, store, profile=None, plasma=None, profiles=None, download_root=None):
+        super().__init__()
+        self._store = store
+        self._profile = profile
+        self._plasma = plasma
+        self._profiles = profiles
+        self._root = Path(download_root) if download_root else \
+            Path(QStandardPaths.writableLocation(QStandardPaths.DownloadLocation))
+        self._dir = Path(data_dir) / "pending-downloads"
+        self._file = Path(data_dir) / "pending-downloads.json"
+        self._entries = []
+        self._active = {}                    # id → {reply, file, offset, speed, …}
+        self._jar = QNetworkCookieJar()
+        self._nam = QNetworkAccessManager(self)
+        self._nam.setCookieJar(self._jar)
+        if profile is not None:
+            try:
+                cs = profile.cookieStore()
+                cs.cookieAdded.connect(self._cookie_added)
+                cs.cookieRemoved.connect(self._cookie_removed)
+                cs.loadAllCookies()
+            except Exception:                # noqa: BLE001  (sem perfil: só usa sem cookies)
+                pass
+        self._notify = QTimer(self, singleShot=True, interval=150)
+        self._notify.timeout.connect(self._emit_progress)
+        self._load()
+
+    # ---- cookies do perfil normal, para retomar sessões autenticadas
+    def _cookie_added(self, cookie):
+        try:
+            self._jar.insertCookie(cookie)
+        except Exception:                    # noqa: BLE001
+            pass
+
+    def _cookie_removed(self, cookie):
+        try:
+            self._jar.deleteCookie(cookie)
+        except Exception:                    # noqa: BLE001
+            pass
+
+    # ---- estado visível ao QML
+    @Property("QVariantList", notify=changed)
+    def downloads(self):
+        out = []
+        for e in self._entries:
+            part = self._part(e["id"])
+            try:
+                size = part.stat().st_size
+            except OSError:
+                size = 0
+            a = self._active.get(e["id"])
+            out.append({
+                "id": e["id"], "url": e["url"], "dir": e["dir"], "name": e["name"],
+                "total": int(e["total"]), "received": int(size), "started": int(e["started"]),
+                "state": e["state"], "error": e.get("error", ""),
+                "speed": float(a.get("speed", 0.0)) if a else 0.0,
+            })
+        return out
+
+    @Property(int, notify=changed)
+    def activeCount(self):
+        return sum(1 for e in self._entries if e["state"] == "downloading")
+
+    @Property(float, notify=changed)
+    def activeReceived(self):
+        total = 0
+        for e in self._entries:
+            if e["state"] == "downloading":
+                try:
+                    total += self._part(e["id"]).stat().st_size
+                except OSError:
+                    pass
+        return float(total)
+
+    @Property(float, notify=changed)
+    def activeTotal(self):
+        ents = [e for e in self._entries if e["state"] == "downloading"]
+        if not ents or any(e["total"] <= 0 for e in ents):
+            return 0.0
+        return float(sum(e["total"] for e in ents))
+
+    @Property(float, notify=changed)
+    def totalSpeed(self):
+        return float(sum(a.get("speed", 0.0) for a in self._active.values()))
+
+    # ---- armazenamento dos parciais
+    def _part(self, eid):
+        return self._dir / (eid + ".part")
+
+    def _find(self, eid):
+        for e in self._entries:
+            if e["id"] == eid:
+                return e
+        return None
+
+    def _clean_target(self, folder, name):
+        if not isinstance(folder, str) or not isinstance(name, str) or not folder or not name:
+            return None, None
+        safe = safe_download_name(name)
+        if safe["traversal"] or safe["changed"] or not safe["name"]:
+            return None, None
+        if "/" in name or "\\" in name or "\x00" in name:
+            return None, None
+        base = os.path.realpath(str(self._root))
+        try:
+            d = os.path.realpath(folder)
+            if os.path.commonpath([base, d]) != base or not os.path.isdir(d):
+                return None, None
+        except (ValueError, OSError):
+            return None, None
+        return d, safe["name"]
+
+    def _load(self):
+        try:
+            data = json.loads(self._file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = []
+        entries = []
+        seen = set()
+        for raw in data if isinstance(data, list) else []:
+            if not isinstance(raw, dict):
+                continue
+            eid = str(raw.get("id") or "")
+            if not self._ID.match(eid) or eid in seen:
+                continue
+            url = str(raw.get("url") or "")
+            if not url.startswith(("http://", "https://")) or len(url) > 4096:
+                continue
+            folder, name = self._clean_target(raw.get("dir"), raw.get("name"))
+            if not folder:
+                continue
+            part = self._part(eid)
+            if not part.is_file():
+                continue
+            try:
+                total = max(0, int(raw.get("total") or 0))
+                started = int(raw.get("started") or time.time())
+            except (TypeError, ValueError):
+                continue
+            seen.add(eid)
+            entries.append({"id": eid, "url": url, "dir": folder, "name": name,
+                            "total": total, "started": started, "state": "paused", "error": ""})
+        self._entries = entries
+        # Parciais órfãos (entrada apagada/ inválida) não ficam ocupando disco.
+        try:
+            for p in self._dir.iterdir():
+                if p.is_file() and p.name.endswith(".part") and p.name[:-5] not in seen:
+                    p.unlink()
+        except OSError:
+            pass
+
+    def _save(self):
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(self._dir, 0o700)
+            data = [{"id": e["id"], "url": e["url"], "dir": e["dir"], "name": e["name"],
+                     "total": int(e["total"]), "started": int(e["started"])} for e in self._entries]
+            write_private(self._file, json.dumps(data, ensure_ascii=False, indent=1))
+        except OSError:
+            pass
+
+    def _touch(self, immediate=False):
+        if immediate:
+            self._notify.stop()
+            self.changed.emit()
+        elif not self._notify.isActive():
+            self._notify.start()
+
+    def _emit_progress(self):
+        self.changed.emit()
+
+    # ---- entrada/saída do aplicativo
+    @Slot(QObject, result=bool)
+    def preserve(self, download):
+        """Guarda o parcial e os dados de um QWebEngineDownloadRequest ainda não concluído."""
+        if download is None:
+            return False
+        try:
+            st = download.property("state")
+            st = int(st.value if hasattr(st, "value") else st)
+            if st not in (0, 1):             # Requested / InProgress
+                return False
+            u = download.property("url")
+            url = u.toString() if hasattr(u, "toString") else str(u)
+            if not url.startswith(("http://", "https://")) or len(url) > 4096:
+                return False
+            folder = str(download.property("downloadDirectory") or "")
+            raw_name = str(download.property("downloadFileName") or "")
+            total = max(0, int(download.property("totalBytes") or 0))
+            received = max(0, int(download.property("receivedBytes") or 0))
+        except (RuntimeError, TypeError, ValueError):
+            return False
+        folder, name = self._clean_target(folder, raw_name)
+        if not folder:
+            return False
+        src = os.path.join(folder, name + ".download")
+        if not os.path.isfile(src) and received > 0:
+            return False
+        eid = secrets.token_hex(8)
+        while self._find(eid):
+            eid = secrets.token_hex(8)
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(self._dir, 0o700)
+        except OSError:
+            return False
+        dst = self._part(eid)
+        try:
+            if os.path.isfile(src):
+                try:
+                    os.link(src, dst)        # instantâneo e sobrevive ao unlink do Qt no fechamento
+                except OSError:
+                    shutil.copyfile(src, dst)
+                    os.chmod(dst, 0o600)
+            else:
+                with open(dst, "wb"):
+                    pass
+                os.chmod(dst, 0o600)
+        except OSError:
+            try:
+                dst.unlink()
+            except OSError:
+                pass
+            return False
+        self._entries.append({"id": eid, "url": url, "dir": folder, "name": name,
+                              "total": total, "started": int(time.time()),
+                              "state": "paused", "error": ""})
+        self._save()
+        self._touch(immediate=True)
+        if self._plasma is not None:
+            try:
+                self._plasma.preserveDownload(download)
+            except Exception:                # noqa: BLE001
+                pass
+        return True
+
+    @Slot()
+    def shutdown(self):
+        """aboutToQuit: guarda os downloads WebEngine e pausa os retomados pelo QNAM."""
+        if self._profiles is not None:
+            try:
+                QMetaObject.invokeMethod(self._profiles, "preserveActiveForExit")
+            except Exception:                # noqa: BLE001
+                pass
+        changed = False
+        for eid in list(self._active.keys()):
+            e = self._find(eid)
+            a = self._close_active(eid)
+            if e is not None and a is not None and a.get("stop") != "cancel":
+                e["state"] = "paused"
+                e["error"] = ""
+                changed = True
+        if changed or self._entries:
+            self._save()
+        self._notify.stop()
+
+    # ---- retomar / pausar / cancelar
+    def _disconnect_reply(self, reply):
+        # Solta os callbacks Python (que apontam para este objeto) antes de destruir a resposta:
+        # sem isto o PySide pode destruir o QNetworkAccessManager (pai da reply) no meio do
+        # destrutor da própria reply, derrubando o processo.
+        for sig in (reply.readyRead, reply.finished):
+            try:
+                sig.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+
+    def _discard_reply(self, reply):
+        if reply is None:
+            return
+        self._disconnect_reply(reply)
+        try:
+            reply.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _close_active(self, eid):
+        a = self._active.pop(eid, None)
+        if not a:
+            return None
+        f = a.get("file")
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
+            a["file"] = None
+        reply = a.get("reply")
+        if reply is not None:
+            self._disconnect_reply(reply)
+            try:
+                reply.abort()
+            except RuntimeError:
+                pass
+            try:
+                reply.deleteLater()
+            except RuntimeError:
+                pass
+        return a
+
+    @Slot(str)
+    def start(self, eid):
+        e = self._find(eid)
+        if not e or eid in self._active:
+            return
+        part = self._part(eid)
+        try:
+            size = part.stat().st_size
+        except OSError:
+            size = 0
+            try:
+                self._dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(self._dir, 0o700)
+                with open(part, "wb"):
+                    pass
+                os.chmod(part, 0o600)
+            except OSError:
+                e["state"] = "interrupted"
+                e["error"] = "Não foi possível preparar o arquivo"
+                self._save()
+                self._touch(immediate=True)
+                return
+        if e["total"] > 0 and size >= e["total"]:
+            self._finalize(e, part)
+            return
+        req = QNetworkRequest(QUrl(e["url"]))
+        if self._profile is not None:
+            try:
+                ua = str(self._profile.httpUserAgent() or "")
+            except Exception:                # noqa: BLE001
+                ua = ""
+            if ua:
+                req.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, ua)
+        req.setRawHeader(b"Accept", b"*/*")
+        req.setRawHeader(b"Accept-Encoding", b"identity")
+        req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
+                         QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
+        if size > 0:
+            req.setRawHeader(b"Range", f"bytes={size}-".encode("ascii"))
+        reply = self._nam.get(req)
+        a = {"reply": reply, "file": None, "prepared": False, "offset": size, "stop": None,
+             "error": "", "speed": 0.0, "last_t": time.monotonic(), "last_bytes": size}
+        self._active[eid] = a
+        e["state"] = "downloading"
+        e["error"] = ""
+        reply.readyRead.connect(lambda eid=eid, reply=reply: self._on_ready(eid, reply))
+        reply.finished.connect(lambda eid=eid, reply=reply: self._on_finished(eid, reply))
+        self._touch(immediate=True)
+
+    @Slot(str)
+    def pause(self, eid):
+        e = self._find(eid)
+        if not e:
+            return
+        self._close_active(eid)
+        if e["state"] == "downloading":
+            e["state"] = "paused"
+            e["error"] = ""
+            self._save()
+            self._touch(immediate=True)
+
+    @Slot(str)
+    def cancel(self, eid):
+        e = self._find(eid)
+        if not e:
+            return
+        self._close_active(eid)
+        self._entries = [x for x in self._entries if x["id"] != eid]
+        try:
+            self._part(eid).unlink()
+        except OSError:
+            pass
+        self._save()
+        self._touch(immediate=True)
+
+    # ---- resposta HTTP / progresso
+    def _prepare(self, eid, e, a, reply):
+        status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        try:
+            status = int(status) if status is not None else 0
+        except (TypeError, ValueError):
+            status = 0
+        if status == 416:
+            if e["total"] > 0 and a["offset"] >= e["total"]:
+                a["stop"] = "finish"
+            else:
+                a["stop"] = "fail"
+                a["error"] = "O servidor recusou a retomada"
+            reply.abort()
+            return False
+        if status not in (200, 206):
+            a["stop"] = "fail"
+            a["error"] = f"Servidor respondeu HTTP {status}" if status else "Sem resposta do servidor"
+            reply.abort()
+            return False
+        offset = a["offset"]
+        if status == 206:
+            raw = bytes(reply.rawHeader("Content-Range") or b"").decode("latin1").strip()
+            m = self._CONTENT_RANGE.match(raw)
+            if not m or int(m.group(1)) != offset:
+                a["stop"] = "fail"
+                a["error"] = "Resposta inválida ao retomar o download"
+                reply.abort()
+                return False
+            if m.group(3) != "*":
+                try:
+                    e["total"] = int(m.group(3))
+                except ValueError:
+                    pass
+        else:
+            if offset > 0:
+                offset = 0                   # servidor ignorou Range: recomeça do zero
+            try:
+                clen = int(reply.header(QNetworkRequest.KnownHeaders.ContentLengthHeader) or 0)
+            except (TypeError, ValueError):
+                clen = 0
+            if clen > 0:
+                e["total"] = clen
+        part = self._part(eid)
+        f = None
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(self._dir, 0o700)
+            if part.exists():
+                f = open(part, "r+b", buffering=0)
+            else:
+                f = open(part, "w+b", buffering=0)
+                os.chmod(part, 0o600)
+            f.seek(0, os.SEEK_END)
+            cur = f.tell()
+            if offset == 0 and cur > 0:
+                f.seek(0)
+                f.truncate(0)
+            f.seek(offset)
+        except OSError:
+            if f is not None:
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            a["stop"] = "fail"
+            a["error"] = "Não foi possível abrir o arquivo parcial"
+            reply.abort()
+            return False
+        a["file"] = f
+        a["offset"] = offset
+        a["prepared"] = True
+        a["last_bytes"] = offset
+        a["last_t"] = time.monotonic()
+        return True
+
+    def _on_ready(self, eid, reply):
+        a = self._active.get(eid)
+        e = self._find(eid)
+        if not a or a.get("reply") is not reply or not e or a.get("stop"):
+            return
+        try:
+            data = reply.readAll()
+        except RuntimeError:
+            return
+        if not a["prepared"]:
+            if not self._prepare(eid, e, a, reply):
+                return
+        if data.isEmpty():
+            return
+        try:
+            a["file"].write(bytes(data))
+            size = a["file"].tell()
+        except (OSError, RuntimeError, ValueError):
+            a["stop"] = "fail"
+            a["error"] = "Não foi possível gravar o arquivo"
+            try:
+                reply.abort()
+            except RuntimeError:
+                pass
+            return
+        now = time.monotonic()
+        dt = now - a["last_t"]
+        if dt >= 0.25:
+            inst = max(0, size - a["last_bytes"]) / dt
+            a["speed"] = inst if a["speed"] == 0 else a["speed"] * 0.6 + inst * 0.4
+            a["last_t"] = now
+            a["last_bytes"] = size
+        self._touch()
+
+    def _on_finished(self, eid, reply):
+        a = self._active.get(eid)
+        if not a or a.get("reply") is not reply or a.get("finishing"):
+            return
+        a["finishing"] = True
+        e = self._find(eid)
+        if e is None:
+            self._close_active(eid)
+            return
+        if a["stop"] is None and not a["prepared"]:
+            self._prepare(eid, e, a, reply)
+        f = a.get("file")
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
+            a["file"] = None
+        self._active.pop(eid, None)
+        stop = a["stop"]
+        if stop == "cancel":
+            self._discard_reply(reply)
+            return
+        if stop == "pause":
+            e["state"] = "paused"
+            e["error"] = ""
+            self._discard_reply(reply)
+            self._save()
+            self._touch(immediate=True)
+            return
+        if stop == "finish":
+            self._discard_reply(reply)
+            self._finalize(e, self._part(eid))
+            return
+        if stop == "fail":
+            e["state"] = "interrupted"
+            e["error"] = a.get("error") or "Falha no download"
+            self._discard_reply(reply)
+            self._save()
+            self._touch(immediate=True)
+            return
+        err = reply.error()
+        self._discard_reply(reply)
+        if err != QNetworkReply.NetworkError.NoError:
+            e["state"] = "interrupted"
+            e["error"] = "Falha de rede"
+            self._save()
+            self._touch(immediate=True)
+            return
+        part = self._part(eid)
+        try:
+            size = part.stat().st_size
+        except OSError:
+            size = 0
+        if e["total"] > 0 and size < e["total"]:
+            e["state"] = "interrupted"
+            e["error"] = "A conexão terminou antes do fim"
+            self._save()
+            self._touch(immediate=True)
+            return
+        self._finalize(e, part)
+
+    def _unique_path(self, folder, name):
+        stem, ext = os.path.splitext(name)
+        for i in range(1, 10000):
+            cand = os.path.join(folder, f"{stem} ({i}){ext}")
+            if not os.path.exists(cand):
+                return cand
+        return os.path.join(folder, f"{stem} ({secrets.token_hex(3)}){ext}")
+
+    def _finalize(self, e, part):
+        eid = e["id"]
+        self._close_active(eid)
+        try:
+            folder, name = self._clean_target(e["dir"], e["name"])
+            if not folder:
+                raise OSError("destino inválido")
+            if not part.exists():
+                self._dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(self._dir, 0o700)
+                with open(part, "wb"):
+                    pass
+            target = os.path.join(folder, name)
+            if os.path.exists(target):
+                target = self._unique_path(folder, name)
+            try:
+                os.replace(part, target)
+            except OSError:
+                shutil.copyfile(part, target)
+                os.unlink(part)
+            try:
+                mask = os.umask(0)
+                os.umask(mask)
+                os.chmod(target, 0o666 & ~mask)
+            except OSError:
+                pass
+            size = os.path.getsize(target)
+        except OSError:
+            e["state"] = "interrupted"
+            e["error"] = "Não foi possível salvar o arquivo"
+            self._save()
+            self._touch(immediate=True)
+            return
+        self._entries = [x for x in self._entries if x["id"] != eid]
+        self._save()
+        if self._store is not None:
+            try:
+                self._store.addDownloadRecord({"path": target, "url": e["url"], "size": size,
+                                               "started": e["started"]})
+            except Exception:                # noqa: BLE001
+                pass
+        if self._plasma is not None:
+            try:
+                self._plasma.resumedCompleted(target, e["url"])
+            except Exception:                # noqa: BLE001
+                pass
+        self._touch(immediate=True)
+        self.finished.emit(os.path.basename(target), target)
 
 
 class Windows(QObject):
@@ -6146,6 +6798,9 @@ def main():
     profiles.setProperty("privacy", privacy)
     profiles.setProperty("security", security)
     profiles.setProperty("plasma", plasma)
+    download_resume = DownloadResume(data_dir, store, profile, plasma, profiles)
+    profiles.setProperty("downloadResume", download_resume)
+    app.aboutToQuit.connect(download_resume.shutdown)
 
     windows = Windows(engine,
                       {"store": store, "passwords": passwords, "notifier": notifier,
