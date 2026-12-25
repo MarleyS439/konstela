@@ -14,6 +14,9 @@ Rectangle {
 
     property var model
     property var tabItems: []
+    property var groupInfo: ({})
+    signal groupToggled(string id)
+    signal groupMenuRequested(string id)
     property var selectedTabs: []              // abas marcadas (clique + Shift/Ctrl+clique)
     property int currentIndex: 0
     property color activeColor: Kirigami.Theme.backgroundColor
@@ -88,8 +91,21 @@ Rectangle {
                 NumberAnimation { properties: "y"; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic }
             }
 
+            section.property: "group"
+            section.delegate: GroupHeader {
+                required property string section
+                info: strip.groupInfo[section] || null
+                visible: info !== null
+                width: info ? (strip.expanded ? list.width : strip.rowHeight) : 0
+                height: info ? strip.rowHeight : 0
+                onToggled: strip.groupToggled(section)
+                onMenuRequested: strip.groupMenuRequested(section)
+            }
+
             delegate: Item {
                 id: tabItem
+                readonly property bool folded: !!(page && page.tabGroupCollapsed)
+                visible: !folded
                 required property int index
                 readonly property var page: strip.tabItems.length, strip.tabItems[index]
                 readonly property bool current: index === strip.currentIndex
@@ -108,7 +124,7 @@ Rectangle {
                                                       : (page.pageTitle || T.displayUrl(page.pageUrl))
 
                 width: list.width
-                height: strip.rowHeight
+                height: folded ? 0 : strip.rowHeight
                 z: dragging ? 10 : 0
 
                 // Arrastar na vertical reordena

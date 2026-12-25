@@ -22,6 +22,11 @@ Item {
     property string tabGroupId: ""
     property string tabGroupName: ""
     property string tabGroupColor: ""
+    property bool tabGroupCollapsed: false
+    // "Suspender grupo": tira a página da memória; ela recarrega quando você voltar
+    function suspend() {
+        if (canSleep && !visible) web.lifecycleState = WebEngineView.LifecycleState.Discarded
+    }
     property url initialUrl
     readonly property bool isBlank: !pending && (web.url.toString() === "" || web.url.toString() === "about:blank")
     // Aba restaurada que ainda não carregou: guarda endereço e título até você abri-la

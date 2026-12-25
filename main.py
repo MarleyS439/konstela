@@ -6136,10 +6136,14 @@ class Windows(QObject):
         return w or self.first()
 
     # ---- sessão
-    @Slot(QObject, "QVariantList", int, "QVariantList")
-    def update(self, win, urls, current, titles):
-        pairs = [(u, t if isinstance(t, str) else "") for u, t in zip(urls, list(titles) + [""] * len(urls)) if u]
-        snap = {"urls": [u for u, _ in pairs], "titles": [t[:300] for _, t in pairs],
+    @Slot(QObject, "QVariantList", int, "QVariantList", "QVariantList")
+    def update(self, win, urls, current, titles, groups):
+        titles = list(titles) + [""] * len(urls)
+        groups = list(groups) + [None] * len(urls)
+        rows = [(u, t if isinstance(t, str) else "", g if isinstance(g, dict) else None)
+                for u, t, g in zip(urls, titles, groups) if u]
+        snap = {"urls": [u for u, _, _ in rows], "titles": [t[:300] for _, t, _ in rows],
+                "groups": [g for _, _, g in rows],
                 "current": current, "activity": self._activity_of.get(win, "")}
         # A janela manda o estado a cada 3 s; só grava quando algo mudou (num HD, cada gravação
         # é um acesso ao disco; parado, o arquivo não era tocado de verdade 28 mil vezes por dia)
@@ -6155,9 +6159,11 @@ class Windows(QObject):
         if win is None:
             return
         titles = w.get("titles") if isinstance(w.get("titles"), list) else []
+        groups = w.get("groups") if isinstance(w.get("groups"), list) else []
         QMetaObject.invokeMethod(win, "restoreTabs", Q_ARG("QVariant", w["urls"]),
                                  Q_ARG("QVariant", w.get("current", 0)),
-                                 Q_ARG("QVariant", [t if isinstance(t, str) else "" for t in titles]))
+                                 Q_ARG("QVariant", [t if isinstance(t, str) else "" for t in titles]),
+                                 Q_ARG("QVariant", [g if isinstance(g, dict) else None for g in groups]))
 
     def _current_activity(self):
         return self._plasma.activity if self._plasma is not None else ""

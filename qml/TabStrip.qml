@@ -12,6 +12,10 @@ Rectangle {
 
     property var model
     property var tabItems: []
+    property var groupInfo: ({})
+    readonly property int shownCount: tabItems.filter(t => t && !t.tabGroupCollapsed).length
+    signal groupToggled(string id)
+    signal groupMenuRequested(string id)
     property var selectedTabs: []              // abas marcadas (clique + Shift/Ctrl+clique)
     property alias listView: list
     property int currentIndex: 0
@@ -174,8 +178,21 @@ Rectangle {
             }
 
 
+            section.property: "group"
+            section.delegate: GroupHeader {
+                required property string section
+                info: strip.groupInfo[section] || null
+                visible: info !== null
+                width: info ? Math.min(Kirigami.Units.gridUnit * 10, textWidth + Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 3) : 0
+                height: list.height
+                onToggled: strip.groupToggled(section)
+                onMenuRequested: strip.groupMenuRequested(section)
+            }
+
             delegate: Item {
                 id: tabItem
+                readonly property bool folded: !!(page && page.tabGroupCollapsed)
+                visible: !folded
                 required property int index
                 readonly property var page: strip.tabItems.length, strip.tabItems[index]
                 readonly property bool current: index === strip.currentIndex
@@ -263,9 +280,9 @@ Rectangle {
                     text: "Solte numa janela para mover a aba, ou fora para abrir numa janela nova"
                 }
 
-                width: Math.floor(Math.max(Kirigami.Units.gridUnit * 8,
+                width: folded ? 0 : Math.floor(Math.max(Kirigami.Units.gridUnit * 8,
                                 Math.min(Kirigami.Units.gridUnit * 13,
-                                         (strip.availableForTabs - (list.count - 1) * list.spacing) / Math.max(1, list.count))))
+                                         (strip.availableForTabs - (strip.shownCount - 1) * list.spacing) / Math.max(1, strip.shownCount))))
                 height: list.height
 
                 Rectangle {
