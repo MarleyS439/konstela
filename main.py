@@ -6707,6 +6707,43 @@ def hw_video_decode_enabled():
 
 
 # ----------------------------------------------------------------- main
+def kde_setting(filename, group, key):
+    """Lê uma chave dos arquivos de configuração do KDE (o do usuário vence o kdedefaults)."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    for path in (base / filename, base / "kdedefaults" / filename):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        current = ""
+        for line in lines:
+            line = line.strip()
+            if line.startswith("["):
+                current = line
+            elif current == f"[{group}]":
+                name, sep, value = line.partition("=")
+                if sep and name.strip() == key:
+                    return value.strip()
+    return ""
+
+
+def themed_icon_file():
+    """Arte do ícone conforme o tema do sistema.
+
+    Oxygen é tema de ícones; Air é tema do Plasma (não existe como tema de ícones), por isso
+    as duas configurações são consultadas. Qualquer outro tema usa o SVG, que segue o acento."""
+    icons = BASE_DIR / "icons"
+    icon_theme = QIcon.themeName().lower()
+    plasma_theme = kde_setting("plasmarc", "Theme", "name").lower()
+    if icon_theme.startswith("oxygen"):
+        art = icons / "oxygen" / "konstela.png"
+    elif plasma_theme.startswith(("air", "oxygen")):
+        art = icons / "air" / "konstela.png"
+    else:
+        art = icons / "konstela.svg"
+    return art if art.is_file() else icons / "konstela.svg"
+
+
 def main():
     # PRIMEIRA ação: no modo isolado, drena e FECHA o fd herdado com a chave do cofre e remove a env
     # KONSTELA_SECRET_FD — antes de o motor web iniciar qualquer processo auxiliar que pudesse herdar
@@ -6740,7 +6777,7 @@ def main():
     # ícones pode não vir definido; sem isto a interface ficaria sem ícones. Fora da sandbox o
     # plasma-integration já define o tema, então só completamos quando está vazio.
     if not QIcon.themeName():
-        QIcon.setThemeName("breeze")
+        QIcon.setThemeName(kde_setting("kdeglobals", "Icons", "Theme") or "breeze")
     QIcon.setFallbackThemeName("breeze")
     # Menus do motor web (botão direito nas páginas) e diálogos do Qt no idioma do sistema
     translations = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
@@ -6760,10 +6797,10 @@ def main():
     # pequeno, que o Plasma amplia → pixela na barra de tarefas. Então renderizamos o SVG em vários
     # tamanhos, dando buffers nítidos até painéis grandes/HiDPI. (O ícone do lançador no .desktop
     # continua sendo recolorido para o acento pelo KIconLoader; aqui o importante é a nitidez.)
-    _svg_icon = str(BASE_DIR / "icons" / "konstela.svg")
+    _icon_file = str(themed_icon_file())
     win_icon = QIcon()
     for _sz in (16, 22, 24, 32, 48, 64, 96, 128, 256, 512):
-        win_icon.addFile(_svg_icon, QSize(_sz, _sz))
+        win_icon.addFile(_icon_file, QSize(_sz, _sz))
     if win_icon.isNull():
         win_icon = QIcon.fromTheme(APP_ID)
     app.setWindowIcon(win_icon)

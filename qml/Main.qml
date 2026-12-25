@@ -146,6 +146,7 @@ Kirigami.ApplicationWindow {
 
     property int currentIndex: 0
     property var tabItems: []
+    onTabItemsChanged: pruneTabSelection()
     function tabAt(index) { return tabItems[index] || null }
     function createTabItem(target, incognito) {
         const item = windows.tabFactory.createTab(tabStack, root, target ? target.toString() : "", incognito === true)
@@ -232,6 +233,7 @@ Kirigami.ApplicationWindow {
     }
     function toggleSplit() {
         if (splitActive) { closeSplit(); return }
+        if (selectedTabs.length === 2) { splitSelectedTabs(); return }
         if (tabs.count > 1) {
             const other = currentIndex + 1 < tabs.count ? currentIndex + 1 : currentIndex - 1
             openSplitWith(other)
@@ -254,6 +256,119 @@ Kirigami.ApplicationWindow {
     }
     function clearSplitIfRemoved(item) {
         if (item && (item === splitFirstTab || item === splitSecondTab)) closeSplit()
+    }
+    // Abre duas abas já existentes lado a lado, respeitando a ordem delas na faixa.
+    function openSplitWithTabs(first, second) {
+        if (!first || !second || first === second) return
+        const i1 = tabItems.indexOf(first)
+        const i2 = tabItems.indexOf(second)
+        if (i1 < 0 || i2 < 0) return
+        if (i1 > i2) { const a = first; first = second; second = a }
+        splitFirstTab = first
+        splitSecondTab = second
+        // Se a aba atual não é uma das escolhidas, foca o primeiro painel para a divisão aparecer.
+        if (currentTab !== first && currentTab !== second) currentIndex = tabItems.indexOf(first)
+        if (first.wake) first.wake()
+        if (second.wake) second.wake()
+        Qt.callLater(tabStack.layoutTabs)
+    }
+
+    // ---- seleção múltipla de abas (clique normal, Ctrl+clique, Shift+clique) e grupos
+    property var selectedTabs: []          // abas marcadas na faixa (objetos BrowserTab)
+    property var selectionAnchorTab: null  // âncora do Shift+clique
+    property int nextTabGroupNumber: 1
+    readonly property int selectedTabCount: selectedTabs.length
+    readonly property bool hasTabSelection: selectedTabs.length > 1
+    readonly property bool selectionHasGroup: selectedTabs.some(t => t && t.tabGroupId !== "")
+    readonly property var tabGroupColors: ["#3daee9", "#2ec27e", "#e5a50a", "#ff7800", "#e01b24", "#9141ac", "#1a9fd4", "#e66100"]
+
+    function isTabSelected(item) { return selectedTabs.indexOf(item) >= 0 }
+    function clearTabSelection() {
+        selectedTabs = []
+        selectionAnchorTab = null
+    }
+    function pruneTabSelection() {
+        const valid = selectedTabs.filter(t => t && tabItems.indexOf(t) >= 0)
+        if (valid.length !== selectedTabs.length) selectedTabs = valid
+        if (selectionAnchorTab && tabItems.indexOf(selectionAnchorTab) < 0) selectionAnchorTab = null
+    }
+    function handleTabClick(index, modifiers) {
+        const t = tabAt(index)
+        if (!t) return
+        if (modifiers & Qt.ShiftModifier) {
+            let anchor = selectionAnchorTab
+            if (!anchor || tabItems.indexOf(anchor) < 0) anchor = currentTab || t
+            const ai = tabItems.indexOf(anchor)
+            if (ai < 0) return
+            const from = Math.min(ai, index)
+            const to = Math.max(ai, index)
+            const picked = []
+            for (let i = from; i <= to && i < tabItems.length; i++) if (tabItems[i]) picked.push(tabItems[i])
+            selectedTabs = picked
+            selectionAnchorTab = anchor
+            return
+        }
+        if (modifiers & Qt.ControlModifier) {
+            const picked = selectedTabs.slice()
+            const at = picked.indexOf(t)
+            if (at >= 0) picked.splice(at, 1)
+            else picked.push(t)
+            picked.sort((a, b) => tabItems.indexOf(a) - tabItems.indexOf(b))
+            selectedTabs = picked
+            selectionAnchorTab = picked.length ? t : null
+            return
+        }
+        currentIndex = index
+        selectedTabs = [t]
+        selectionAnchorTab = t
+    }
+    // Botão direito: se a aba clicada faz parte de uma seleção múltipla, mantém a seleção;
+    // senão, o menu passa a valer só para a aba clicada.
+    function prepareTabContext(index) {
+        const t = tabAt(index)
+        if (!t) return
+        if (selectedTabs.length > 1 && selectedTabs.indexOf(t) >= 0) return
+        selectedTabs = [t]
+        selectionAnchorTab = t
+    }
+    function selectedTabsInOrder() {
+        return selectedTabs.filter(t => tabItems.indexOf(t) >= 0)
+                           .sort((a, b) => tabItems.indexOf(a) - tabItems.indexOf(b))
+    }
+    function groupSelectedTabs() {
+        const members = selectedTabsInOrder()
+        if (members.length < 2) return
+        const n = nextTabGroupNumber++
+        const color = tabGroupColors[(n - 1) % tabGroupColors.length]
+        const id = "group-" + Date.now().toString(36) + "-" + n
+        for (const t of members) {
+            t.tabGroupId = id
+            t.tabGroupName = "Grupo " + n
+            t.tabGroupColor = color
+        }
+        clearTabSelection()
+    }
+    function ungroupTabs(items) {
+        let changed = false
+        for (const t of items || []) {
+            if (t && (t.tabGroupId !== "" || t.tabGroupName !== "" || t.tabGroupColor !== "")) {
+                t.tabGroupId = ""
+                t.tabGroupName = ""
+                t.tabGroupColor = ""
+                changed = true
+            }
+        }
+        return changed
+    }
+    function ungroupSelectedTabs() {
+        if (ungroupTabs(selectedTabs)) clearTabSelection()
+    }
+    function ungroupTab(index) { ungroupTabs([tabAt(index)]) }
+    function splitSelectedTabs() {
+        const members = selectedTabsInOrder()
+        if (members.length !== 2) return
+        openSplitWithTabs(members[0], members[1])
+        clearTabSelection()
     }
 
     width: Kirigami.Units.gridUnit * 70
@@ -439,8 +554,8 @@ Kirigami.ApplicationWindow {
         const index = tabs.count - 1
         if (!item) { tabs.remove(index); if (incognito === true) profiles.incognitoTabRemoved(); return null }
         if (!background) currentIndex = index
-        if (!target && !background)
-            if (startPage) startPage.focusSearch()   // a página já existe: o foco vai na hora
+        if (!target && !background && item.focusStartSearch)
+            item.focusStartSearch()   // a página da aba já está carregando; o foco vai nela
         return item
     }
 
@@ -1203,7 +1318,6 @@ Kirigami.ApplicationWindow {
 
     onCurrentViewChanged: {
         if (devPanel.opened && currentTab) devPanel.attach(currentTab)   // as ferramentas seguem a aba atual
-        if (startPage) startPage.reset()            // a página inicial é uma só: limpa a busca da outra aba
         // Troca de aba: a barra sempre mostra o endereço da aba nova, mesmo se estava com foco
         urlBar.reset()
         // (a barra só enxerga a aba nova no próximo ciclo)
@@ -1295,27 +1409,15 @@ Kirigami.ApplicationWindow {
         enabled: root.webFullScreen && !mediaButton.down
         onActivated: root.currentView.triggerWebAction(WebEngineView.ExitFullScreen)
     }
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.selectedTabs.length > 1 && !root.webFullScreen
+        onActivated: root.clearTabSelection()
+    }
 
     // ---------------------------------------------------------- página
-    // Página inicial: uma só por janela, montada junto com ela e encaixada na aba vazia que
-    // estiver na frente. Abrir aba nova não cria página nenhuma (nada de cartões surgindo).
-    // (criada assim que a janela recebe o store; síncrona: aparece inteira, de uma vez)
-    readonly property var startPage: startLoader.item
-    Loader {
-        id: startLoader
-        active: root.store !== null
-        parent: root.currentTab && root.currentTab.showsStart ? root.currentTab : startPark
-        anchors.fill: parent
-        z: 1
-        visible: parent !== startPark
-        sourceComponent: StartPage {
-            store: root.store
-            incognito: root.currentTab ? root.currentTab.incognito : root.incognitoWindow
-            onOpenRequested: (target) => { if (root.currentTab) root.currentTab.load(target) }
-            onOpenInNewTabRequested: (target) => root.newTab(target, true, root.currentTab ? root.currentTab.incognito : false)
-        }
-    }
-    Item { id: startPark; visible: false }
+    // A página inicial vive dentro de cada BrowserTab (qml/BrowserTab.qml), montada só quando a
+    // aba está visível. No modo dividido cada painel vazio tem a sua, sem depender do foco.
 
     property Kirigami.Page mainPage: Kirigami.Page {
         padding: 0
@@ -1335,6 +1437,13 @@ Kirigami.ApplicationWindow {
                 activeColor: navBar.Kirigami.Theme.backgroundColor
                 audioWaves: !!(root.store && root.store.audioWaves)
                 audioWaveStyle: root.store ? root.store.audioWaveStyle : 0
+                selectedTabs: root.selectedTabs
+                onTabClicked: (index, modifiers) => root.handleTabClick(index, modifiers)
+                onContextRequested: (index) => root.prepareTabContext(index)
+                onGroupSelectionRequested: root.groupSelectedTabs()
+                onUngroupSelectionRequested: root.ungroupSelectedTabs()
+                onSplitSelectionRequested: root.splitSelectedTabs()
+                onUngroupRequested: (index) => root.ungroupTab(index)
                 onSelected: (index) => root.currentIndex = index
                 onCloseRequested: (index) => root.closeTab(index)
                 onNewTabRequested: root.newTab("")
@@ -1896,6 +2005,13 @@ Kirigami.ApplicationWindow {
                     audioWaves: !!(root.store && root.store.audioWaves)
                     audioWaveStyle: root.store ? root.store.audioWaveStyle : 0
                     onCollapseToggled: if (root.store) root.store.setVerticalTabsCollapsed(!root.store.verticalTabsCollapsed)
+                    selectedTabs: root.selectedTabs
+                    onTabClicked: (index, modifiers) => root.handleTabClick(index, modifiers)
+                    onContextRequested: (index) => root.prepareTabContext(index)
+                    onGroupSelectionRequested: root.groupSelectedTabs()
+                    onUngroupSelectionRequested: root.ungroupSelectedTabs()
+                    onSplitSelectionRequested: root.splitSelectedTabs()
+                    onUngroupRequested: (index) => root.ungroupTab(index)
                     onSelected: (index) => root.currentIndex = index
                     onCloseRequested: (index) => root.closeTab(index)
                     onNewTabRequested: root.newTab("")

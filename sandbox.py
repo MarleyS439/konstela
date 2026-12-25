@@ -453,7 +453,7 @@ def bwrap_args(proxy_sock, sync_fd, extra_env=None):
     except OSError:
         pass
     # Aparência do Plasma, fontes e ícones (somente leitura)
-    for name in ("kdeglobals", "kdedefaults", "breezerc", "kcminputrc", "fontconfig", "QtProject.conf",
+    for name in ("kdeglobals", "kdedefaults", "plasmarc", "breezerc", "kcminputrc", "fontconfig", "QtProject.conf",
                  "user-dirs.dirs", "user-dirs.locale", "plasma-localerc", "mimeapps.list", "gtk-3.0", "Trolltech.conf",
                  # estilos de terceiros (o tema de cada um mora na pasta de configuração)
                  "Kvantum", "klassy", "klassyrc", "darklyrc", "lightlyrc", "oxygenrc", "qt5ct", "qt6ct"):

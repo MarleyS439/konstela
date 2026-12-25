@@ -37,6 +37,7 @@ package() {
     sed "s|@DIR@|$app|g" konstela.desktop > konstela.desktop.out
     install -Dm644 konstela.desktop.out "$pkgdir/usr/share/applications/konstela.desktop"
     install -Dm644 icons/konstela.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/konstela.svg"
+    install -Dm644 icons/oxygen/konstela.png "$pkgdir/usr/share/icons/oxygen/256x256/apps/konstela.png"
     sed "s|@DIR@|$app|g" krunner/konstela-krunner.desktop > runner.desktop.out
     install -Dm644 runner.desktop.out "$pkgdir/usr/share/krunner/dbusplugins/konstela.desktop"
     sed "s|@DIR@|$app|g" krunner/org.kde.konstela.krunner.service > runner.service.out

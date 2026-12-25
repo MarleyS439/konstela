@@ -14,11 +14,14 @@ Rectangle {
 
     property var model
     property var tabItems: []
+    property var selectedTabs: []              // abas marcadas (clique + Shift/Ctrl+clique)
     property int currentIndex: 0
     property color activeColor: Kirigami.Theme.backgroundColor
     property bool audioWaves: false            // onda de áudio na aba que está tocando
     property int audioWaveStyle: 0             // 0 = linhas, 1 = gauss
     readonly property color incognitoColor: "#8e44ad"
+    readonly property bool hasMultiSelection: selectedTabs.length > 1
+    readonly property bool anySelectedGrouped: selectedTabs.some(t => t && t.tabGroupId !== "")
 
     // Recolhido = só favicons. Abre/fecha só pelo botão no topo (sem auto-expandir por hover).
     property bool collapsed: false
@@ -26,6 +29,12 @@ Rectangle {
     readonly property real collapsedWidth: rowHeight + Kirigami.Units.smallSpacing * 2
 
     signal selected(int index)
+    signal tabClicked(int index, int modifiers)
+    signal contextRequested(int index)
+    signal groupSelectionRequested()
+    signal ungroupSelectionRequested()
+    signal splitSelectionRequested()
+    signal ungroupRequested(int index)
     signal closeRequested(int index)
     signal newTabRequested()
     signal detachRequested(int index, real globalX, real globalY)
@@ -91,6 +100,10 @@ Rectangle {
                 readonly property bool muted: page && page.view.audioMuted
                 readonly property bool sleeping: page !== null && page !== undefined && page.sleeping === true
                 readonly property bool discarded: page !== null && page !== undefined && page.discarded === true
+                readonly property bool selected: strip.hasMultiSelection && page !== null && page !== undefined
+                                                 && strip.selectedTabs.indexOf(page) >= 0
+                readonly property bool grouped: page !== null && page !== undefined && page.tabGroupId !== ""
+                readonly property color groupColor: grouped && page.tabGroupColor ? page.tabGroupColor : "transparent"
                 readonly property string title: blank ? (incognito ? "Aba anônima" : "Nova aba")
                                                       : (page.pageTitle || T.displayUrl(page.pageUrl))
 
@@ -121,13 +134,32 @@ Rectangle {
                 }
 
                 Rectangle {
+                    id: tabBackground
                     anchors.fill: parent
                     radius: Kirigami.Units.cornerRadius
-                    color: tabItem.current ? (tabItem.incognito ? Qt.tint(strip.activeColor, Qt.alpha(strip.incognitoColor, 0.35)) : strip.activeColor)
+                    color: tabItem.selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.26)
+                         : tabItem.current ? (tabItem.incognito ? Qt.tint(strip.activeColor, Qt.alpha(strip.incognitoColor, 0.35)) : strip.activeColor)
+                         : tabItem.grouped ? Qt.alpha(tabItem.groupColor, hover.hovered ? 0.30 : 0.17)
                          : tabItem.incognito ? Qt.alpha(strip.incognitoColor, hover.hovered ? 0.25 : 0.15)
                          : hover.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.08) : "transparent"
-                    border.color: tabItem.current ? (tabItem.incognito ? Qt.alpha(strip.incognitoColor, 0.6) : Qt.alpha(Kirigami.Theme.textColor, 0.12)) : "transparent"
-                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    border.width: tabItem.selected || tabItem.grouped || tabItem.current ? 1 : 0
+                    border.color: tabItem.selected ? Kirigami.Theme.highlightColor
+                                : tabItem.grouped ? Qt.alpha(tabItem.groupColor, 0.75)
+                                : tabItem.current ? (tabItem.incognito ? Qt.alpha(strip.incognitoColor, 0.6) : Qt.alpha(Kirigami.Theme.textColor, 0.12))
+                                : "transparent"
+                    Behavior on color { enabled: !tabItem.selected && !tabItem.grouped; ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                }
+                // Faixa colorida do grupo de abas (lado esquerdo na lista vertical)
+                Rectangle {
+                    visible: tabItem.grouped
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.topMargin: 4
+                    anchors.bottomMargin: 4
+                    width: 4
+                    radius: 2
+                    color: tabItem.groupColor
                 }
 
                 // Onda de áudio: aparece na aba que está tocando, atrás do ícone e do título.
@@ -142,12 +174,41 @@ Rectangle {
                 }
 
                 HoverHandler { id: hover }
-                TapHandler { acceptedButtons: Qt.LeftButton; onTapped: strip.selected(tabItem.index) }
-                TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: strip.closeRequested(tabItem.index) }
-                TapHandler { acceptedButtons: Qt.RightButton; onTapped: tabMenu.popup() }
+                MouseArea {
+                    id: clickArea
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                    onClicked: (mouse) => {
+                        if (mouse.button === Qt.LeftButton) strip.tabClicked(tabItem.index, mouse.modifiers)
+                        else if (mouse.button === Qt.MiddleButton) strip.closeRequested(tabItem.index)
+                    }
+                    onPressed: (mouse) => {
+                        if (mouse.button === Qt.RightButton) {
+                            strip.contextRequested(tabItem.index)
+                            tabMenu.popup()
+                        }
+                    }
+                }
 
                 QQC2.Menu {
                     id: tabMenu
+                    QQC2.MenuItem {
+                        visible: tabItem.selected && strip.hasMultiSelection
+                        text: "Agrupar " + strip.selectedTabs.length + " abas selecionadas"; icon.name: "folder-new"
+                        onTriggered: strip.groupSelectionRequested()
+                    }
+                    QQC2.MenuItem {
+                        visible: tabItem.selected && strip.hasMultiSelection
+                        text: "Abrir selecionadas lado a lado"; icon.name: "view-split-left-right"
+                        enabled: strip.selectedTabs.length === 2
+                        onTriggered: strip.splitSelectionRequested()
+                    }
+                    QQC2.MenuItem {
+                        visible: tabItem.selected && strip.hasMultiSelection && strip.anySelectedGrouped
+                        text: "Desagrupar abas selecionadas"; icon.name: "list-remove"
+                        onTriggered: strip.ungroupSelectionRequested()
+                    }
+                    QQC2.MenuSeparator { visible: tabItem.selected && strip.hasMultiSelection }
                     QQC2.MenuItem {
                         text: "Mover para nova janela"; icon.name: "window-new"
                         enabled: list.count > 1
@@ -155,7 +216,13 @@ Rectangle {
                     }
                     QQC2.MenuItem {
                         text: "Abrir lado a lado"; icon.name: "view-split-left-right"
+                        visible: !(tabItem.selected && strip.hasMultiSelection)
                         onTriggered: strip.splitRequested(tabItem.index)
+                    }
+                    QQC2.MenuItem {
+                        visible: tabItem.grouped
+                        text: "Remover do grupo"; icon.name: "list-remove"
+                        onTriggered: strip.ungroupRequested(tabItem.index)
                     }
                     QQC2.MenuItem {
                         text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"
@@ -175,7 +242,9 @@ Rectangle {
 
                 QQC2.ToolTip.visible: hover.hovered && !tabItem.dragging
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay * 2
-                QQC2.ToolTip.text: T.plain(title) + (discarded ? "\nFora da memória para economizar recursos: recarrega ao abrir"
+                QQC2.ToolTip.text: (tabItem.grouped && tabItem.page && tabItem.page.tabGroupName
+                                      ? "[" + tabItem.page.tabGroupName + "] " : "")
+                                   + T.plain(title) + (discarded ? "\nFora da memória para economizar recursos: recarrega ao abrir"
                                                      : sleeping ? "\nEm repouso: não usa processador até você voltar" : "")
 
                 RowLayout {
@@ -216,13 +285,27 @@ Rectangle {
                         }
                     }
 
-                    QQC2.Label {
-                        textFormat: Text.PlainText
+                    ColumnLayout {
                         Layout.fillWidth: true
                         visible: strip.expanded
-                        text: tabItem.title
-                        elide: Text.ElideRight
-                        opacity: tabItem.current ? 1 : tabItem.sleeping ? 0.45 : 0.75
+                        spacing: 0
+                        QQC2.Label {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: tabItem.title
+                            elide: Text.ElideRight
+                            opacity: tabItem.current || tabItem.selected ? 1 : tabItem.sleeping ? 0.45 : 0.75
+                        }
+                        QQC2.Label {
+                            visible: tabItem.grouped
+                            Layout.fillWidth: true
+                            text: tabItem.grouped ? (tabItem.page.tabGroupName || "Grupo") : ""
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: tabItem.groupColor
+                            font.pixelSize: Math.max(9, Math.round(Kirigami.Units.gridUnit * 0.58))
+                            opacity: 0.85
+                        }
                     }
 
                     SmallButton {
@@ -234,7 +317,7 @@ Rectangle {
                     SmallButton {
                         visible: strip.expanded
                         icon.name: "window-close"
-                        opacity: tabItem.current || hover.hovered ? 1 : 0
+                        opacity: tabItem.current || tabItem.selected || hover.hovered ? 1 : 0
                         onClicked: strip.closeRequested(tabItem.index)
                         QQC2.ToolTip.text: "Fechar aba (Ctrl+W)"
                     }
