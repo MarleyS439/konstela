@@ -176,6 +176,73 @@ Kirigami.ApplicationWindow {
     readonly property var currentTab: tabItems.length, tabAt(currentIndex)
     readonly property var currentView: currentTab ? currentTab.view : null
 
+    // ---- visualização dividida (lado a lado ou empilhada)
+    property var splitFirstTab: null
+    property var splitSecondTab: null
+    property string splitOrientation: "horizontal"   // "horizontal" (lado a lado) | "vertical" (empilhada)
+    property real splitRatio: 0.5
+    readonly property bool splitActive: splitFirstTab !== null && splitSecondTab !== null
+                                        && splitFirstTab !== splitSecondTab
+                                        && tabItems.indexOf(splitFirstTab) >= 0
+                                        && tabItems.indexOf(splitSecondTab) >= 0
+    readonly property bool splitShown: splitActive && isInSplit(currentTab) && !webFullScreen
+    function isInSplit(tab) {
+        return splitActive && tab !== null && (tab === splitFirstTab || tab === splitSecondTab)
+    }
+    function openSplitWith(index) {
+        const target = tabAt(index)
+        if (!target) return
+        if (isInSplit(target)) { closeSplit(); return }
+        let first = currentTab
+        let second = target
+        if (!first || first === second) {
+            const idx = tabs.count
+            const priv = incognitoWindow === true
+            tabs.append({ initialUrl: "", incognito: priv })
+            if (priv) profiles.incognitoTabAdded()
+            second = createTabItem("", priv)
+            if (!second) {
+                tabs.remove(idx)
+                if (priv) profiles.incognitoTabRemoved()
+                return
+            }
+            first = tabAt(currentIndex)
+            currentIndex = idx
+        } else {
+            currentIndex = index
+        }
+        splitFirstTab = first
+        splitSecondTab = second
+        if (first && first.wake) first.wake()
+        if (second && second.wake) second.wake()
+        Qt.callLater(tabStack.layoutTabs)
+    }
+    function toggleSplit() {
+        if (splitActive) { closeSplit(); return }
+        if (tabs.count > 1) {
+            const other = currentIndex + 1 < tabs.count ? currentIndex + 1 : currentIndex - 1
+            openSplitWith(other)
+        } else {
+            openSplitWith(currentIndex)
+        }
+    }
+    function swapSplit() {
+        if (!splitActive) return
+        const a = splitFirstTab
+        splitFirstTab = splitSecondTab
+        splitSecondTab = a
+    }
+    function toggleSplitOrientation() {
+        splitOrientation = splitOrientation === "horizontal" ? "vertical" : "horizontal"
+    }
+    function closeSplit() {
+        splitFirstTab = null
+        splitSecondTab = null
+    }
+    function clearSplitIfRemoved(item) {
+        if (item && (item === splitFirstTab || item === splitSecondTab)) closeSplit()
+    }
+
     width: Kirigami.Units.gridUnit * 70
     height: Kirigami.Units.gridUnit * 45
     minimumWidth: Kirigami.Units.gridUnit * 25
@@ -356,6 +423,7 @@ Kirigami.ApplicationWindow {
 
     function closeTab(index) {
         const item = tabAt(index)
+        clearSplitIfRemoved(item)
         if (screenShareDialog.ownerTab === item) screenShareDialog.close()
         // Pedidos de permissão da aba que fecha: descartados sem resposta (o Chromium os
         // cancela com a página). deny() aqui gravaria um bloqueio permanente do site.
@@ -457,6 +525,7 @@ Kirigami.ApplicationWindow {
     function completeTabTransfer(item) {
         const index = tabItems.indexOf(item)
         if (index < 0) return
+        clearSplitIfRemoved(item)
         const oldCurrent = currentIndex
         const wasCurrent = index === oldCurrent
         const next = tabItems.slice()
@@ -505,17 +574,18 @@ Kirigami.ApplicationWindow {
         // esperar "freezeMinutes", se o computador está disputando processador (PSI) ou se a aba
         // sozinha come meio núcleo. A aba atual fica com a CPU, sem limite fixo para nada.
         const pidOf = t => (t && !t.pending) ? Number(t.view.renderProcessPid) || 0 : 0
+        const inSplit = t => root.splitShown && root.isInSplit(t)
         const shared = {}, busyPids = {}
         for (let i = 0; i < tabs.count; i++) {
             const t = tabAt(i), pid = pidOf(t)
             if (!pid || t.view.lifecycleState === Discarded) continue
             shared[pid] = (shared[pid] || 0) + 1
-            if (i === currentIndex || !t.canSleep) busyPids[pid] = true      // a CPU desse processo é de quem está em uso
+            if (i === currentIndex || inSplit(t) || !t.canSleep) busyPids[pid] = true      // a CPU desse processo é de quem está em uso
         }
         const background = []
         for (let i = 0; i < tabs.count; i++) {
             const t = tabAt(i)
-            if (i !== currentIndex && t && !t.pending && t.canSleep && t.view.lifecycleState === Active && pidOf(t))
+            if (i !== currentIndex && !inSplit(t) && t && !t.pending && t.canSleep && t.view.lifecycleState === Active && pidOf(t))
                 background.push(t)
         }
         const cpu = (resources && background.length) ? resources.cpuOf(background.map(pidOf)) : ({})
@@ -529,7 +599,7 @@ Kirigami.ApplicationWindow {
         for (let i = 0; i < tabs.count; i++) {
             const t = tabAt(i)
             if (!t || t.pending) continue
-            if (i === currentIndex) { t.lastActive = now; continue }
+            if (i === currentIndex || inSplit(t)) { t.lastActive = now; continue }
             if (!t.canSleep) { if (!t.view.loading) t.lastActive = Math.max(t.lastActive, now - 60000); continue }
             if (t.view.lifecycleState === Active) t.checkUnsavedInput()
             const idle = now - t.lastActive
@@ -1155,9 +1225,11 @@ Kirigami.ApplicationWindow {
 
     // -------------------------------------------------------- atalhos
     Shortcut { sequences: [StandardKey.AddTab]; onActivated: root.newTab("") }
+    Shortcut { sequence: StandardKey.New; onActivated: root.windows.open([""], false, -1, -1, 0, 0) }
     Shortcut { sequence: "Ctrl+Shift+N"; onActivated: root.newTab("", false, true) }
     Shortcut { sequences: [StandardKey.Close]; onActivated: root.closeTab(root.currentIndex) }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: root.reopenClosedTab() }
+    Shortcut { sequence: "Ctrl+Shift+D"; onActivated: root.toggleSplit() }
     // Teclas de mídia do teclado (quando a janela está em foco)
     Shortcut { sequences: ["Media Play", "Toggle Media Play/Pause", "Media Pause"]; context: Qt.ApplicationShortcut; onActivated: mediaButton.toggleLatest() }
     Shortcut { sequences: ["Ctrl+Shift+Space"]; onActivated: mediaButton.toggleLatest() }
@@ -1244,6 +1316,7 @@ Kirigami.ApplicationWindow {
                 onCloseRequested: (index) => root.closeTab(index)
                 onNewTabRequested: root.newTab("")
                 onDetachRequested: (index, gx, gy) => root.detachTab(index, gx, gy)
+                onSplitRequested: (index) => root.openSplitWith(index)
                 onTabDragStarting: (index) => {
                     const t = tabAt(index)
                     if (t) windows.startTabDrag(root, t.tabId, tabs.get(index).incognito, t)
@@ -1543,8 +1616,15 @@ Kirigami.ApplicationWindow {
                             QQC2.MenuSeparator { visible: accountItem.visible; height: visible ? implicitHeight : 0 }
 
                             HintMenuItem { hint: "Ctrl+T"; text: "Nova aba"; icon.name: "tab-new"; onTriggered: root.newTab("") }
+                            HintMenuItem { hint: "Ctrl+N"; text: "Nova janela"; icon.name: "window-new"; onTriggered: root.windows.open([""], false, -1, -1, 0, 0) }
                             HintMenuItem { hint: "Ctrl+Shift+N"; text: "Nova aba anônima"; icon.name: "view-private"; onTriggered: root.newTab("", false, true) }
                             HintMenuItem { hint: "Ctrl+Shift+T"; text: "Reabrir aba fechada"; icon.name: "edit-undo"; enabled: root.closedUrls.length > 0; onTriggered: root.reopenClosedTab() }
+                            HintMenuItem {
+                                hint: "Ctrl+Shift+D"
+                                text: root.splitActive ? "Fechar visualização dividida" : "Dividir tela (lado a lado)"
+                                icon.name: root.splitActive ? "view-close" : "view-split-left-right"
+                                onTriggered: root.toggleSplit()
+                            }
                             QQC2.MenuSeparator {}
                             ShareMenu {
                                 plasma: root.plasma
@@ -1797,6 +1877,7 @@ Kirigami.ApplicationWindow {
                     onCloseRequested: (index) => root.closeTab(index)
                     onNewTabRequested: root.newTab("")
                     onDetachRequested: (index, gx, gy) => root.detachTab(index, gx, gy)
+                    onSplitRequested: (index) => root.openSplitWith(index)
                     onMoveRequested: (from, to) => root.reorderTab(from, to)
                 }
                 // Borda arrastável para ajustar a largura da lista de abas verticais
@@ -1892,12 +1973,347 @@ Kirigami.ApplicationWindow {
                     Layout.fillHeight: true
                     orientation: devPanel.dock === "right" ? Qt.Horizontal : Qt.Vertical
 
-                StackLayout {
+                Item {
                     id: tabStack
                     QQC2.SplitView.fillWidth: true
                     QQC2.SplitView.fillHeight: true
-                    currentIndex: root.currentIndex
+                    clip: true
 
+                    readonly property real handleSize: 6
+                    function layoutTabs() {
+                        const list = root.tabItems
+                        const w = tabStack.width
+                        const h = tabStack.height
+                        if (root.splitShown && w > 0 && h > 0) {
+                            const horiz = root.splitOrientation === "horizontal"
+                            const total = (horiz ? w : h) - handleSize
+                            const firstSize = Math.max(0, Math.round(total * root.splitRatio))
+                            const secondSize = Math.max(0, total - firstSize)
+                            for (let i = 0; i < list.length; i++) {
+                                const t = list[i]
+                                if (!t) continue
+                                if (t === root.splitFirstTab) {
+                                    t.visible = true
+                                    t.x = 0
+                                    t.y = 0
+                                    t.width = horiz ? firstSize : w
+                                    t.height = horiz ? h : firstSize
+                                } else if (t === root.splitSecondTab) {
+                                    t.visible = true
+                                    t.x = horiz ? firstSize + handleSize : 0
+                                    t.y = horiz ? 0 : firstSize + handleSize
+                                    t.width = horiz ? secondSize : w
+                                    t.height = horiz ? h : secondSize
+                                } else {
+                                    t.visible = false
+                                }
+                            }
+                        } else {
+                            const cur = root.currentTab
+                            for (let i = 0; i < list.length; i++) {
+                                const t = list[i]
+                                if (!t) continue
+                                const show = t === cur
+                                t.visible = show
+                                if (show) {
+                                    t.x = 0
+                                    t.y = 0
+                                    t.width = w
+                                    t.height = h
+                                }
+                            }
+                        }
+                        // Força o repaint imediato no compositor (evita só atualizar ao mover a janela)
+                        for (let i = 0; i < list.length; i++) {
+                            const t = list[i]
+                            if (t && t.visible) {
+                                t.update()
+                                if (t.view && t.view.update) t.view.update()
+                            }
+                        }
+                        tabStack.update()
+                    }
+
+                    onWidthChanged: layoutTabs()
+                    onHeightChanged: layoutTabs()
+                    Component.onCompleted: layoutTabs()
+
+                    function scheduleLayout() {
+                        Qt.callLater(tabStack.layoutTabs)
+                    }
+
+                    Connections {
+                        target: root
+                        function onTabItemsChanged() { tabStack.scheduleLayout() }
+                        function onCurrentIndexChanged() { tabStack.scheduleLayout() }
+                        function onSplitShownChanged() { tabStack.scheduleLayout() }
+                        function onSplitFirstTabChanged() { tabStack.scheduleLayout() }
+                        function onSplitSecondTabChanged() { tabStack.scheduleLayout() }
+                        function onSplitOrientationChanged() { tabStack.scheduleLayout() }
+                        function onSplitRatioChanged() { tabStack.layoutTabs() }
+                        function onWebFullScreenChanged() { tabStack.scheduleLayout() }
+                    }
+
+                    // Foco visual e clique para ativar cada painel no modo dividido
+                    Repeater {
+                        model: root.splitShown ? [root.splitFirstTab, root.splitSecondTab] : []
+                        delegate: Item {
+                            id: paneOverlay
+                            required property var modelData
+                            readonly property bool focused: modelData === root.currentTab
+                            x: modelData ? modelData.x : 0
+                            y: modelData ? modelData.y : 0
+                            width: modelData ? modelData.width : 0
+                            height: modelData ? modelData.height : 0
+                            z: 10
+
+                            Rectangle {
+                                anchors.fill: parent
+                                color: "transparent"
+                                border.width: paneOverlay.focused ? 2 : 0
+                                border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.75)
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                propagateComposedEvents: true
+                                acceptedButtons: Qt.AllButtons
+                                onPressed: (mouse) => {
+                                    const idx = root.tabItems.indexOf(paneOverlay.modelData)
+                                    if (idx >= 0 && idx !== root.currentIndex) root.currentIndex = idx
+                                    mouse.accepted = false
+                                }
+                            }
+                        }
+                    }
+
+                    // Escudo transparente durante o arraste: impede as WebEngineViews de engolir eventos
+                    MouseArea {
+                        id: splitDragShield
+                        anchors.fill: parent
+                        z: 19
+                        visible: splitHandle.dragging
+                        enabled: splitHandle.dragging
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton
+                        cursorShape: splitHandle.horiz ? Qt.SplitHCursor : Qt.SplitVCursor
+                    }
+
+                    // Barra divisória arrastável + alça central moderna (botões só aparecem ao passar o mouse na alça)
+                    Item {
+                        id: splitHandle
+                        readonly property bool horiz: root.splitOrientation === "horizontal"
+                        property bool dragging: false
+                        property real dragStartCoord: 0
+                        property real dragStartRatio: 0.5
+                        visible: root.splitShown
+                        z: 20
+                        x: horiz ? (root.splitFirstTab ? root.splitFirstTab.width : 0) : 0
+                        y: horiz ? 0 : (root.splitFirstTab ? root.splitFirstTab.height : 0)
+                        width: horiz ? tabStack.handleSize : tabStack.width
+                        height: horiz ? tabStack.height : tabStack.handleSize
+
+                        function beginDrag(sourceItem, mouseX, mouseY) {
+                            const p = sourceItem.mapToItem(tabStack, mouseX, mouseY)
+                            dragging = true
+                            dragStartRatio = root.splitRatio
+                            dragStartCoord = horiz ? p.x : p.y
+                        }
+                        function updateDrag(sourceItem, mouseX, mouseY) {
+                            if (!dragging) return
+                            const p = sourceItem.mapToItem(tabStack, mouseX, mouseY)
+                            const coord = horiz ? p.x : p.y
+                            const total = Math.max(1, (horiz ? tabStack.width : tabStack.height) - tabStack.handleSize)
+                            root.splitRatio = Math.max(0.2, Math.min(0.8, dragStartRatio + (coord - dragStartCoord) / total))
+                        }
+                        function endDrag() {
+                            dragging = false
+                        }
+
+                        // Linha sutil do divisor
+                        Rectangle {
+                            anchors.fill: parent
+                            color: splitHandle.dragging
+                                ? Qt.alpha(Kirigami.Theme.highlightColor, 0.75)
+                                : splitDrag.containsMouse
+                                    ? Qt.alpha(Kirigami.Theme.highlightColor, 0.45)
+                                    : Qt.alpha(Kirigami.Theme.textColor, 0.14)
+                            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                        }
+
+                        // Área de arraste ao longo de toda a divisória
+                        MouseArea {
+                            id: splitDrag
+                            anchors.fill: parent
+                            anchors.leftMargin: splitHandle.horiz ? -5 : 0
+                            anchors.rightMargin: splitHandle.horiz ? -5 : 0
+                            anchors.topMargin: splitHandle.horiz ? 0 : -5
+                            anchors.bottomMargin: splitHandle.horiz ? 0 : -5
+                            hoverEnabled: true
+                            preventStealing: true
+                            cursorShape: splitHandle.horiz ? Qt.SplitHCursor : Qt.SplitVCursor
+                            onDoubleClicked: root.splitRatio = 0.5
+                            onPressed: (mouse) => splitHandle.beginDrag(splitDrag, mouse.x, mouse.y)
+                            onPositionChanged: (mouse) => splitHandle.updateDrag(splitDrag, mouse.x, mouse.y)
+                            onReleased: splitHandle.endDrag()
+                            onCanceled: splitHandle.endDrag()
+                        }
+
+                        // Alça central compacta e evidente: em repouso mostra 3 pontos;
+                        // ao passar o mouse expande suavemente revelando os 3 botões modernos.
+                        Rectangle {
+                            id: splitPill
+                            readonly property bool expanded: splitPillHover.hovered && !splitHandle.dragging
+                            readonly property int btnSize: 26
+                            readonly property real gripW: splitHandle.horiz ? 14 : 44
+                            readonly property real gripH: splitHandle.horiz ? 44 : 14
+                            readonly property real openW: splitHandle.horiz ? btnSize + 6 : btnSize * 3 + 10
+                            readonly property real openH: splitHandle.horiz ? btnSize * 3 + 10 : btnSize + 6
+                            anchors.centerIn: parent
+                            width: expanded ? openW : gripW
+                            height: expanded ? openH : gripH
+                            radius: Math.min(width, height) / 2
+                            clip: true
+                            color: expanded
+                                ? Kirigami.Theme.backgroundColor
+                                : (splitHandle.dragging || splitDrag.containsMouse
+                                    ? Kirigami.Theme.highlightColor
+                                    : Kirigami.Theme.backgroundColor)
+                            border.width: 1
+                            border.color: splitHandle.dragging || splitDrag.containsMouse || expanded
+                                ? Qt.alpha(Kirigami.Theme.highlightColor, 0.7)
+                                : Qt.alpha(Kirigami.Theme.textColor, 0.28)
+                            Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                            Behavior on height { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                            Behavior on border.color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+
+                            HoverHandler { id: splitPillHover }
+
+                            // Permite arrastar ou dar duplo clique diretamente na alça central
+                            MouseArea {
+                                id: gripDrag
+                                anchors.fill: parent
+                                enabled: !splitPill.expanded
+                                preventStealing: true
+                                cursorShape: splitHandle.horiz ? Qt.SplitHCursor : Qt.SplitVCursor
+                                onDoubleClicked: root.splitRatio = 0.5
+                                onPressed: (mouse) => splitHandle.beginDrag(gripDrag, mouse.x, mouse.y)
+                                onPositionChanged: (mouse) => splitHandle.updateDrag(gripDrag, mouse.x, mouse.y)
+                                onReleased: splitHandle.endDrag()
+                                onCanceled: splitHandle.endDrag()
+                            }
+
+                            // 3 pontos de pegada visíveis quando recolhido (evidente que é clicável/arrastável)
+                            Grid {
+                                anchors.centerIn: parent
+                                columns: splitHandle.horiz ? 1 : 3
+                                rows: splitHandle.horiz ? 3 : 1
+                                spacing: 4
+                                opacity: splitPill.expanded ? 0 : 1
+                                Behavior on opacity { NumberAnimation { duration: 90 } }
+
+                                Repeater {
+                                    model: 3
+                                    Rectangle {
+                                        width: 4
+                                        height: 4
+                                        radius: 2
+                                        color: (splitHandle.dragging || splitDrag.containsMouse)
+                                            ? Kirigami.Theme.highlightedTextColor
+                                            : Qt.alpha(Kirigami.Theme.textColor, 0.65)
+                                    }
+                                }
+                            }
+
+                            // Barra compacta de ações: sempre renderizada, revelada apenas no hover da alça
+                            Grid {
+                                id: pillLayout
+                                anchors.centerIn: parent
+                                columns: splitHandle.horiz ? 1 : 3
+                                rows: splitHandle.horiz ? 3 : 1
+                                spacing: 2
+                                enabled: splitPill.expanded
+                                opacity: splitPill.expanded ? 1 : 0
+                                Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                QQC2.ToolButton {
+                                    id: orientBtn
+                                    width: splitPill.btnSize
+                                    height: splitPill.btnSize
+                                    padding: 0
+                                    contentItem: Item {
+                                        Kirigami.Icon {
+                                            anchors.centerIn: parent
+                                            width: 16
+                                            height: 16
+                                            source: splitHandle.horiz ? "view-split-top-bottom" : "view-split-left-right"
+                                            color: orientBtn.hovered ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: width / 2
+                                        color: orientBtn.down ? Qt.alpha(Kirigami.Theme.highlightColor, 0.28)
+                                             : orientBtn.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.16)
+                                             : "transparent"
+                                        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                                    }
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.text: splitHandle.horiz ? "Empilhar (cima / baixo)" : "Lado a lado"
+                                    onClicked: root.toggleSplitOrientation()
+                                }
+                                QQC2.ToolButton {
+                                    id: swapBtn
+                                    width: splitPill.btnSize
+                                    height: splitPill.btnSize
+                                    padding: 0
+                                    contentItem: Item {
+                                        Kirigami.Icon {
+                                            anchors.centerIn: parent
+                                            width: 16
+                                            height: 16
+                                            source: splitHandle.horiz ? "transform-move-horizontal" : "transform-move-vertical"
+                                            color: swapBtn.hovered ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: width / 2
+                                        color: swapBtn.down ? Qt.alpha(Kirigami.Theme.highlightColor, 0.28)
+                                             : swapBtn.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.16)
+                                             : "transparent"
+                                        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                                    }
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.text: "Trocar lados"
+                                    onClicked: root.swapSplit()
+                                }
+                                QQC2.ToolButton {
+                                    id: closeSplitBtn
+                                    width: splitPill.btnSize
+                                    height: splitPill.btnSize
+                                    padding: 0
+                                    contentItem: Item {
+                                        Kirigami.Icon {
+                                            anchors.centerIn: parent
+                                            width: 16
+                                            height: 16
+                                            source: "view-close"
+                                            color: closeSplitBtn.hovered ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: width / 2
+                                        color: closeSplitBtn.down ? Qt.alpha(Kirigami.Theme.negativeTextColor, 0.28)
+                                             : closeSplitBtn.hovered ? Qt.alpha(Kirigami.Theme.negativeTextColor, 0.16)
+                                             : "transparent"
+                                        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                                    }
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.text: "Fechar divisão"
+                                    onClicked: root.closeSplit()
+                                }
+                            }
+                        }
+                    }
                 }
 
                 DevToolsPanel {
