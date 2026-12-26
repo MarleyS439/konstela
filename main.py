@@ -5989,6 +5989,7 @@ class Windows(QObject):
     """Cria e guarda as janelas do navegador. Todas compartilham os perfis (Profiles.qml)."""
 
     restoreChanged = Signal()
+    brandIconChanged = Signal()
 
     def __init__(self, engine, shared: dict, extra: dict, data_dir: Path = None, plasma=None):
         super().__init__()
@@ -6032,11 +6033,37 @@ class Windows(QObject):
             errors = "; ".join(error.toString() for error in self._tab_factory_component.errors())
             raise RuntimeError(f"Não foi possível preparar o gerenciador de abas: {errors}")
         self._tab_factory.setParent(self)
+        self._brand_icon_path = themed_icon_file()
+        self._brand_icon_url = QUrl.fromLocalFile(str(self._brand_icon_path)).toString()
+        self._startup_kde_icon = kde_setting("kdeglobals", "Icons", "Theme")
+        self._kde_icon_changed = False
 
     @Property(QObject, constant=True)
     def tabFactory(self):
         """Componente de criação de abas com contexto que sobrevive à janela de origem."""
         return self._tab_factory
+
+    @Property(str, notify=brandIconChanged)
+    def brandIcon(self):
+        """URL local do ícone da tela inicial conforme o tema do sistema."""
+        return self._brand_icon_url
+
+    @Slot()
+    def refreshThemeIcon(self):
+        """Reavalia o tema e atualiza a tela inicial e o ícone da janela se houver mudança."""
+        kde_icon = kde_setting("kdeglobals", "Icons", "Theme")
+        if kde_icon != self._startup_kde_icon:
+            self._kde_icon_changed = True
+        icon_override = (kde_icon or None) if self._kde_icon_changed else None
+        path = themed_icon_file(icon_theme=icon_override)
+        if path == self._brand_icon_path:
+            return
+        self._brand_icon_path = path
+        self._brand_icon_url = QUrl.fromLocalFile(str(path)).toString()
+        app = QApplication.instance()
+        if app is not None:
+            app.setWindowIcon(_build_window_icon(path))
+        self.brandIconChanged.emit()
 
     @Slot("QVariantList", bool, float, float, float, float)
     def open(self, urls, incognito, x=-1, y=-1, width=0, height=0):
@@ -6733,21 +6760,52 @@ def kde_setting(filename, group, key):
     return ""
 
 
-def themed_icon_file():
-    """Arte do ícone conforme o tema do sistema.
+def _first_existing(*paths):
+    for p in paths:
+        if p.is_file():
+            return p
+    return paths[-1]
 
-    Oxygen é tema de ícones; Air é tema do Plasma (não existe como tema de ícones), por isso
-    as duas configurações são consultadas. Qualquer outro tema usa o SVG, que segue o acento."""
-    icons = BASE_DIR / "icons"
-    icon_theme = QIcon.themeName().lower()
-    plasma_theme = kde_setting("plasmarc", "Theme", "name").lower()
+
+def themed_icon_file(icon_theme=None, plasma_theme=None, icons_dir=None):
+    """Arte do ícone conforme o tema do sistema (air / oxygen / breeze).
+
+    Oxygen é tema de ícones (e estilo do Plasma); Air é tema do Plasma (não existe como tema de
+    ícones padrão), por isso as duas configurações são consultadas. Qualquer outro tema usa o
+    SVG dinâmico, que acompanha a cor de destaque do sistema."""
+    icons = Path(icons_dir) if icons_dir is not None else BASE_DIR / "icons"
+    fallback = icons / "konstela.svg"
+    if icon_theme is None:
+        icon_theme = QIcon.themeName()
+        if not icon_theme or icon_theme.lower() == "hicolor":
+            icon_theme = kde_setting("kdeglobals", "Icons", "Theme")
+    if plasma_theme is None:
+        plasma_theme = kde_setting("plasmarc", "Theme", "name")
+    icon_theme = icon_theme.strip().lower()
+    plasma_theme = plasma_theme.strip().lower()
+
     if icon_theme.startswith("oxygen"):
-        art = icons / "oxygen" / "konstela.png"
-    elif plasma_theme.startswith(("air", "oxygen")):
-        art = icons / "air" / "konstela.png"
-    else:
-        art = icons / "konstela.svg"
-    return art if art.is_file() else icons / "konstela.svg"
+        return _first_existing(icons / "oxygen" / "konstela.png", icons / "oxygen" / "konstela.svg", fallback)
+    if icon_theme.startswith("air"):
+        return _first_existing(icons / "air" / "konstela.png", icons / "air" / "konstela.svg", fallback)
+    if plasma_theme.startswith("oxygen"):
+        return _first_existing(icons / "oxygen" / "konstela.png", icons / "oxygen" / "konstela.svg", fallback)
+    if plasma_theme.startswith("air"):
+        return _first_existing(icons / "air" / "konstela.png", icons / "air" / "konstela.svg", fallback)
+    if icon_theme.startswith("breeze") or plasma_theme.startswith("breeze"):
+        return _first_existing(icons / "breeze" / "konstela.svg", fallback)
+    return fallback
+
+
+def _build_window_icon(icon_file):
+    """Constrói o QIcon multi-tamanho (nitidez no Wayland/HiDPI)."""
+    win_icon = QIcon()
+    path = str(icon_file)
+    for sz in (16, 22, 24, 32, 48, 64, 96, 128, 256, 512):
+        win_icon.addFile(path, QSize(sz, sz))
+    if win_icon.isNull():
+        win_icon = QIcon.fromTheme(APP_ID)
+    return win_icon
 
 
 def main():
@@ -6803,13 +6861,7 @@ def main():
     # pequeno, que o Plasma amplia → pixela na barra de tarefas. Então renderizamos o SVG em vários
     # tamanhos, dando buffers nítidos até painéis grandes/HiDPI. (O ícone do lançador no .desktop
     # continua sendo recolorido para o acento pelo KIconLoader; aqui o importante é a nitidez.)
-    _icon_file = str(themed_icon_file())
-    win_icon = QIcon()
-    for _sz in (16, 22, 24, 32, 48, 64, 96, 128, 256, 512):
-        win_icon.addFile(_icon_file, QSize(_sz, _sz))
-    if win_icon.isNull():
-        win_icon = QIcon.fromTheme(APP_ID)
-    app.setWindowIcon(win_icon)
+    app.setWindowIcon(_build_window_icon(themed_icon_file()))
 
     data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
     cache_dir = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation))

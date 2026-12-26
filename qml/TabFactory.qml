@@ -28,6 +28,7 @@ QtObject {
             profile: !hostWindow ? null : incognito ? hostWindow.incognitoProfile : hostWindow.browserProfile
             permissions: hostWindow ? hostWindow.permissions : null
             securityLog: hostWindow ? hostWindow.securityLog : null
+            brandIcon: hostWindow && hostWindow.windows ? hostWindow.windows.brandIcon : ""
             onOpenInNewTabRequested: target => hostWindow.newTab(target, true, incognito)
             onNewWindowRequested: request => hostWindow.handleNewWindow(request, incognito)
             onSecurityLogRequested: hostWindow.openSidebar("security")

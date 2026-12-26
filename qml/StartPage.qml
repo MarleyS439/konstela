@@ -12,6 +12,7 @@ Rectangle {
 
     property var store
     property bool incognito: false
+    property string brandIcon: ""
     signal openRequested(url target)
     signal openInNewTabRequested(url target)
 
@@ -118,7 +119,8 @@ Rectangle {
             // ---- marca
             Kirigami.Icon {
                 Layout.alignment: Qt.AlignHCenter
-                source: page.incognito ? "view-private" : Qt.resolvedUrl("../icons/konstela.svg")
+                source: page.incognito ? "view-private"
+                                       : (page.brandIcon || Qt.resolvedUrl("../icons/konstela.svg"))
                 implicitWidth: Kirigami.Units.iconSizes.enormous * 0.75
                 implicitHeight: implicitWidth
             }

@@ -18,6 +18,7 @@ Item {
     property var security
     property var adblock
     property bool incognito: false
+    property string brandIcon: ""
     // Grupo de abas (atribuído por Main.qml ao agrupar; vazio = aba sem grupo)
     property string tabGroupId: ""
     property string tabGroupName: ""
@@ -813,6 +814,7 @@ Item {
             StartPage {
                 store: tab.store
                 incognito: tab.incognito
+                brandIcon: tab.brandIcon
                 onOpenRequested: (target) => tab.load(target)
                 onOpenInNewTabRequested: (target) => tab.openInNewTabRequested(target)
             }
