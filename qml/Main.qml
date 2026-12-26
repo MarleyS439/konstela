@@ -55,8 +55,11 @@ Kirigami.ApplicationWindow {
         if (syncActive) { syncShow = true; syncMinTimer.restart() }
         else if (!syncMinTimer.running) syncShow = false
     }
-    // O navegador padrão pode ter mudado nas Configurações do Sistema enquanto a janela estava fora de foco
-    onActiveChanged: if (active && defaultBrowser) defaultBrowser.refresh()
+    // O navegador padrão ou o tema de ícones/Plasma podem ter mudado enquanto a janela estava fora de foco
+    onActiveChanged: if (active) {
+        if (defaultBrowser) defaultBrowser.refresh()
+        if (windows) windows.refreshThemeIcon()
+    }
     property var plasma: null               // definido por main.py (integração com o Plasma)
     property var appInfo: ({})              // definido por main.py (versões e proteções ativas)
     property var resources: null            // definido por main.py (memória: ResourceMonitor)
