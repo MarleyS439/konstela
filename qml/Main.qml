@@ -103,9 +103,23 @@ Kirigami.ApplicationWindow {
         }
         return out
     }
+    property bool sessionDirty: true
     function saveSession() {
-        if (incognitoWindow) return
-        windows.update(root, sessionUrls(), currentIndex, sessionTitles(), sessionGroups())
+        if (incognitoWindow || !sessionDirty) return
+        sessionDirty = false
+        const urls = [], titles = [], groups = []
+        for (let i = 0; i < tabs.count; i++) {
+            const t = tabAt(i)
+            if (t && !tabs.get(i).incognito && !t.isBlank) {
+                urls.push(t.pageUrl)
+                titles.push(t.pageTitle)
+                groups.push(t.tabGroupId === "" ? null : {
+                    id: t.tabGroupId, name: t.tabGroupName,
+                    color: t.tabGroupColor, collapsed: t.tabGroupCollapsed
+                })
+            }
+        }
+        windows.update(root, urls, currentIndex, titles, groups)
         windows.updateTabs(root, sessionTabs())
     }
     // Pedido do KRunner: mostrar uma aba já aberta
@@ -120,6 +134,7 @@ Kirigami.ApplicationWindow {
         }
         return false
     }
+    onCurrentIndexChanged: sessionDirty = true
     Timer { interval: 3000; repeat: true; running: true; onTriggered: root.saveSession() }
 
     function restoreTabs(urls, current, titles, groups) {
@@ -169,7 +184,7 @@ Kirigami.ApplicationWindow {
 
     property int currentIndex: 0
     property var tabItems: []
-    onTabItemsChanged: { pruneTabSelection(); Qt.callLater(syncGroups) }
+    onTabItemsChanged: { sessionDirty = true; pruneTabSelection(); Qt.callLater(syncGroups) }
     function tabAt(index) { return tabItems[index] || null }
     function createTabItem(target, incognito) {
         const item = windows.tabFactory.createTab(tabStack, root, target ? target.toString() : "", incognito === true)
@@ -204,6 +219,18 @@ Kirigami.ApplicationWindow {
     property var pendingLogin: null          // {host, user, password, update}
     property var closedUrls: []
     property bool webFullScreen: false
+    property bool browserFullScreen: false
+    property bool _wasMaximizedBeforeFullScreen: false
+    property int _prevVisibility: Window.Windowed
+    readonly property bool inFullScreen: webFullScreen || browserFullScreen
+    onVisibilityChanged: {
+        if (_prevVisibility === Window.FullScreen && visibility !== Window.FullScreen && visibility !== Window.Minimized) {
+            if (webFullScreen && root.currentView) root.currentView.triggerWebAction(WebEngineView.ExitFullScreen)
+            webFullScreen = false
+            browserFullScreen = false
+        }
+        _prevVisibility = visibility
+    }
     property bool findVisible: false
     property bool sidebarVisible: false
     property real sidebarWidth: Kirigami.Units.gridUnit * 20
@@ -925,8 +952,8 @@ Kirigami.ApplicationWindow {
             if (!t || t.pending) continue
             if (i === currentIndex || inSplit(t)) { t.lastActive = now; continue }
             if (!t.canSleep) { if (!t.view.loading) t.lastActive = Math.max(t.lastActive, now - 60000); continue }
-            if (t.view.lifecycleState === Active) t.checkUnsavedInput()
             const idle = now - t.lastActive
+            if (t.view.lifecycleState === Active && (idle > 20000 || pressure >= 1)) t.checkUnsavedInput()
             // O motor recomenda "Frozen" para aba ativa e só depois "Discarded"; com memória
             // apertada não dá para esperar: qualquer aba que ele aceite pôr em repouso serve.
             const restable = t.view.recommendedState !== Active
@@ -1127,10 +1154,39 @@ Kirigami.ApplicationWindow {
     }
 
     function setWebFullScreen(on) {
+        if (on && !inFullScreen) {
+            _wasMaximizedBeforeFullScreen = (root.visibility === Window.Maximized)
+        }
         webFullScreen = on
         // Aviso visível: uma página em tela cheia poderia imitar a interface do navegador.
-        if (on) showPassiveNotification("Tela cheia — pressione Esc para sair")
-        if (on) root.showFullScreen(); else root.showNormal()
+        if (on) {
+            showPassiveNotification("Tela cheia — pressione Esc para sair")
+            if (root.visibility !== Window.FullScreen) root.showFullScreen()
+            if (root.currentView) root.currentView.forceActiveFocus()
+        } else if (!browserFullScreen) {
+            if (_wasMaximizedBeforeFullScreen) root.showMaximized(); else root.showNormal()
+        }
+    }
+
+    function toggleFullScreen() {
+        if (webFullScreen) {
+            browserFullScreen = false
+            if (root.currentView) root.currentView.triggerWebAction(WebEngineView.ExitFullScreen)
+            if (!webFullScreen) {
+                if (_wasMaximizedBeforeFullScreen) root.showMaximized(); else root.showNormal()
+            }
+            return
+        }
+        if (browserFullScreen || root.visibility === Window.FullScreen) {
+            browserFullScreen = false
+            if (_wasMaximizedBeforeFullScreen) root.showMaximized(); else root.showNormal()
+        } else {
+            _wasMaximizedBeforeFullScreen = (root.visibility === Window.Maximized)
+            browserFullScreen = true
+            root.showFullScreen()
+            showPassiveNotification("Tela cheia — pressione F11 para sair")
+            if (root.currentView) root.currentView.forceActiveFocus()
+        }
     }
 
     // ---- senhas
@@ -1583,7 +1639,7 @@ Kirigami.ApplicationWindow {
     Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; onActivated: root.zoomIn() }
     Shortcut { sequences: [StandardKey.ZoomOut]; onActivated: root.zoomOut() }
     Shortcut { sequence: "Ctrl+0"; onActivated: root.zoomReset() }
-    Shortcut { sequence: "F11"; onActivated: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
+    Shortcut { sequence: "F11"; onActivated: root.toggleFullScreen() }
     // Ctrl+B fica para o site (negrito em editores web, como no Chrome); favoritos em Ctrl+Shift+O.
     Shortcut { sequence: "Ctrl+Shift+O"; onActivated: root.showSidebar("bookmarks") }
     Shortcut { sequence: "Ctrl+H"; onActivated: root.showSidebar("history") }
@@ -1597,7 +1653,7 @@ Kirigami.ApplicationWindow {
     }
     Shortcut {
         sequence: "Escape"
-        enabled: root.selectedTabs.length > 1 && !root.webFullScreen
+        enabled: root.selectedTabs.length > 1 && !root.inFullScreen
         onActivated: root.clearTabSelection()
     }
 
@@ -1616,7 +1672,7 @@ Kirigami.ApplicationWindow {
             TabStrip {
                 id: tabStrip
                 Layout.fillWidth: true
-                visible: !root.webFullScreen && !(root.store && root.store.verticalTabs)
+                visible: !root.inFullScreen && !(root.store && root.store.verticalTabs)
                 model: tabs
                 tabItems: root.tabItems
                 currentIndex: root.currentIndex
@@ -1652,7 +1708,7 @@ Kirigami.ApplicationWindow {
             QQC2.ToolBar {
                 id: navBar
                 Layout.fillWidth: true
-                visible: !root.webFullScreen
+                visible: !root.inFullScreen
                 Kirigami.Theme.colorSet: Kirigami.Theme.Window
                 Kirigami.Theme.inherit: false
                 topPadding: Kirigami.Units.smallSpacing
@@ -1792,14 +1848,168 @@ Kirigami.ApplicationWindow {
 
                     NavButton {
                         id: starButton
-                        readonly property bool marked: root.store.bookmarks, root.currentView !== null && root.store.isBookmarked(root.currentView.url.toString())
+                        readonly property bool marked: (root.store.bookmarkRevision, root.currentView !== null && root.store.isBookmarked(root.currentView.url.toString()))
                         enabled: root.currentTab && !root.currentTab.isBlank
                         icon.name: marked ? "starred-symbolic" : "non-starred-symbolic"
                         icon.color: marked ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
-                        onClicked: if (enabled) root.store.toggleBookmark(root.currentView.url.toString(),
-                                                                          root.currentView.title,
-                                                                          root.currentTab.iconUrl)
-                        tip: marked ? "Remover dos favoritos" : "Adicionar aos favoritos (Ctrl+D)"
+                        down: bookmarkPopup.visible || pressed
+                        property bool _wasOpen: false
+                        onPressed: _wasOpen = bookmarkPopup.visible
+                        onClicked: {
+                            if (!enabled) return
+                            if (_wasOpen) { _wasOpen = false; bookmarkPopup.close(); return }
+                            const u = root.currentView.url.toString()
+                            if (!marked) {
+                                root.store.addBookmarkToFolder(u, root.currentView.title, root.currentTab.iconUrl, "")
+                            }
+                            bookmarkPopup.openFor(u)
+                        }
+                        tip: marked ? "Editar favorito ou escolher pasta (Ctrl+D)" : "Adicionar aos favoritos (Ctrl+D)"
+
+                        QQC2.Popup {
+                            id: bookmarkPopup
+                            property string bmUrl: ""
+                            property var folderChoices: []
+                            property bool creatingFolder: false
+                            x: Math.min(0, parent.width - width)
+                            y: parent.height + Kirigami.Units.smallSpacing
+                            width: Kirigami.Units.gridUnit * 20
+                            padding: Kirigami.Units.largeSpacing
+                            modal: true
+                            dim: false
+                            closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
+
+                            background: Kirigami.ShadowedRectangle {
+                                Kirigami.Theme.colorSet: Kirigami.Theme.View
+                                Kirigami.Theme.inherit: false
+                                color: Kirigami.Theme.backgroundColor
+                                radius: Kirigami.Units.cornerRadius * 2
+                                border.width: 1
+                                border.color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
+                                shadow.size: Kirigami.Units.gridUnit
+                                shadow.yOffset: 2
+                                shadow.color: Qt.rgba(0, 0, 0, 0.25)
+                            }
+
+                            function refreshFolders(selectId) {
+                                const list = [{ id: "", label: "Favoritos (Raiz)" }]
+                                for (const f of root.store.allFolders()) {
+                                    list.push({ id: f.id, label: "  ".repeat(f.depth) + f.name })
+                                }
+                                folderChoices = list
+                                const target = selectId !== undefined ? selectId : root.store.bookmarkFolder(bmUrl)
+                                const idx = list.findIndex(x => x.id === target)
+                                bmFolderCombo.currentIndex = idx >= 0 ? idx : 0
+                            }
+
+                            function openFor(u) {
+                                bmUrl = u
+                                bmTitleField.text = root.store.bookmarkTitle(u) || (root.currentView ? root.currentView.title : "")
+                                creatingFolder = false
+                                newFolderField.text = ""
+                                refreshFolders()
+                                open()
+                                bmTitleField.forceActiveFocus()
+                                bmTitleField.selectAll()
+                            }
+
+                            function saveAndClose() {
+                                if (bmUrl && bmTitleField.text.trim()) {
+                                    root.store.updateBookmarkTitle(bmUrl, bmTitleField.text.trim())
+                                }
+                                close()
+                            }
+
+                            contentItem: ColumnLayout {
+                                spacing: Kirigami.Units.mediumSpacing
+
+                                Kirigami.Heading {
+                                    level: 4
+                                    text: "Favorito salvo"
+                                }
+
+                                QQC2.TextField {
+                                    id: bmTitleField
+                                    Layout.fillWidth: true
+                                    placeholderText: "Nome do favorito"
+                                    onAccepted: bookmarkPopup.saveAndClose()
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Kirigami.Units.smallSpacing
+                                    QQC2.ComboBox {
+                                        id: bmFolderCombo
+                                        Layout.fillWidth: true
+                                        model: bookmarkPopup.folderChoices
+                                        textRole: "label"
+                                        onActivated: (idx) => {
+                                            const item = bookmarkPopup.folderChoices[idx]
+                                            if (item && bookmarkPopup.bmUrl) {
+                                                root.store.moveBookmarkToFolder(bookmarkPopup.bmUrl, item.id)
+                                            }
+                                        }
+                                    }
+                                    QQC2.ToolButton {
+                                        icon.name: "folder-new"
+                                        checked: bookmarkPopup.creatingFolder
+                                        onClicked: {
+                                            bookmarkPopup.creatingFolder = !bookmarkPopup.creatingFolder
+                                            if (bookmarkPopup.creatingFolder) newFolderField.forceActiveFocus()
+                                        }
+                                        QQC2.ToolTip.text: "Nova pasta"
+                                        QQC2.ToolTip.visible: hovered
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: bookmarkPopup.creatingFolder
+                                    spacing: Kirigami.Units.smallSpacing
+                                    QQC2.TextField {
+                                        id: newFolderField
+                                        Layout.fillWidth: true
+                                        placeholderText: "Nome da nova pasta"
+                                        onAccepted: createFolderBtn.clicked()
+                                    }
+                                    QQC2.Button {
+                                        id: createFolderBtn
+                                        text: "Criar"
+                                        enabled: newFolderField.text.trim().length > 0
+                                        onClicked: {
+                                            const parentId = bmFolderCombo.currentIndex >= 0 && bookmarkPopup.folderChoices[bmFolderCombo.currentIndex]
+                                                ? bookmarkPopup.folderChoices[bmFolderCombo.currentIndex].id : ""
+                                            const fid = root.store.createBookmarkFolder(newFolderField.text, parentId)
+                                            if (fid) {
+                                                root.store.moveBookmarkToFolder(bookmarkPopup.bmUrl, fid)
+                                                bookmarkPopup.creatingFolder = false
+                                                newFolderField.text = ""
+                                                bookmarkPopup.refreshFolders(fid)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    QQC2.Button {
+                                        text: "Remover"
+                                        icon.name: "edit-delete"
+                                        onClicked: {
+                                            if (bookmarkPopup.bmUrl) root.store.removeBookmark(bookmarkPopup.bmUrl)
+                                            bookmarkPopup.close()
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    QQC2.Button {
+                                        text: "Concluído"
+                                        icon.name: "dialog-ok-apply"
+                                        highlighted: true
+                                        onClicked: bookmarkPopup.saveAndClose()
+                                    }
+                                }
+                            }
+                        }
                     }
                     NavButton {
                         id: extButton
@@ -2010,7 +2220,7 @@ Kirigami.ApplicationWindow {
                                     }
                                 }
                             }
-                            HintMenuItem { hint: "F11"; text: "Tela cheia"; icon.name: "view-fullscreen"; onTriggered: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen() }
+                            HintMenuItem { hint: "F11"; text: root.inFullScreen ? "Sair da tela cheia" : "Tela cheia"; icon.name: root.inFullScreen ? "view-restore" : "view-fullscreen"; onTriggered: root.toggleFullScreen() }
                             QQC2.MenuSeparator {}
                             HintMenuItem { hint: "Ctrl+Shift+O"; text: "Painel lateral"; icon.name: "sidebar-expand-left"; onTriggered: root.showSidebar("bookmarks") }
                             HintMenuItem { hint: "F12"; text: "Ferramentas do desenvolvedor"; icon.name: "tools"; onTriggered: devPanel.toggle(root.currentTab) }
@@ -2039,7 +2249,7 @@ Kirigami.ApplicationWindow {
             LoadingBar {
                 id: progressTrack
                 Layout.fillWidth: true
-                visible: !root.webFullScreen
+                visible: !root.inFullScreen
                 loading: root.currentView !== null && root.currentView.loading
                 progress: root.currentView ? root.currentView.loadProgress : 0
             }
@@ -2182,7 +2392,7 @@ Kirigami.ApplicationWindow {
                 // Lista de abas na lateral (modo vertical, ligado em Ajustes → Abas)
                 VerticalTabStrip {
                     id: verticalTabStrip
-                    readonly property bool shown: root.store && root.store.verticalTabs && !root.webFullScreen
+                    readonly property bool shown: root.store && root.store.verticalTabs && !root.inFullScreen
                     Layout.fillHeight: true
                     Layout.preferredWidth: shown ? (expanded ? root.verticalTabsWidth : collapsedWidth) : 0
                     Behavior on Layout.preferredWidth { NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
@@ -2238,7 +2448,7 @@ Kirigami.ApplicationWindow {
                 // O painel desliza pela esquerda; a largura anima ao abrir e fechar.
                 Item {
                     id: sidebarHolder
-                    readonly property bool shown: root.sidebarVisible && !root.webFullScreen
+                    readonly property bool shown: root.sidebarVisible && !root.inFullScreen
                     Layout.fillHeight: true
                     Layout.preferredWidth: shown ? root.sidebarWidth : 0
                     visible: Layout.preferredWidth > 0
@@ -2384,7 +2594,7 @@ Kirigami.ApplicationWindow {
                         function onSplitSecondTabChanged() { tabStack.scheduleLayout() }
                         function onSplitOrientationChanged() { tabStack.scheduleLayout() }
                         function onSplitRatioChanged() { tabStack.layoutTabs() }
-                        function onWebFullScreenChanged() { tabStack.scheduleLayout() }
+                        function onInFullScreenChanged() { tabStack.scheduleLayout() }
                     }
 
                     // Foco visual e clique para ativar cada painel no modo dividido

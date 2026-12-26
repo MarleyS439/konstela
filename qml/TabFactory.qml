@@ -24,12 +24,17 @@ QtObject {
             security: hostWindow ? hostWindow.security : null
             adblock: hostWindow ? hostWindow.adblock : null
             waveActive: !!(hostWindow && hostWindow.store && hostWindow.store.audioWaves)
-                        && view.recentlyAudible && !hostWindow.webFullScreen
+                        && view.recentlyAudible && !hostWindow.inFullScreen
             profile: !hostWindow ? null : incognito ? hostWindow.incognitoProfile : hostWindow.browserProfile
             permissions: hostWindow ? hostWindow.permissions : null
             securityLog: hostWindow ? hostWindow.securityLog : null
             brandIcon: hostWindow && hostWindow.windows ? hostWindow.windows.brandIcon : ""
             onOpenInNewTabRequested: target => hostWindow.newTab(target, true, incognito)
+            onPageUrlChanged: if (hostWindow) hostWindow.sessionDirty = true
+            onPageTitleChanged: if (hostWindow) hostWindow.sessionDirty = true
+            onTabGroupIdChanged: if (hostWindow) hostWindow.sessionDirty = true
+            onTabGroupNameChanged: if (hostWindow) hostWindow.sessionDirty = true
+            onTabGroupCollapsedChanged: if (hostWindow) hostWindow.sessionDirty = true
             onNewWindowRequested: request => hostWindow.handleNewWindow(request, incognito)
             onSecurityLogRequested: hostWindow.openSidebar("security")
             onPermissionRequested: permission => hostWindow.handlePermission(permission, tabDelegate, incognito)

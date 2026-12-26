@@ -47,7 +47,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.35"
+APP_VERSION = "1.0.36"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -335,6 +335,7 @@ class Store(QObject):
     """Favoritos, histórico, buscadores e preferências (JSON em ~/.local/share/konstela)."""
 
     bookmarksChanged = Signal()
+    foldersChanged = Signal()
     historyChanged = Signal()
     topSitesChanged = Signal()                 # só quando a lista de mais visitados muda de fato
     downloadHistoryChanged = Signal()
@@ -367,6 +368,14 @@ class Store(QObject):
         dl = self._load("downloads.json", [])
         self._downloads = [d for d in dl if isinstance(d, dict) and isinstance(d.get("path"), str)] if isinstance(dl, list) else []
         self._settings = self._load("settings.json", {})
+        self._settings["bookmarkFolders"] = self._clean_folders(self._settings.get("bookmarkFolders", []))
+        self._bookmark_rev = 0
+        self._folder_rev = 0
+        self._engine_rev = 0
+        self._bookmark_urls = set()
+        self._folder_map = {}
+        self._ranked_cache = None
+        self._rebuild_bookmark_index()
         self._settings.setdefault("engines", [dict(e) for e in DEFAULT_ENGINES])
         self._settings.setdefault("defaultEngine", "ddg")
         self._settings.setdefault("neverSave", [])
@@ -392,6 +401,10 @@ class Store(QObject):
         self._save_timer = QTimer(self, singleShot=True, interval=1500)
         self._save_timer.timeout.connect(self.flush)
         self._top = None
+        self._top_timer = QTimer(self, singleShot=True, interval=350)
+        self._top_timer.timeout.connect(self._do_refresh_top)
+        self.historyChanged.connect(self._invalidate_ranked)
+        self.bookmarksChanged.connect(self._invalidate_ranked)
         self.historyChanged.connect(self._refresh_top)
         self.bookmarksChanged.connect(self._refresh_top)
 
@@ -403,7 +416,12 @@ class Store(QObject):
 
     def _save(self, name, data):
         # 0600 como permissions.json: histórico, favoritos e sessão só para o próprio usuário
-        write_private(self._dir / name, json.dumps(data, ensure_ascii=False, indent=1))
+        # history.json usa JSON compacto para reduzir tempo de serialização e leitura em listas grandes
+        if name == "history.json":
+            text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        else:
+            text = json.dumps(data, ensure_ascii=False, indent=1)
+        write_private(self._dir / name, text)
 
     def _save_later(self, name):
         # Favoritos: 1,5 s. Histórico (o arquivo inteiro a cada página visitada): junta as visitas
@@ -425,14 +443,85 @@ class Store(QObject):
     def _save_settings(self):
         self._save("settings.json", self._settings)
 
-    # ---- favoritos
+    # ---- favoritos e pastas
+    @staticmethod
+    def _clean_folders(raw):
+        if not isinstance(raw, list):
+            return []
+        out, seen = [], set()
+        for f in raw:
+            if not isinstance(f, dict):
+                continue
+            fid = str(f.get("id") or "").strip()[:120]
+            name = str(f.get("name") or "").strip()[:120]
+            parent = str(f.get("parent") or "").strip()[:120]
+            if not fid or not name or fid in seen:
+                continue
+            seen.add(fid)
+            out.append({"id": fid, "name": name, "parent": parent if parent != fid else ""})
+        by_id = {f["id"]: f for f in out}
+        # Quebra ciclos ou referências a pais inexistentes
+        for f in out:
+            if f["parent"] not in by_id:
+                f["parent"] = ""
+                continue
+            cur, trail = f["parent"], {f["id"]}
+            while cur:
+                if cur in trail:
+                    f["parent"] = ""
+                    break
+                trail.add(cur)
+                cur = by_id[cur]["parent"] if cur in by_id else ""
+        return out
+
+    def _rebuild_bookmark_index(self):
+        self._bookmark_urls = {b["url"] for b in self._bookmarks if isinstance(b, dict) and b.get("url")}
+        self._folder_map = {f["id"]: f for f in self._settings.get("bookmarkFolders", [])}
+
+    def _valid_folder_id(self, fid):
+        return fid if isinstance(fid, str) and fid in self._folder_map else ""
+
     @Property("QVariantList", notify=bookmarksChanged)
     def bookmarks(self):
         return self._bookmarks
 
+    @Property(int, notify=bookmarksChanged)
+    def bookmarkRevision(self):
+        return self._bookmark_rev
+
+    @Property(int, notify=foldersChanged)
+    def folderRevision(self):
+        return self._folder_rev
+
+    @Property(int, notify=bookmarksChanged)
+    def bookmarkCount(self):
+        return len(self._bookmarks)
+
     @Slot(str, result=bool)
     def isBookmarked(self, url):
-        return any(b["url"] == url for b in self._bookmarks)
+        return url in self._bookmark_urls
+
+    @Slot(str, result=str)
+    def bookmarkFolder(self, url):
+        for b in self._bookmarks:
+            if b["url"] == url:
+                return self._valid_folder_id(b.get("folder", ""))
+        return ""
+
+    @Slot(str, result=str)
+    def bookmarkTitle(self, url):
+        for b in self._bookmarks:
+            if b["url"] == url:
+                return b.get("title", "")
+        return ""
+
+    def _emit_bookmarks(self, emit_history=False):
+        self._rebuild_bookmark_index()
+        self._bookmark_rev += 1
+        self._save("bookmarks.json", self._bookmarks)
+        self.bookmarksChanged.emit()
+        if emit_history:
+            self.historyChanged.emit()
 
     @Slot(str, str, str)
     def toggleBookmark(self, url, title, icon):
@@ -444,15 +533,75 @@ class Store(QObject):
             self._bookmarks = [b for b in self._bookmarks if b["url"] != url]
         else:
             self._bookmarks = self._bookmarks + [{"url": url, "title": title or url, "icon": self.durable_icon(icon)}]
-        self._save("bookmarks.json", self._bookmarks)
-        self.bookmarksChanged.emit()
-        self.historyChanged.emit()               # mais visitados excluem os fixados
+        self._emit_bookmarks(emit_history=True)       # mais visitados excluem os fixados
+
+    @Slot(str, str, str, str)
+    def addBookmarkToFolder(self, url, title, icon, folder_id):
+        if not url or url == "about:blank":
+            return
+        if QUrl(url).scheme().lower() in ("javascript", "vbscript", "data"):
+            return
+        fid = self._valid_folder_id(folder_id)
+        for i, b in enumerate(self._bookmarks):
+            if b["url"] == url:
+                nb = dict(b)
+                if title:
+                    nb["title"] = title
+                if icon:
+                    di = self.durable_icon(icon)
+                    if di:
+                        nb["icon"] = di
+                if fid:
+                    nb["folder"] = fid
+                else:
+                    nb.pop("folder", None)
+                self._bookmarks = self._bookmarks[:i] + [nb] + self._bookmarks[i + 1:]
+                self._emit_bookmarks()
+                return
+        entry = {"url": url, "title": title or url, "icon": self.durable_icon(icon)}
+        if fid:
+            entry["folder"] = fid
+        self._bookmarks = self._bookmarks + [entry]
+        self._emit_bookmarks(emit_history=True)
+
+    @Slot(str, str)
+    def updateBookmarkTitle(self, url, title):
+        clean = (title or "").strip()[:1000]
+        if not clean:
+            return
+        for i, b in enumerate(self._bookmarks):
+            if b["url"] == url:
+                if b.get("title") == clean:
+                    return
+                nb = dict(b, title=clean)
+                self._bookmarks = self._bookmarks[:i] + [nb] + self._bookmarks[i + 1:]
+                self._emit_bookmarks()
+                return
+
+    @Slot(str, str, result=bool)
+    def moveBookmarkToFolder(self, url, folder_id):
+        fid = self._valid_folder_id(folder_id)
+        for i, b in enumerate(self._bookmarks):
+            if b["url"] == url:
+                cur = self._valid_folder_id(b.get("folder", ""))
+                if cur == fid:
+                    return True
+                nb = dict(b)
+                if fid:
+                    nb["folder"] = fid
+                else:
+                    nb.pop("folder", None)
+                self._bookmarks = self._bookmarks[:i] + [nb] + self._bookmarks[i + 1:]
+                self._emit_bookmarks()
+                return True
+        return False
 
     @Slot(str)
     def removeBookmark(self, url):
+        if url not in self._bookmark_urls:
+            return
         self._bookmarks = [b for b in self._bookmarks if b["url"] != url]
-        self._save("bookmarks.json", self._bookmarks)
-        self.bookmarksChanged.emit()
+        self._emit_bookmarks(emit_history=True)
 
     @Slot("QStringList")
     def setBookmarkOrder(self, urls):
@@ -463,8 +612,275 @@ class Store(QObject):
         if [b["url"] for b in new] == [b["url"] for b in self._bookmarks]:
             return
         self._bookmarks = new
-        self._save("bookmarks.json", self._bookmarks)
-        self.bookmarksChanged.emit()
+        self._emit_bookmarks()
+
+    @Slot("QStringList", str)
+    def setBookmarkOrderInFolder(self, urls, folder_id):
+        """Reordena apenas os favoritos dentro de `folder_id`, mantendo os de outras pastas."""
+        fid = self._valid_folder_id(folder_id)
+        pos = {u: i for i, u in enumerate(urls)}
+        slots = [i for i, b in enumerate(self._bookmarks) if self._valid_folder_id(b.get("folder", "")) == fid]
+        if len(slots) < 2:
+            return
+        items = [self._bookmarks[i] for i in slots]
+        ordered = sorted(items, key=lambda b: (pos.get(b["url"], len(pos)), 0))
+        if [b["url"] for b in ordered] == [b["url"] for b in items]:
+            return
+        new = list(self._bookmarks)
+        for slot, item in zip(slots, ordered):
+            new[slot] = item
+        self._bookmarks = new
+        self._emit_bookmarks()
+
+    @Slot(str, str, result=str)
+    def createBookmarkFolder(self, name, parent_id=""):
+        clean = (name or "").strip()[:120]
+        if not clean:
+            return ""
+        pid = self._valid_folder_id(parent_id)
+        fid = f"f_{int(time.time() * 1000)}_{secrets.token_hex(3)}"
+        self._settings["bookmarkFolders"] = self._settings["bookmarkFolders"] + [{"id": fid, "name": clean, "parent": pid}]
+        self._rebuild_bookmark_index()
+        self._folder_rev += 1
+        self._save_settings()
+        self.foldersChanged.emit()
+        return fid
+
+    @Slot(str, str, result=bool)
+    def renameBookmarkFolder(self, folder_id, new_name):
+        clean = (new_name or "").strip()[:120]
+        if not clean or folder_id not in self._folder_map:
+            return False
+        folders = self._settings["bookmarkFolders"]
+        for i, f in enumerate(folders):
+            if f["id"] == folder_id:
+                if f["name"] == clean:
+                    return True
+                self._settings["bookmarkFolders"] = folders[:i] + [dict(f, name=clean)] + folders[i + 1:]
+                self._rebuild_bookmark_index()
+                self._folder_rev += 1
+                self._save_settings()
+                self.foldersChanged.emit()
+                return True
+        return False
+
+    @Slot(str, bool)
+    def deleteBookmarkFolder(self, folder_id, delete_contents=False):
+        if folder_id not in self._folder_map:
+            return
+        folders = self._settings["bookmarkFolders"]
+        target_parent = self._folder_map[folder_id].get("parent", "")
+        if delete_contents:
+            children = {}
+            for f in folders:
+                children.setdefault(f.get("parent", ""), []).append(f["id"])
+            remove_ids, stack = set(), [folder_id]
+            while stack:
+                cur = stack.pop()
+                if cur in remove_ids:
+                    continue
+                remove_ids.add(cur)
+                stack.extend(children.get(cur, []))
+            self._settings["bookmarkFolders"] = [f for f in folders if f["id"] not in remove_ids]
+            new_bm = [b for b in self._bookmarks if self._valid_folder_id(b.get("folder", "")) not in remove_ids]
+            bm_changed = len(new_bm) != len(self._bookmarks)
+            self._bookmarks = new_bm
+        else:
+            new_folders = []
+            for f in folders:
+                if f["id"] == folder_id:
+                    continue
+                if f.get("parent", "") == folder_id:
+                    new_folders.append(dict(f, parent=target_parent))
+                else:
+                    new_folders.append(f)
+            self._settings["bookmarkFolders"] = new_folders
+            bm_changed = False
+            new_bm = []
+            for b in self._bookmarks:
+                if b.get("folder") == folder_id:
+                    nb = dict(b)
+                    if target_parent:
+                        nb["folder"] = target_parent
+                    else:
+                        nb.pop("folder", None)
+                    new_bm.append(nb)
+                    bm_changed = True
+                else:
+                    new_bm.append(b)
+            self._bookmarks = new_bm
+        self._rebuild_bookmark_index()
+        self._folder_rev += 1
+        self._save_settings()
+        if bm_changed:
+            self._bookmark_rev += 1
+            self._save("bookmarks.json", self._bookmarks)
+            self.bookmarksChanged.emit()
+            if delete_contents:
+                self.historyChanged.emit()
+        self.foldersChanged.emit()
+
+    @Slot(result="QVariantList")
+    def allFolders(self):
+        """Todas as pastas em ordem hierárquica, com profundidade (depth) para menus e seletores."""
+        by_parent = {}
+        for f in self._settings.get("bookmarkFolders", []):
+            pid = self._valid_folder_id(f.get("parent", ""))
+            by_parent.setdefault(pid, []).append(f)
+        out = []
+
+        def walk(pid, depth):
+            for f in by_parent.get(pid, []):
+                out.append({"id": f["id"], "name": f["name"], "parent": pid, "depth": depth})
+                walk(f["id"], depth + 1)
+
+        walk("", 0)
+        return out
+
+    @Slot(str, result="QVariantMap")
+    def homeFolderView(self, folder_id):
+        """Visão de uma pasta para a página inicial (cálculo único em Python para alta performance)."""
+        fid = self._valid_folder_id(folder_id)
+        crumbs, cur, seen = [], fid, set()
+        while cur and cur not in seen and cur in self._folder_map:
+            seen.add(cur)
+            f = self._folder_map[cur]
+            crumbs.append({"id": f["id"], "name": f["name"]})
+            cur = self._valid_folder_id(f.get("parent", ""))
+        crumbs.reverse()
+        breadcrumbs = [{"id": "", "name": "Favoritos"}] + crumbs
+
+        bm_counts, sub_counts = {}, {}
+        for f in self._settings.get("bookmarkFolders", []):
+            p = self._valid_folder_id(f.get("parent", ""))
+            sub_counts[p] = sub_counts.get(p, 0) + 1
+        view_bms = []
+        for b in self._bookmarks:
+            bf = self._valid_folder_id(b.get("folder", ""))
+            bm_counts[bf] = bm_counts.get(bf, 0) + 1
+            if bf == fid:
+                host = strip_scheme(b["url"]).split("/")[0]
+                view_bms.append({
+                    "url": b["url"],
+                    "title": b.get("title") or host,
+                    "icon": b.get("icon", ""),
+                    "folder": bf,
+                    "host": host[4:] if host.startswith("www.") else host,
+                })
+
+        view_folders = []
+        for f in self._settings.get("bookmarkFolders", []):
+            if self._valid_folder_id(f.get("parent", "")) == fid:
+                bc = bm_counts.get(f["id"], 0)
+                sc = sub_counts.get(f["id"], 0)
+                view_folders.append({
+                    "id": f["id"],
+                    "name": f["name"],
+                    "parent": fid,
+                    "bookmarkCount": bc,
+                    "subfolderCount": sc,
+                    "totalCount": bc + sc,
+                })
+
+        return {
+            "folderId": fid,
+            "breadcrumbs": breadcrumbs,
+            "folders": view_folders,
+            "bookmarks": view_bms,
+            "totalBookmarks": len(self._bookmarks),
+            "totalFolders": len(self._settings.get("bookmarkFolders", [])),
+        }
+
+    @Slot(str, "QStringList", result="QVariantList")
+    def sidebarBookmarkTree(self, query, collapsed_ids):
+        """Árvore achatada de pastas e favoritos para o ListView virtualizado do painel lateral."""
+        q = (query or "").strip().lower()
+        collapsed = set(collapsed_ids or [])
+        folders = self._settings.get("bookmarkFolders", [])
+        sub_map = {}
+        for f in folders:
+            pid = self._valid_folder_id(f.get("parent", ""))
+            sub_map.setdefault(pid, []).append(f)
+        bm_map = {}
+        for b in self._bookmarks:
+            fid = self._valid_folder_id(b.get("folder", ""))
+            bm_map.setdefault(fid, []).append(b)
+
+        # Contagem recursiva de favoritos por pasta (memoizada)
+        count_cache = {}
+
+        def total_in(fid):
+            if fid in count_cache:
+                return count_cache[fid]
+            n = len(bm_map.get(fid, []))
+            for sf in sub_map.get(fid, []):
+                n += total_in(sf["id"])
+            count_cache[fid] = n
+            return n
+
+        if q:
+            match_cache = {}
+
+            def matches_folder(fid):
+                if fid in match_cache:
+                    return match_cache[fid]
+                f = self._folder_map.get(fid)
+                hit = bool(f and q in f["name"].lower())
+                if not hit:
+                    for b in bm_map.get(fid, []):
+                        if q in b["url"].lower() or q in str(b.get("title") or "").lower():
+                            hit = True
+                            break
+                if not hit:
+                    for sf in sub_map.get(fid, []):
+                        if matches_folder(sf["id"]):
+                            hit = True
+                            break
+                match_cache[fid] = hit
+                return hit
+
+        out = []
+
+        def walk(pid, depth):
+            for f in sub_map.get(pid, []):
+                if q and not matches_folder(f["id"]):
+                    continue
+                fname_hit = bool(q and q in f["name"].lower())
+                expanded = True if q else (f["id"] not in collapsed)
+                out.append({
+                    "isFolder": True,
+                    "id": f["id"],
+                    "name": f["name"],
+                    "parent": pid,
+                    "depth": depth,
+                    "count": total_in(f["id"]),
+                    "expanded": expanded,
+                })
+                if expanded:
+                    walk(f["id"], depth + 1)
+                    for b in bm_map.get(f["id"], []):
+                        if not q or fname_hit or q in b["url"].lower() or q in str(b.get("title") or "").lower():
+                            out.append({
+                                "isFolder": False,
+                                "url": b["url"],
+                                "title": b.get("title") or b["url"],
+                                "icon": b.get("icon", ""),
+                                "folder": f["id"],
+                                "depth": depth + 1,
+                            })
+
+        walk("", 0)
+        for b in bm_map.get("", []):
+            if not q or q in b["url"].lower() or q in str(b.get("title") or "").lower():
+                out.append({
+                    "isFolder": False,
+                    "url": b["url"],
+                    "title": b.get("title") or b["url"],
+                    "icon": b.get("icon", ""),
+                    "folder": "",
+                    "depth": 0,
+                })
+        return out
 
     # ---- histórico
     @Property("QVariantList", notify=historyChanged)
@@ -567,11 +983,18 @@ class Store(QObject):
             self._top = self._compute_top()
         return self._top
 
+    def _invalidate_ranked(self):
+        self._ranked_cache = None
+
     def _refresh_top(self):
-        # Avisa a página inicial só quando a lista muda: uma visita a um site que não está
-        # entre os mais visitados não recria os cartões
+        # Avisa a página inicial só quando a lista muda: agrupa rajadas (visita + título + ícone)
         if self._top is None:
             return                              # ninguém leu ainda
+        self._top_timer.start()
+
+    def _do_refresh_top(self):
+        if self._top is None:
+            return
         new = self._compute_top()
         if new != self._top:
             self._top = new
@@ -699,9 +1122,11 @@ class Store(QObject):
         self.prefsChanged.emit()
 
     def _ranked(self):
-        """Favoritos primeiro, depois histórico por número de visitas e recência."""
-        hist = sorted(self._history, key=lambda h: (h.get("visits", 1), h.get("time", 0)), reverse=True)
-        return self._bookmarks + hist
+        """Favoritos primeiro, depois histórico por número de visitas e recência (com cache)."""
+        if self._ranked_cache is None:
+            hist = sorted(self._history, key=lambda h: (h.get("visits", 1), h.get("time", 0)), reverse=True)
+            self._ranked_cache = self._bookmarks + hist
+        return self._ranked_cache
 
     @Slot(str, result=str)
     def complete(self, typed):
@@ -790,6 +1215,10 @@ class Store(QObject):
         self.engineIconsChanged.emit()
 
     # ---- buscadores
+    @Property(int, notify=enginesChanged)
+    def engineRevision(self):
+        return self._engine_rev
+
     @Property("QVariantList", notify=enginesChanged)
     def engines(self):
         return self._settings["engines"]
@@ -810,11 +1239,15 @@ class Store(QObject):
     def engine(self, engine_id):
         return self._engine(engine_id) or {}
 
+    def _emit_engines(self):
+        self._engine_rev += 1
+        self._save_settings()
+        self.enginesChanged.emit()
+
     @Slot(str)
     def setDefaultEngine(self, engine_id):
         self._settings["defaultEngine"] = engine_id
-        self._save_settings()
-        self.enginesChanged.emit()
+        self._emit_engines()
 
     def _validate(self, name, keyword, url, ignore_id=""):
         if not name.strip():
@@ -836,8 +1269,7 @@ class Store(QObject):
         self._settings["engines"].append({
             "id": uuid.uuid4().hex[:8], "name": name.strip(),
             "keyword": keyword.strip(), "url": url.strip()})
-        self._save_settings()
-        self.enginesChanged.emit()
+        self._emit_engines()
         return ""
 
     @Slot(str, str, str, str, result=str)
@@ -848,8 +1280,7 @@ class Store(QObject):
         for e in self._settings["engines"]:
             if e["id"] == engine_id:
                 e.update(name=name.strip(), keyword=keyword.strip(), url=url.strip())
-        self._save_settings()
-        self.enginesChanged.emit()
+        self._emit_engines()
         return ""
 
     @Slot(str)
@@ -857,15 +1288,13 @@ class Store(QObject):
         if len(self._settings["engines"]) <= 1:
             return
         self._settings["engines"] = [e for e in self._settings["engines"] if e["id"] != engine_id]
-        self._save_settings()
-        self.enginesChanged.emit()
+        self._emit_engines()
 
     @Slot()
     def resetEngines(self):
         self._settings["engines"] = [dict(e) for e in DEFAULT_ENGINES]
         self._settings["defaultEngine"] = "ddg"
-        self._save_settings()
-        self.enginesChanged.emit()
+        self._emit_engines()
 
     @Slot(str, str, result=str)
     def searchUrl(self, text, engine_id):
@@ -1738,6 +2167,10 @@ class Passwords(QObject):
         return (BASE_DIR / "js" / "passwords.js").read_text(encoding="utf-8")
 
     # ---- estado para o QML
+    @Property(int, notify=entriesChanged)
+    def entryCount(self):
+        return len(self._entries)
+
     @Property("QVariantList", notify=entriesChanged)
     def entries(self):
         return [{"host": e["host"], "user": e["user"]} for e in self._entries]
@@ -2118,6 +2551,7 @@ class NextcloudSync(QObject):
         self._every = QTimer(self, interval=10 * 60 * 1000)
         self._every.timeout.connect(self.syncNow)
         store.bookmarksChanged.connect(self._changed)
+        store.foldersChanged.connect(self._changed)
         passwords.entriesChanged.connect(self._changed)
         passwords.stateChanged.connect(self._pw_state)
         self._was_unlocked = False
@@ -2465,10 +2899,11 @@ class NextcloudSync(QObject):
         self._again = False
         self.stateChanged.emit()
         snap = [dict(b) for b in self._store._bookmarks]
+        folder_snap = [dict(f) for f in self._store._settings.get("bookmarkFolders", [])]
         mkey = self._pw._key if self._st["passwords"] else None
         opts = (self._st["bookmarks"], self._st["passwords"], int(self._st.get("seq", 0)))
         base = json.loads(json.dumps(self._st["base"]))
-        self._thread(lambda: self._sync_run(snap, mkey, opts, base), "nextcloud-sync")
+        self._thread(lambda: self._sync_run(snap, mkey, opts, base, folder_snap=folder_snap), "nextcloud-sync")
 
     # ---- a sincronização em si (thread própria)
     def _merge(self, local, remote, base, now):
@@ -2518,10 +2953,27 @@ class NextcloudSync(QObject):
         if not isinstance(url, str) or not url or len(url) > 8192 or any(ord(ch) <= 32 or ord(ch) == 127 for ch in url) \
                 or QUrl(url).scheme().lower() in ("javascript", "vbscript", "data"):
             return None
-        title, icon = c.get("title", ""), c.get("icon", "")
-        return {"url": url, "title": title[:1000] if isinstance(title, str) else "",
-                "icon": icon if isinstance(icon, str) and len(icon) <= 8192
-                               and not icon.startswith(("image:", "qrc:")) else ""}
+        title, icon, folder = c.get("title", ""), c.get("icon", ""), c.get("folder", "")
+        out = {"url": url, "title": title[:1000] if isinstance(title, str) else "",
+               "icon": icon if isinstance(icon, str) and len(icon) <= 8192
+                              and not icon.startswith(("image:", "qrc:")) else ""}
+        if isinstance(folder, str) and folder and len(folder) <= 120:
+            out["folder"] = folder
+        return out
+
+    @staticmethod
+    def _folder_ok(c):
+        """Pasta de favoritos vinda do cofre."""
+        if not isinstance(c, dict):
+            return None
+        fid, name = c.get("id"), c.get("name")
+        if not isinstance(fid, str) or not fid or len(fid) > 120:
+            return None
+        if not isinstance(name, str) or not name.strip():
+            return None
+        parent = c.get("parent", "")
+        return {"id": fid, "name": name.strip()[:120],
+                "parent": parent[:120] if isinstance(parent, str) and parent != fid else ""}
 
     def _hash(self, c):
         return self._mac(json.dumps(c, sort_keys=True, ensure_ascii=False)) if c is not None else None
@@ -2539,7 +2991,7 @@ class NextcloudSync(QObject):
             raise RuntimeError(f"Não foi possível ler o cofre (HTTP {code}).")
         return vault_parse(body), (None if legacy else hdrs.get("ETag")), legacy
 
-    def _sync_run(self, snap, mkey, opts, base, attempt=0, restore=None):
+    def _sync_run(self, snap, mkey, opts, base, attempt=0, restore=None, folder_snap=None):
         try:
             sync_b, sync_p, seen = opts
             if self._sk is None:
@@ -2587,7 +3039,10 @@ class NextcloudSync(QObject):
                 local = {}
                 for b in snap:
                     if b.get("url"):
-                        local[self._mac("b", b["url"])] = {"url": b["url"], "title": b.get("title", ""), "icon": b.get("icon", "")}
+                        item = {"url": b["url"], "title": b.get("title", ""), "icon": b.get("icon", "")}
+                        if b.get("folder"):
+                            item["folder"] = b["folder"]
+                        local[self._mac("b", b["url"])] = item
                 remote, raw = {}, {}
                 for i, v in data["b"].items():
                     if not isinstance(v, dict):
@@ -2607,7 +3062,7 @@ class NextcloudSync(QObject):
                     elif v.get("_same") and old:
                         nb[i] = old                   # inalterado: campos desconhecidos ficam como estão
                     else:
-                        extra_c = {k: x for k, x in (old.get("c") or {}).items() if k not in v["c"]} if isinstance(old.get("c"), dict) else {}
+                        extra_c = {k: x for k, x in (old.get("c") or {}).items() if k not in v["c"] and k != "folder"} if isinstance(old.get("c"), dict) else {}
                         nb[i] = {**{k: x for k, x in old.items() if k not in ("c", "m", "del")},
                                  "c": {**extra_c, **v["c"]}, "m": v["m"]}
                 new_data["b"] = nb
@@ -2620,6 +3075,44 @@ class NextcloudSync(QObject):
                 extra = sorted((i for i in out_l if i not in seen_ids), key=lambda i: out_r[i]["m"])
                 result["bookmarks"] = keep + [out_l[i] for i in extra]
                 result["snap"] = snap
+
+                # Pastas de favoritos (coleção "bf" no cofre)
+                f_snap = folder_snap if folder_snap is not None else []
+                local_f = {self._mac("bf", f["id"]): {"id": f["id"], "name": f["name"], "parent": f.get("parent", "")}
+                           for f in f_snap if f.get("id") and f.get("name")}
+                remote_f, raw_f = {}, {}
+                raw_bf = data.get("bf") if isinstance(data.get("bf"), dict) else {}
+                for i, v in raw_bf.items():
+                    if not isinstance(v, dict):
+                        continue
+                    c = None if v.get("del") else self._folder_ok(v.get("c"))
+                    if c is None and not v.get("del"):
+                        continue
+                    remote_f[i] = {"c": c, "m": self._mtime(v)}
+                    raw_f[i] = v
+                bf_base = {i: self._hash(c) for i, c in local_f.items()} if restore else base.get("bf", {})
+                out_fl, out_fr, out_fb, ch_f = self._merge(local_f, remote_f, bf_base, now)
+                nbf = {}
+                for i, v in out_fr.items():
+                    old = raw_f.get(i, {})
+                    if v["c"] is None:
+                        nbf[i] = {"del": 1, "m": v["m"]}
+                    elif v.get("_same") and old:
+                        nbf[i] = old
+                    else:
+                        extra_c = {k: x for k, x in (old.get("c") or {}).items() if k not in v["c"]} if isinstance(old.get("c"), dict) else {}
+                        nbf[i] = {**{k: x for k, x in old.items() if k not in ("c", "m", "del")},
+                                  "c": {**extra_c, **v["c"]}, "m": v["m"]}
+                if nbf or "bf" in data:
+                    new_data["bf"] = nbf
+                new_base["bf"] = out_fb
+                changed |= ch_f
+                f_order = [self._mac("bf", f["id"]) for f in f_snap if f.get("id")]
+                f_keep = [out_fl[i] for i in f_order if i in out_fl]
+                f_seen = set(f_order)
+                f_extra = sorted((i for i in out_fl if i not in f_seen), key=lambda i: out_fr[i]["m"])
+                result["folders"] = Store._clean_folders(f_keep + [out_fl[i] for i in f_extra])
+                result["folder_snap"] = f_snap
 
             if pk is not None:
                 entries = self._kw(lambda kw, h: self._pw._read_all(kw, h, mkey))
@@ -2829,10 +3322,11 @@ class NextcloudSync(QObject):
             self._after_sync = self.refreshBackups
             self.stateChanged.emit()
             snap = [dict(b) for b in self._store._bookmarks]
+            folder_snap = [dict(f) for f in self._store._settings.get("bookmarkFolders", [])]
             opts = (self._st["bookmarks"], self._st["passwords"], int(self._st.get("seq", 0)))
             base = json.loads(json.dumps(self._st["base"]))
             mkey = self._pw._key
-            self._thread(lambda: self._sync_run(snap, mkey, opts, base, restore=name), "nextcloud-restore")
+            self._thread(lambda: self._sync_run(snap, mkey, opts, base, restore=name, folder_snap=folder_snap), "nextcloud-restore")
         self._pw._require(go)
 
     def _sync_done(self, result, error):
@@ -2853,14 +3347,28 @@ class NextcloudSync(QObject):
                         self._applying = True
                         try:
                             self._store._bookmarks = result["bookmarks"]
-                            self._store._save("bookmarks.json", self._store._bookmarks)
-                            self._store.bookmarksChanged.emit()
-                            self._store.historyChanged.emit()
+                            self._store._emit_bookmarks(emit_history=True)
                         finally:
                             self._applying = False
                 else:                                 # mudou durante a sincronização: refaz logo
                     self._again = True
                     result["base"]["b"] = self._st["base"].get("b", {})
+            if "folders" in result:
+                cur_f = self._store._settings.get("bookmarkFolders", [])
+                if [dict(f) for f in cur_f] == result["folder_snap"]:
+                    if result["folders"] != cur_f:
+                        self._applying = True
+                        try:
+                            self._store._settings["bookmarkFolders"] = result["folders"]
+                            self._store._rebuild_bookmark_index()
+                            self._store._folder_rev += 1
+                            self._store._save_settings()
+                            self._store.foldersChanged.emit()
+                        finally:
+                            self._applying = False
+                else:
+                    self._again = True
+                    result["base"]["bf"] = self._st["base"].get("bf", {})
             self._st["base"] = result["base"]
             self._st["seq"] = max(int(self._st.get("seq", 0)), result.get("seq", 0))
             self._st["last"] = int(time.time())
@@ -2987,6 +3495,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         self._emit.timeout.connect(self.statsChanged)
         self._listsReady.connect(self._apply, Qt.QueuedConnection)
         self._user = self.parse("")
+        self._has_user_rules = False
         self._script = None
         self._script_key = (store.adblockEnabled, tuple(store.adblockAllow))
         self._load_user()
@@ -3002,6 +3511,8 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
     def _load_user(self):
         """Regras próprias (as de "Bloquear elemento" e as que você escrever): valem na hora."""
         self._user = self.parse("\n".join(self._store.userRules))
+        self._has_user_rules = bool(self._user["block"] or self._user["allow"]
+                                    or self._user["paths"] or self._user["paths3p"])
         self._user_re = {}
         self._script_stale()
         self.statsChanged.emit()
@@ -3220,6 +3731,27 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
                     return True
         return False
 
+    def _path_hit_suffixes(self, suffixes, path, third_party):
+        path = path[:self.PATH_MAX]
+        for table in ((self._paths, self._paths3p) if third_party else (self._paths,)):
+            for h in suffixes:
+                if h in table:
+                    for parts in self._path_patterns(h, table):
+                        if self._wild_match(parts, path):
+                            return True
+        return False
+
+    def _user_path_hit_suffixes(self, suffixes, path, third_party):
+        u = self._user
+        if not u["paths"] and not u["paths3p"]:
+            return False
+        path = path[:self.PATH_MAX]
+        for table in ((u["paths"], u["paths3p"]) if third_party else (u["paths"],)):
+            for h in suffixes:
+                if h in table and any(self._wild_match(p, path) for p in self._path_patterns(h, table, self._user_re)):
+                    return True
+        return False
+
     def interceptRequest(self, info):
         url = info.requestUrl()
         host = url.host().lower()
@@ -3230,7 +3762,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             if info.resourceType() in (QWebEngineUrlRequestInfo.ResourceTypeMainFrame,
                                        QWebEngineUrlRequestInfo.ResourceTypeSubFrame):
                 info.setHttpHeader(b"Accept", FIREFOX_ACCEPT)
-        if not self._store.adblockEnabled or not (self._block or self._user["block"] or self._user["paths"]):
+        if not self._store.adblockEnabled or not (self._block or self._has_user_rules):
             return
         if info.resourceType() == QWebEngineUrlRequestInfo.ResourceTypeMainFrame:
             self._counts[host] = 0                   # nova página: zera o contador do site
@@ -3239,12 +3771,40 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         site = info.firstPartyUrl().host().lower()
         if site and self._store.isAdblockAllowed(site):
             return
-        if self._hit(host, self._allow) or self._hit(host, self._user["allow"]):
-            return
+        suffixes = self._suffixes(host)
+        allow = self._allow
+        for h in suffixes:
+            if h in allow:
+                return
+        if self._has_user_rules:
+            u_allow = self._user["allow"]
+            if u_allow and any(h in u_allow for h in suffixes):
+                return
         third_party = host != site
+        if third_party:
+            block = self._block
+            if any(h in block for h in suffixes):
+                info.block(True)
+                self._counts[site] = self._counts.get(site, 0) + 1
+                self._total += 1
+                self._emit.start()
+                return
+            if self._has_user_rules:
+                u_block = self._user["block"]
+                if u_block and any(h in u_block for h in suffixes):
+                    info.block(True)
+                    self._counts[site] = self._counts.get(site, 0) + 1
+                    self._total += 1
+                    self._emit.start()
+                    return
+        has_path = any(h in self._paths for h in suffixes) or (third_party and any(h in self._paths3p for h in suffixes))
+        has_u_path = self._has_user_rules and (any(h in self._user["paths"] for h in suffixes)
+                                               or (third_party and any(h in self._user["paths3p"] for h in suffixes)))
+        if not has_path and not has_u_path:
+            return
         path = url.path(QUrl.FullyEncoded) + ("?" + url.query(QUrl.FullyEncoded) if url.hasQuery() else "")
-        if (third_party and (self._hit(host, self._block) or self._hit(host, self._user["block"]))) \
-                or self._path_hit(host, path, third_party) or self._user_path_hit(host, path, third_party):
+        if (has_path and self._path_hit_suffixes(suffixes, path, third_party)) \
+                or (has_u_path and self._user_path_hit_suffixes(suffixes, path, third_party)):
             info.block(True)
             self._counts[site] = self._counts.get(site, 0) + 1
             self._total += 1

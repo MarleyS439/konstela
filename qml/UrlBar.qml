@@ -32,13 +32,13 @@ QQC2.TextField {
     property string remoteFor: ""
     property string typed: ""          // o que você digitou (sem o pedaço completado pelo histórico)
 
-    readonly property var engineInfo: store.engines, store.engine(searchEngine)
+    readonly property var engineInfo: store.engineRevision, store.engine(searchEngine)
     readonly property string scheme: view ? view.url.toString().split(":")[0] : ""
     // Estado da conexão para o cadeado: "secure", "insecure" (HTTP) ou "overridden" (certificado aceito à força)
     readonly property string connection: !tab || tab.isBlank ? ""
         : scheme === "https" ? (tab.certOverridden ? "overridden" : "secure")
         : scheme === "http" ? "insecure" : ""
-    readonly property bool hasLogins: passwords.entries, (tab !== null && !tab.isBlank && passwords.hasFor(tab.origin))
+    readonly property bool hasLogins: passwords.entryCount, (tab !== null && !tab.isBlank && passwords.hasFor(tab.origin))
 
     signal navigateRequested(string url, bool newTab)
     signal manageEnginesRequested()

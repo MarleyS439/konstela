@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.components as KirigamiComponents
 import org.kde.kirigamiaddons.formcard as FormCard
 import org.kde.kirigamiaddons.settings as KirigamiSettings
 
@@ -1136,11 +1137,53 @@ Item {
                            + (view.appInfo.chromium || "") + ", correções de segurança até " + (view.appInfo.securityPatch || "?") + ")\n"
                            + "Isolamento: " + (view.appInfo.sandboxed ? "bubblewrap" + (view.appInfo.landlock ? " + Landlock" : "") : "desligado") + "\n"
                            + "Interface: Kirigami e Kirigami Addons",
-                authors: [{ name: "MarleyS439", task: "Autor", emailAddress: "", webAddress: "https://github.com/MarleyS439" }],
+                authors: [],
                 credits: [],
                 translators: [],
                 licenses: [{ name: "Proprietária, de uso gratuito", text: "Você pode baixar o Konstela das versões oficiais e usá-lo de graça, em casa ou no trabalho. Redistribuir, modificar, revender ou reaproveitar o código depende de autorização do autor.", url: "https://github.com/MarleyS439/konstela/blob/main/LICENSE", spdx: "LicenseRef-Konstela-Proprietary" }]
             })
+
+            FormCard.FormHeader { title: "Desenvolvedor" }
+            FormCard.FormCard {
+                FormCard.AbstractFormDelegate {
+                    background: null
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.largeSpacing
+                        KirigamiComponents.Avatar {
+                            implicitWidth: Kirigami.Units.iconSizes.large
+                            implicitHeight: implicitWidth
+                            name: "MarleyS439"
+                            source: Qt.resolvedUrl("../icons/dev-profile.jpg")
+                            imageMode: KirigamiComponents.Avatar.ImageMode.AlwaysShowImage
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                text: "MarleyS439"
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                text: "Autor e desenvolvedor do Konstela"
+                                opacity: 0.65
+                                font: Kirigami.Theme.smallFont
+                                elide: Text.ElideRight
+                            }
+                        }
+                        QQC2.ToolButton {
+                            icon.name: "internet-web-browser"
+                            text: "GitHub"
+                            display: QQC2.AbstractButton.TextBesideIcon
+                            onClicked: Qt.openUrlExternally("https://github.com/MarleyS439")
+                            QQC2.ToolTip.text: "https://github.com/MarleyS439"
+                            QQC2.ToolTip.visible: hovered
+                        }
+                    }
+                }
+            }
         }
     }
 }

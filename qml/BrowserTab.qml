@@ -431,7 +431,7 @@ Item {
     // O host amostra o nível + tom (~25x/s) enquanto a aba está tocando — vale para abas de segundo
     // plano, cujo requestAnimationFrame o Chromium congelaria.
     Timer {
-        interval: 40; repeat: true; running: tab.waveActive && !tab.isBlank
+        interval: 66; repeat: true; running: tab.waveActive && !tab.isBlank
         onTriggered: web.runJavaScript("window.__kWave?window.__kWave.sample():null", r => {
             if (r && typeof r.l === "number" && isFinite(r.l)) {
                 tab.audioLevel = Math.max(0, Math.min(1, r.l))

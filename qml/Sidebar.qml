@@ -23,6 +23,46 @@ Rectangle {
     property string permissionFilter: ""
     property string section: "bookmarks"
     property bool shown: true           // fechada, as listas pesadas (histórico) nem são montadas
+    property var collapsedBookmarkFolders: ({})
+    property var collapsedFolderIds: []
+
+    function toggleBookmarkFolder(fid) {
+        const next = Object.assign({}, collapsedBookmarkFolders)
+        if (next[fid]) delete next[fid]
+        else next[fid] = true
+        collapsedBookmarkFolders = next
+        collapsedFolderIds = Object.keys(next)
+    }
+
+    function openBookmarkFolderDialog(mode, targetId, initialName) {
+        bmFolderDialog.mode = mode
+        bmFolderDialog.targetId = targetId || ""
+        bmFolderNameField.text = initialName || ""
+        bmFolderDialog.open()
+        bmFolderNameField.forceActiveFocus()
+        bmFolderNameField.selectAll()
+    }
+
+    function openBookmarkMoveDialog(url) {
+        const list = [{ id: "", name: "Favoritos (Raiz)", depth: 0 }]
+        for (const f of side.store.allFolders()) {
+            list.push({ id: f.id, name: f.name, depth: f.depth + 1 })
+        }
+        bmMoveDialog.bookmarkUrl = url
+        bmMoveDialog.choices = list
+        bmMoveDialog.open()
+    }
+
+    function requestDeleteBookmarkFolder(folder) {
+        if (!folder) return
+        if ((folder.count || 0) === 0) {
+            side.store.deleteBookmarkFolder(folder.id, false)
+            return
+        }
+        side.confirm("Excluir a pasta “" + folder.name + "”?",
+                     "Os favoritos e subpastas dentro dela serão movidos para fora da pasta.",
+                     () => side.store.deleteBookmarkFolder(folder.id, false), "Excluir")
+    }
 
     signal openUrl(string url, bool newTab)
     signal closeRequested()
@@ -164,45 +204,520 @@ Rectangle {
             }
 
             // ------------------------------------------------ favoritos
-            ColumnLayout {
-                spacing: Kirigami.Units.smallSpacing
-                Kirigami.SearchField {
-                    focusSequences: []    // sem atalho próprio (evita Ctrl+F ambíguo)
-                    id: bookmarkSearch
-                    Layout.fillWidth: true
-                    Layout.leftMargin: Kirigami.Units.largeSpacing
-                    Layout.rightMargin: Kirigami.Units.largeSpacing
-                    placeholderText: "Filtrar favoritos"
+            Item {
+                id: bookmarksPane
+                property string dragUrl: ""
+                property string dragTitle: ""
+                property string dragIcon: ""
+                property string dragFolder: ""
+                property real dragLocalY: -1
+                readonly property bool dragging: dragUrl !== ""
+
+                function startBookmarkDrag(item, sceneX, sceneY) {
+                    dragUrl = item.url || ""
+                    dragTitle = item.title || item.url || ""
+                    dragIcon = item.icon || ""
+                    dragFolder = item.folder || ""
+                    updateBookmarkDrag(sceneX, sceneY)
                 }
-                QQC2.ScrollView {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    ListView {
-                        id: bookmarkList
-                        clip: true
-                        model: {
-                            const q = bookmarkSearch.text.toLowerCase()
-                            return side.store.bookmarks.filter(b => !q || b.url.toLowerCase().includes(q) || b.title.toLowerCase().includes(q))
+
+                function updateBookmarkDrag(sceneX, sceneY) {
+                    const local = bookmarksPane.mapFromItem(null, sceneX, sceneY)
+                    dragGhost.x = Math.max(4, Math.min(bookmarksPane.width - dragGhost.width - 4, local.x - dragGhost.width / 2))
+                    dragGhost.y = Math.max(4, Math.min(bookmarksPane.height - dragGhost.height - 4, local.y - dragGhost.height / 2))
+                    const listPt = bookmarkList.mapFromItem(null, sceneX, sceneY)
+                    dragLocalY = listPt.y
+                }
+
+                function endBookmarkDrag() {
+                    if (!dragging) return
+                    dragGhost.Drag.drop()
+                    dragUrl = ""
+                    dragTitle = ""
+                    dragIcon = ""
+                    dragFolder = ""
+                    dragLocalY = -1
+                }
+
+                function reorderOverTarget(draggedUrl, targetUrl, targetFolder) {
+                    if (!draggedUrl || !targetUrl || draggedUrl === targetUrl) return
+                    if (side.store.bookmarkFolder(draggedUrl) !== targetFolder) {
+                        side.store.moveBookmarkToFolder(draggedUrl, targetFolder)
+                    }
+                    const items = side.store.homeFolderView(targetFolder).bookmarks || []
+                    const urls = []
+                    for (const b of items) {
+                        if (b.url !== draggedUrl) urls.push(b.url)
+                    }
+                    const targetIdx = urls.indexOf(targetUrl)
+                    if (targetIdx >= 0) urls.splice(targetIdx, 0, draggedUrl)
+                    else urls.push(draggedUrl)
+                    side.store.setBookmarkOrderInFolder(urls, targetFolder)
+                }
+
+                Timer {
+                    interval: 25
+                    repeat: true
+                    running: bookmarksPane.dragging && bookmarkList.contentHeight > bookmarkList.height
+                    onTriggered: {
+                        const y = bookmarksPane.dragLocalY
+                        if (y < 0) return
+                        const edge = Kirigami.Units.gridUnit * 2
+                        const step = Kirigami.Units.gridUnit * 0.65
+                        if (y < edge) {
+                            bookmarkList.contentY = Math.max(0, bookmarkList.contentY - step)
+                        } else if (y > bookmarkList.height - edge) {
+                            bookmarkList.contentY = Math.min(bookmarkList.contentHeight - bookmarkList.height,
+                                                             bookmarkList.contentY + step)
                         }
-                        delegate: SiteRow {
-                            id: bookmarkRow
-                            required property var modelData
-                            site: modelData
-                            subtitle: modelData.url
-                            trailing: QQC2.ToolButton {
-                                icon.name: "edit-delete"
-                                onClicked: side.store.removeBookmark(bookmarkRow.site.url)
-                                QQC2.ToolTip.text: "Remover favorito"
-                                QQC2.ToolTip.visible: hovered
+                    }
+                }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: Kirigami.Units.smallSpacing
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.largeSpacing
+                        Layout.rightMargin: Kirigami.Units.largeSpacing
+                        spacing: Kirigami.Units.smallSpacing
+                        Kirigami.SearchField {
+                            focusSequences: []    // sem atalho próprio (evita Ctrl+F ambíguo)
+                            id: bookmarkSearch
+                            Layout.fillWidth: true
+                            placeholderText: "Filtrar favoritos"
+                        }
+                        QQC2.ToolButton {
+                            icon.name: "folder-new"
+                            onClicked: side.openBookmarkFolderDialog("create", "", "")
+                            QQC2.ToolTip.text: "Nova pasta de favoritos"
+                            QQC2.ToolTip.visible: hovered
+                        }
+                    }
+
+                    // Zona rápida para tirar um favorito da pasta e soltar na raiz
+                    Rectangle {
+                        id: rootDropZone
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.largeSpacing
+                        Layout.rightMargin: Kirigami.Units.largeSpacing
+                        Layout.preferredHeight: visible ? Kirigami.Units.gridUnit * 2 : 0
+                        visible: bookmarksPane.dragging && bookmarksPane.dragFolder !== ""
+                        radius: Kirigami.Units.cornerRadius * 2
+                        color: rootDrop.containsDrag ? Qt.alpha(Kirigami.Theme.highlightColor, 0.22)
+                                                     : Qt.alpha(Kirigami.Theme.highlightColor, 0.08)
+                        border.width: rootDrop.containsDrag ? 2 : 1
+                        border.color: rootDrop.containsDrag ? Kirigami.Theme.highlightColor
+                                                            : Qt.alpha(Kirigami.Theme.highlightColor, 0.4)
+                        Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing: Kirigami.Units.smallSpacing
+                            Kirigami.Icon {
+                                source: "bookmarks"
+                                implicitWidth: Kirigami.Units.iconSizes.small
+                                implicitHeight: implicitWidth
+                                color: Kirigami.Theme.highlightColor
+                            }
+                            QQC2.Label {
+                                text: "Soltar aqui para mover para a raiz"
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                font.weight: Font.DemiBold
+                                color: Kirigami.Theme.highlightColor
                             }
                         }
-                        Kirigami.PlaceholderMessage {
-                            anchors.centerIn: parent
-                            width: parent.width - Kirigami.Units.gridUnit * 2
-                            visible: bookmarkList.count === 0
-                            icon.name: "bookmarks"
-                            text: bookmarkSearch.text ? "Nada encontrado" : "Nenhum favorito"
-                            explanation: bookmarkSearch.text ? "" : "Use a estrela na barra de endereço ou Ctrl+D."
+
+                        DropArea {
+                            id: rootDrop
+                            anchors.fill: parent
+                            keys: ["konstela-bookmark"]
+                            onDropped: (drop) => {
+                                if (bookmarksPane.dragUrl) {
+                                    side.store.moveBookmarkToFolder(bookmarksPane.dragUrl, "")
+                                    drop.accept(Qt.MoveAction)
+                                }
+                            }
+                        }
+                    }
+
+                    QQC2.ScrollView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        ListView {
+                            id: bookmarkList
+                            clip: true
+                            model: {
+                                if (!side.shown || side.section !== "bookmarks") return []
+                                return (side.store.bookmarkRevision, side.store.folderRevision,
+                                        side.store.sidebarBookmarkTree(bookmarkSearch.text, side.collapsedFolderIds))
+                            }
+                            delegate: Loader {
+                                id: bmLoader
+                                required property var modelData
+                                width: ListView.view.width
+                                sourceComponent: modelData.isFolder ? bmFolderComp : bmRowComp
+
+                                Component {
+                                    id: bmFolderComp
+                                    QQC2.ItemDelegate {
+                                        readonly property var folder: bmLoader.modelData
+                                        readonly property bool dropHover: folderDrop.containsDrag && bookmarksPane.dragFolder !== folder.id
+                                        width: ListView.view ? ListView.view.width : bmLoader.width
+                                        leftPadding: Kirigami.Units.largeSpacing + folder.depth * Kirigami.Units.gridUnit
+                                        onClicked: if (!bookmarkSearch.text) side.toggleBookmarkFolder(folder.id)
+
+                                        background: Rectangle {
+                                            color: dropHover ? Qt.alpha(Kirigami.Theme.highlightColor, 0.2)
+                                                 : hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.06) : "transparent"
+                                            border.width: dropHover ? 1.5 : 0
+                                            border.color: Kirigami.Theme.highlightColor
+                                            radius: Kirigami.Units.cornerRadius
+                                            Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                                        }
+
+                                        DropArea {
+                                            id: folderDrop
+                                            anchors.fill: parent
+                                            keys: ["konstela-bookmark"]
+                                            onDropped: (drop) => {
+                                                if (bookmarksPane.dragUrl) {
+                                                    side.store.moveBookmarkToFolder(bookmarksPane.dragUrl, folder.id)
+                                                    if (!folder.expanded && !bookmarkSearch.text) {
+                                                        side.toggleBookmarkFolder(folder.id)
+                                                    }
+                                                    drop.accept(Qt.MoveAction)
+                                                }
+                                            }
+                                        }
+
+                                        Timer {
+                                            interval: 550
+                                            running: folderDrop.containsDrag && !folder.expanded && !bookmarkSearch.text
+                                            onTriggered: side.toggleBookmarkFolder(folder.id)
+                                        }
+
+                                        TapHandler {
+                                            acceptedButtons: Qt.RightButton
+                                            onTapped: (pt) => {
+                                                bmFolderMenu.folder = folder
+                                                bmFolderMenu.popup(parent, pt.position.x, pt.position.y)
+                                            }
+                                        }
+
+                                        contentItem: RowLayout {
+                                            spacing: Kirigami.Units.smallSpacing
+                                            Kirigami.Icon {
+                                                source: folder.expanded ? "go-down" : "go-next"
+                                                implicitWidth: Kirigami.Units.iconSizes.small
+                                                implicitHeight: implicitWidth
+                                                opacity: 0.6
+                                            }
+                                            Kirigami.Icon {
+                                                source: folder.expanded || dropHover ? "folder-open" : "folder"
+                                                implicitWidth: Kirigami.Units.iconSizes.small
+                                                implicitHeight: implicitWidth
+                                                color: Kirigami.Theme.highlightColor
+                                            }
+                                            QQC2.Label {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: folder.name
+                                                font.weight: Font.DemiBold
+                                                elide: Text.ElideRight
+                                            }
+                                            QQC2.Label {
+                                                visible: folder.count > 0
+                                                text: folder.count
+                                                opacity: 0.55
+                                                font: Kirigami.Theme.smallFont
+                                            }
+                                            QQC2.ToolButton {
+                                                id: fMenuBtn
+                                                icon.name: "overflow-menu"
+                                                onClicked: {
+                                                    bmFolderMenu.folder = folder
+                                                    bmFolderMenu.popup(fMenuBtn, 0, fMenuBtn.height)
+                                                }
+                                                QQC2.ToolTip.text: "Ações da pasta"
+                                                QQC2.ToolTip.visible: hovered
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Component {
+                                    id: bmRowComp
+                                    SiteRow {
+                                        id: bookmarkRow
+                                        readonly property var item: bmLoader.modelData
+                                        width: ListView.view ? ListView.view.width : bmLoader.width
+                                        leftPadding: Kirigami.Units.largeSpacing + item.depth * Kirigami.Units.gridUnit
+                                        site: item
+                                        subtitle: item.url
+                                        opacity: bookmarksPane.dragUrl === item.url ? 0.35 : 1
+                                        Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            height: 2
+                                            radius: 1
+                                            color: Kirigami.Theme.highlightColor
+                                            visible: rowDrop.containsDrag && bookmarksPane.dragUrl !== item.url
+                                        }
+
+                                        DropArea {
+                                            id: rowDrop
+                                            anchors.fill: parent
+                                            keys: ["konstela-bookmark"]
+                                            onDropped: (drop) => {
+                                                if (bookmarksPane.dragUrl && bookmarksPane.dragUrl !== item.url) {
+                                                    bookmarksPane.reorderOverTarget(bookmarksPane.dragUrl, item.url, item.folder || "")
+                                                    drop.accept(Qt.MoveAction)
+                                                }
+                                            }
+                                        }
+
+                                        DragHandler {
+                                            id: rowDrag
+                                            target: null
+                                            acceptedButtons: Qt.LeftButton
+                                            enabled: !bMenuBtn.hovered && !bDelBtn.hovered
+                                            dragThreshold: 6
+                                            grabPermissions: PointerHandler.CanTakeOverFromItems | PointerHandler.CanTakeOverFromAnything
+                                            onActiveChanged: {
+                                                if (active) {
+                                                    const p = centroid.scenePosition
+                                                    bookmarksPane.startBookmarkDrag(item, p.x, p.y)
+                                                } else if (bookmarksPane.dragUrl === item.url) {
+                                                    bookmarksPane.endBookmarkDrag()
+                                                }
+                                            }
+                                            onCentroidChanged: if (active && bookmarksPane.dragUrl === item.url) {
+                                                const p = centroid.scenePosition
+                                                bookmarksPane.updateBookmarkDrag(p.x, p.y)
+                                            }
+                                        }
+
+                                        TapHandler {
+                                            acceptedButtons: Qt.RightButton
+                                            onTapped: (pt) => {
+                                                bmItemMenu.site = item
+                                                bmItemMenu.popup(bookmarkRow, pt.position.x, pt.position.y)
+                                            }
+                                        }
+                                        trailing: RowLayout {
+                                            spacing: 0
+                                            QQC2.ToolButton {
+                                                id: bMenuBtn
+                                                icon.name: "overflow-menu"
+                                                onClicked: {
+                                                    bmItemMenu.site = bookmarkRow.site
+                                                    bmItemMenu.popup(bMenuBtn, 0, bMenuBtn.height)
+                                                }
+                                                QQC2.ToolTip.text: "Mover ou abrir"
+                                                QQC2.ToolTip.visible: hovered
+                                            }
+                                            QQC2.ToolButton {
+                                                id: bDelBtn
+                                                icon.name: "edit-delete"
+                                                onClicked: side.store.removeBookmark(bookmarkRow.site.url)
+                                                QQC2.ToolTip.text: "Remover favorito"
+                                                QQC2.ToolTip.visible: hovered
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Kirigami.PlaceholderMessage {
+                                anchors.centerIn: parent
+                                width: parent.width - Kirigami.Units.gridUnit * 2
+                                visible: bookmarkList.count === 0
+                                icon.name: "bookmarks"
+                                text: bookmarkSearch.text ? "Nada encontrado" : "Nenhum favorito"
+                                explanation: bookmarkSearch.text ? "" : "Use a estrela na barra de endereço, Ctrl+D ou crie uma pasta."
+                            }
+                        }
+                    }
+                }
+
+                // Cartão fantasma flutuante durante o arraste
+                Rectangle {
+                    id: dragGhost
+                    visible: bookmarksPane.dragging
+                    z: 50
+                    width: Math.min(bookmarksPane.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 16)
+                    height: Kirigami.Units.gridUnit * 2.2
+                    radius: Kirigami.Units.cornerRadius * 2
+                    color: Kirigami.Theme.backgroundColor
+                    border.width: 1.5
+                    border.color: Kirigami.Theme.highlightColor
+                    opacity: 0.94
+                    Drag.active: bookmarksPane.dragging
+                    Drag.keys: ["konstela-bookmark"]
+                    Drag.hotSpot.x: width / 2
+                    Drag.hotSpot.y: height / 2
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Kirigami.Units.mediumSpacing
+                        anchors.rightMargin: Kirigami.Units.mediumSpacing
+                        spacing: Kirigami.Units.smallSpacing
+                        Item {
+                            implicitWidth: Kirigami.Units.iconSizes.small
+                            implicitHeight: implicitWidth
+                            Image {
+                                id: ghostFav
+                                anchors.fill: parent
+                                source: bookmarksPane.dragIcon
+                                sourceSize: Qt.size(width, height)
+                                asynchronous: true
+                                cache: true
+                                visible: status === Image.Ready && implicitWidth > 0
+                            }
+                            Kirigami.Icon {
+                                anchors.fill: parent
+                                visible: !ghostFav.visible
+                                source: "bookmarks"
+                            }
+                        }
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: bookmarksPane.dragTitle
+                            elide: Text.ElideRight
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                }
+
+                QQC2.Menu {
+                    id: bmFolderMenu
+                    property var folder: ({})
+                    QQC2.MenuItem {
+                        text: "Nova subpasta"
+                        icon.name: "folder-new"
+                        onTriggered: side.openBookmarkFolderDialog("create", bmFolderMenu.folder.id, "")
+                    }
+                    QQC2.MenuItem {
+                        text: "Renomear pasta"
+                        icon.name: "edit-rename"
+                        onTriggered: side.openBookmarkFolderDialog("rename", bmFolderMenu.folder.id, bmFolderMenu.folder.name)
+                    }
+                    QQC2.MenuSeparator {}
+                    QQC2.MenuItem {
+                        text: "Excluir pasta"
+                        icon.name: "edit-delete"
+                        onTriggered: side.requestDeleteBookmarkFolder(bmFolderMenu.folder)
+                    }
+                }
+
+                QQC2.Menu {
+                    id: bmItemMenu
+                    property var site: ({})
+                    QQC2.MenuItem {
+                        text: "Abrir em nova aba"
+                        icon.name: "tab-new"
+                        onTriggered: side.openUrl(bmItemMenu.site.url, true)
+                    }
+                    QQC2.MenuItem {
+                        text: "Mover para pasta…"
+                        icon.name: "folder"
+                        onTriggered: side.openBookmarkMoveDialog(bmItemMenu.site.url)
+                    }
+                    QQC2.MenuSeparator {}
+                    QQC2.MenuItem {
+                        text: "Remover favorito"
+                        icon.name: "edit-delete"
+                        onTriggered: side.store.removeBookmark(bmItemMenu.site.url)
+                    }
+                }
+
+                Kirigami.Dialog {
+                    id: bmFolderDialog
+                    property string mode: "create"
+                    property string targetId: ""
+                    padding: Kirigami.Units.largeSpacing
+                    title: mode === "rename" ? "Renomear pasta" : "Nova pasta de favoritos"
+                    standardButtons: QQC2.Dialog.NoButton
+                    customFooterActions: [
+                        Kirigami.Action {
+                            text: bmFolderDialog.mode === "rename" ? "Salvar" : "Criar"
+                            icon.name: "dialog-ok-apply"
+                            enabled: bmFolderNameField.text.trim().length > 0
+                            onTriggered: bmFolderDialog.submit()
+                        },
+                        Kirigami.Action {
+                            text: "Cancelar"
+                            icon.name: "dialog-cancel"
+                            onTriggered: bmFolderDialog.close()
+                        }
+                    ]
+                    function submit() {
+                        const name = bmFolderNameField.text.trim()
+                        if (!name) return
+                        if (mode === "rename") side.store.renameBookmarkFolder(targetId, name)
+                        else side.store.createBookmarkFolder(name, targetId)
+                        close()
+                    }
+                    Item {
+                        implicitWidth: Kirigami.Units.gridUnit * 18
+                        implicitHeight: bmFolderNameField.implicitHeight
+                        QQC2.TextField {
+                            id: bmFolderNameField
+                            width: parent.width
+                            placeholderText: "Nome da pasta"
+                            onAccepted: bmFolderDialog.submit()
+                        }
+                    }
+                }
+
+                Kirigami.Dialog {
+                    id: bmMoveDialog
+                    property string bookmarkUrl: ""
+                    property var choices: []
+                    padding: Kirigami.Units.largeSpacing
+                    title: "Mover favorito para pasta"
+                    standardButtons: QQC2.Dialog.NoButton
+                    customFooterActions: [
+                        Kirigami.Action {
+                            text: "Nova pasta…"
+                            icon.name: "folder-new"
+                            onTriggered: {
+                                bmMoveDialog.close()
+                                side.openBookmarkFolderDialog("create", "", "")
+                            }
+                        },
+                        Kirigami.Action {
+                            text: "Cancelar"
+                            icon.name: "dialog-cancel"
+                            onTriggered: bmMoveDialog.close()
+                        }
+                    ]
+                    Item {
+                        implicitWidth: Kirigami.Units.gridUnit * 18
+                        implicitHeight: Math.min(Kirigami.Units.gridUnit * 15, bmMoveList.contentHeight)
+                        QQC2.ScrollView {
+                            anchors.fill: parent
+                            ListView {
+                                id: bmMoveList
+                                clip: true
+                                model: bmMoveDialog.choices
+                                delegate: QQC2.ItemDelegate {
+                                    required property var modelData
+                                    width: ListView.view.width
+                                    icon.name: modelData.id ? "folder" : "bookmarks"
+                                    text: "  ".repeat(modelData.depth) + modelData.name
+                                    onClicked: {
+                                        if (bmMoveDialog.bookmarkUrl) {
+                                            side.store.moveBookmarkToFolder(bmMoveDialog.bookmarkUrl, modelData.id)
+                                        }
+                                        bmMoveDialog.close()
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1350,6 +1865,8 @@ Rectangle {
                 Image {
                     id: fav
                     anchors.fill: parent
+                    asynchronous: true
+                    cache: true
                     source: row.site.icon || ""
                     sourceSize: Qt.size(width, height)
                     visible: status === Image.Ready
