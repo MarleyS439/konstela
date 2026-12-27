@@ -1178,20 +1178,20 @@ Kirigami.ApplicationWindow {
 
     function keplerPageJs(includeElements) {
         const scanEls = includeElements
-            ? "var els=[],rawEls=document.querySelectorAll('input:not([type=\"hidden\"]),textarea,select,button,[role=\"button\"],[role=\"searchbox\"],[role=\"textbox\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"checkbox\"],[role=\"radio\"],[role=\"tab\"],a[href]');"
+            ? "var mainRoot=document.querySelector('main,article,[role=\"main\"],#search,#rso,#results,.results,.ui-search-results')||document.body;"
+            + "var els=[],seenEls=new Set(),domEls=[];"
             + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|cid|card|cartao|cart[aã]o|credit|debit|cpf|cnpj|rg|ssn|passport|passaporte|email|e-mail|telefone|phone|celular|mobile|cep|postal|zip|address|endereco|endere[cç]o|rua|bairro|pix|conta|agencia|banco|otp|2fa|token|secret|segredo|nascimento|birth)/i;"
             + "var riskRe=/(finalizar(\\s+a)?\\s*compra|finalizar\\s*pedido|concluir\\s*compra|confirmar\\s*compra|fechar\\s*pedido|efetuar\\s*pagamento|realizar\\s*pagamento|pagar\\s*agora|ir\\s*para\\s*o?\\s*pagamento|comprar\\s*agora|buy\\s*now|place\\s*order|pay\\s*now|checkout|pagar\\s*com\\s*pix|gerar\\s*pix|gerar\\s*boleto|transferir|excluir\\s*conta|apagar\\s*conta|deletar\\s*conta|delete\\s*account)/i;"
-            + "var domEls=[];"
-            + "for(var k=0;k<rawEls.length&&els.length<35;k++){"
-            + "var el=rawEls[k],r=el.getBoundingClientRect();"
-            + "if(!r||r.width<2||r.height<2)continue;"
-            + "var st=getComputedStyle(el);"
-            + "if(st.visibility==='hidden'||st.display==='none'||el.disabled)continue;"
+            + "var pushEl=function(el){"
+            + "if(!el||seenEls.has(el)||els.length>=45)return;"
+            + "seenEls.add(el);"
+            + "var r=el.getBoundingClientRect();if(!r||r.width<2||r.height<2)return;"
+            + "var st=getComputedStyle(el);if(st.visibility==='hidden'||st.display==='none'||el.disabled)return;"
             + "var tag=el.tagName.toLowerCase(),tp=(el.type||'').toLowerCase(),rl=(el.getAttribute('role')||'').toLowerCase();"
             + "var meta=((el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.autocomplete||'')).trim();"
             + "var lblEl=(el.id&&document.querySelector('label[for=\"'+CSS.escape(el.id)+'\"]'))||el.closest('label');"
             + "var label=(el.getAttribute('aria-label')||el.placeholder||(lblEl?lblEl.innerText:'')||el.innerText||el.value||el.title||el.name||'').replace(/\\s+/g,' ').trim();"
-            + "if(tag==='a'&&!label)continue;"
+            + "if(tag==='a'&&(!label||label.length<2))return;"
             + "var isSens=(tp==='password'||tp==='file'||sensRe.test(meta)||sensRe.test(label));"
             + "var isBlocked=riskRe.test(label);"
             + "var isCheck=(tp==='checkbox'||tp==='radio'||rl==='checkbox'||rl==='radio');"
@@ -1201,20 +1201,22 @@ Kirigami.ApplicationWindow {
             + "if(kind==='checkbox'){info.value=(el.checked||el.getAttribute('aria-checked')==='true')?'marcado':'desmarcado';}"
             + "if(kind==='link'){info.href=el.href||'';}"
             + "if(kind==='select'&&tag==='select'){var opts=[];for(var o=0;o<el.options.length&&opts.length<12;o++){opts.push((el.options[o].text||'').trim().slice(0,40));}info.options=opts;info.value=el.options[el.selectedIndex]?el.options[el.selectedIndex].text:'';}"
-            + "domEls.push(el);els.push(info);}"
+            + "domEls.push(el);els.push(info);};"
+            + "var searchSel='input[type=\"search\"],input[name*=\"q\" i],input[placeholder*=\"busc\" i],input[placeholder*=\"pesquis\" i],input[placeholder*=\"procur\" i],[role=\"searchbox\"]';"
+            + "var ctrlSel='input:not([type=\"hidden\"]),textarea,select,button,[role=\"button\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"checkbox\"],[role=\"radio\"],[role=\"tab\"],a[href]';"
+            + "document.querySelectorAll(searchSel).forEach(pushEl);"
+            + "mainRoot.querySelectorAll(ctrlSel).forEach(pushEl);"
+            + "if(els.length<35){document.querySelectorAll(ctrlSel).forEach(function(e){if(!e.closest('footer'))pushEl(e);});}"
             + "window.__konstelaEls=domEls;"
             : "var els=[];"
         return "(function(){var s=window.getSelection?String(window.getSelection()||''):'';"
-             + "var m=document.querySelector('article,main,[role=\"main\"]')||document.body;"
+             + "var m=document.querySelector('article,main,[role=\"main\"],#search,#rso,#results')||document.body;"
              + "var t=m?(m.innerText||m.textContent||''):'';"
-             + "var seen={},links=[];"
-             + "var as=document.querySelectorAll('a[href]');"
-             + "for(var i=0;i<as.length&&links.length<20;i++){"
-             + "var a=as[i],h=a.href||'';"
-             + "if(!/^https:\\/\\//i.test(h)||seen[h])continue;"
-             + "var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();"
-             + "if(!txt||txt.length<2)continue;"
-             + "seen[h]=1;links.push({text:txt.slice(0,80),href:h});}"
+             + "var seen={},links=[],linkEls=[];"
+             + "var addLink=function(a){if(links.length>=25)return;var h=a.href||'';if(!/^https:\\/\\//i.test(h)||seen[h])return;var r=a.getBoundingClientRect();if(!r||r.width<2||r.height<2)return;var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();if(!txt||txt.length<2)return;seen[h]=1;links.push({text:txt.slice(0,90),href:h});linkEls.push(a);};"
+             + "m.querySelectorAll('a[href]').forEach(addLink);"
+             + "if(links.length<25){document.querySelectorAll('a[href]').forEach(function(a){if(!a.closest('footer'))addLink(a);});}"
+             + "window.__konstelaLinks=linkEls;"
              + scanEls
              + "return {url:location.href||'',title:document.title||'',"
              + "selection:s.slice(0,4000),text:t.replace(/\\n{3,}/g,'\\n\\n').trim().slice(0,14000),links:links,elements:els};})()"
@@ -1328,23 +1330,30 @@ Kirigami.ApplicationWindow {
                      + "var idx=" + idx + ",q=" + q + ",byEl=" + (byEl ? "true" : "false") + ";"
                      + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|card|cartao|cart[aã]o|cpf|cnpj|email|telefone|celular|cep|endereco|endere[cç]o|pix|conta|banco)/i;"
                      + "var riskRe=/(finalizar(\\s+a)?\\s*compra|finalizar\\s*pedido|concluir\\s*compra|confirmar\\s*compra|fechar\\s*pedido|efetuar\\s*pagamento|realizar\\s*pagamento|pagar\\s*agora|ir\\s*para\\s*o?\\s*pagamento|comprar\\s*agora|buy\\s*now|place\\s*order|pay\\s*now|checkout|pagar\\s*com\\s*pix|gerar\\s*pix|gerar\\s*boleto|transferir|excluir\\s*conta|apagar\\s*conta|deletar\\s*conta|delete\\s*account)/i;"
-                     + "var seen={},links=[];"
-                     + "var as=document.querySelectorAll('a[href]');"
-                     + "for(var i=0;i<as.length&&links.length<20;i++){"
-                     + "var a=as[i],h=a.href||'';"
-                     + "if(!/^https:\\/\\//i.test(h)||seen[h])continue;"
-                     + "var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();"
-                     + "if(!txt||txt.length<2)continue;"
-                     + "seen[h]=1;links.push(a);}"
+                     + "var links=Array.isArray(window.__konstelaLinks)&&window.__konstelaLinks.length?window.__konstelaLinks:[];"
+                     + "if(!links.length){"
+                     + "var seen={},mRoot=document.querySelector('article,main,[role=\"main\"],#search,#rso,#results')||document.body;"
+                     + "var addL=function(a){if(links.length>=25)return;var h=a.href||'';if(!/^https:\\/\\//i.test(h)||seen[h])return;var r=a.getBoundingClientRect();if(!r||r.width<2||r.height<2)return;var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();if(!txt||txt.length<2)return;seen[h]=1;links.push(a);};"
+                     + "mRoot.querySelectorAll('a[href]').forEach(addL);"
+                     + "if(links.length<25)document.querySelectorAll('a[href]').forEach(function(a){if(!a.closest('footer'))addL(a);});}"
                      + "var target=null;"
                      + "if(byEl&&Array.isArray(window.__konstelaEls)&&idx>=1&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
                      + "if(!target&&idx>=1&&idx<=links.length){target=links[idx-1];}"
                      + "if(!target&&idx>=1&&Array.isArray(window.__konstelaEls)&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
                      + "if(!target&&q){"
-                     + "var els=document.querySelectorAll('a[href],button,[role=\"button\"],[role=\"tab\"],input[type=\"submit\"]');"
+                     + "var words=q.split(/\\s+/).filter(function(w){return w.length>=2;}),bestScore=-1;"
+                     + "var els=document.querySelectorAll('a[href],button,[role=\"button\"],[role=\"tab\"],[role=\"checkbox\"],[role=\"radio\"],input[type=\"submit\"]');"
                      + "for(var j=0;j<els.length;j++){"
-                     + "var e=els[j],label=(e.innerText||e.value||e.getAttribute('aria-label')||e.title||'').replace(/\\s+/g,' ').trim().toLowerCase();"
-                     + "if(label&&label.indexOf(q)>=0){target=e;break;}}}"
+                     + "var e=els[j],rc=e.getBoundingClientRect();if(!rc||rc.width<2||rc.height<2)continue;"
+                     + "var label=(e.innerText||e.value||e.getAttribute('aria-label')||e.title||'').replace(/\\s+/g,' ').trim().toLowerCase();"
+                     + "if(!label)continue;"
+                     + "var sc=0;"
+                     + "if(label.indexOf(q)>=0)sc+=6;"
+                     + "else if(words.length>0&&words.every(function(w){return label.indexOf(w)>=0;}))sc+=4;"
+                     + "else continue;"
+                     + "if(e.closest('main,article,[role=\"main\"],#search,#rso,#results,.ui-search-results'))sc+=5;"
+                     + "if(!e.closest('header,nav,footer'))sc+=3;"
+                     + "if(sc>bestScore){bestScore=sc;target=e;}}}"
                      + "if(!target)return {error:'Não encontrei link ou botão correspondente na página.'};"
                      + "var name=(target.innerText||target.value||target.getAttribute('aria-label')||target.href||'elemento').replace(/\\s+/g,' ').trim().slice(0,80);"
                      + "var tp=(target.type||'').toLowerCase();"
@@ -1375,7 +1384,7 @@ Kirigami.ApplicationWindow {
                 if (payload && payload.newTab && res.href) {
                     root.newTab(res.href, false, !!payload.private)
                 }
-                waitForKeplerTabReady(3800, 450, () => {
+                waitForKeplerTabReady(4000, 750, () => {
                     const safeAfter = checkKeplerTabSafe(root.currentTab)
                     if (!safeAfter.ok) {
                         root.kepler.replyBrowserRequest(reqId, { error: safeAfter.reason })
@@ -1444,7 +1453,7 @@ Kirigami.ApplicationWindow {
                     root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao preencher o campo." })
                     return
                 }
-                waitForKeplerTabReady(3800, 450, () => {
+                waitForKeplerTabReady(4000, 750, () => {
                     const safeAfter = checkKeplerTabSafe(root.currentTab)
                     if (!safeAfter.ok) {
                         root.kepler.replyBrowserRequest(reqId, { error: safeAfter.reason })
