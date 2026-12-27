@@ -118,7 +118,8 @@ Rectangle {
     function summarizeCurrentPage() {
         if (!panel.kepler || !panel.currentTab || panel.currentTab.isBlank) return
         panel.requestPageContext((ctx) => {
-            panel.kepler.sendMessage("Resuma esta página de forma clara e objetiva.", ctx || ({}))
+            const payload = Object.assign({}, ctx || ({}), { attach: true })
+            panel.kepler.sendMessage("Resuma esta página de forma clara e objetiva.", payload)
         })
     }
 
