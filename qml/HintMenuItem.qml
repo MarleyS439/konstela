@@ -30,6 +30,8 @@ QQC2.MenuItem {
             Layout.alignment: Qt.AlignVCenter
             visible: (item.ListView.view && item.ListView.view.hasIcons) || item.icon.name !== "" || item.icon.source.toString() !== ""
             source: item.icon.name !== "" ? item.icon.name : item.icon.source
+            isMask: item.icon.name === "" && item.icon.color.a > 0
+            color: item.icon.color.a > 0 ? item.icon.color : Kirigami.Theme.textColor
             selected: item.pressed
             Layout.preferredWidth: Kirigami.Units.iconSizes.small
             Layout.preferredHeight: Kirigami.Units.iconSizes.small

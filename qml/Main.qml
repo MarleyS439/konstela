@@ -2856,10 +2856,20 @@ Kirigami.ApplicationWindow {
                     NavButton {
                         id: keplerButton
                         visible: !!(root.store && root.store.keplerEnabled)
-                        icon.source: Qt.resolvedUrl(root.keplerAutonomous ? "../icons/kepler-active.svg" : "../icons/kepler.svg")
-                        icon.color: root.keplerAutonomous ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                         checkable: true
                         checked: root.keplerVisible || root.keplerAutonomous
+                        contentItem: Item {
+                            implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                            implicitHeight: Kirigami.Units.iconSizes.smallMedium
+                            Kirigami.Icon {
+                                anchors.centerIn: parent
+                                width: Kirigami.Units.iconSizes.smallMedium
+                                height: Kirigami.Units.iconSizes.smallMedium
+                                source: Qt.resolvedUrl(root.keplerAutonomous ? "../icons/kepler-active.svg" : "../icons/kepler.svg")
+                                color: root.keplerAutonomous ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                                isMask: true
+                            }
+                        }
                         tip: root.keplerAutonomous
                              ? "Kepler operando autonomamente na página · Clique para abrir o painel (Ctrl+Shift+K)"
                              : root.keplerDoneUnread
@@ -3037,6 +3047,7 @@ Kirigami.ApplicationWindow {
                                 hint: "Ctrl+Shift+K"
                                 text: "Assistente Kepler"
                                 icon.source: Qt.resolvedUrl("../icons/kepler.svg")
+                                icon.color: Kirigami.Theme.textColor
                                 visible: !!(root.store && root.store.keplerEnabled)
                                 height: visible ? implicitHeight : 0
                                 onTriggered: root.toggleKepler()
