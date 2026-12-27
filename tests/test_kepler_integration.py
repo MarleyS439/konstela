@@ -115,6 +115,21 @@ def test_kepler_client_events_and_lazy_start():
         assert len(previews) == 2
         assert previews[1][1] == "KDE"
 
+        # Buscadores do Konstela + sincronização no hello + filtro de hosts bloqueados
+        assert store.resolveSearchUrl("notebook", "bing").startswith("https://www.bing.com/search?q=notebook")
+        assert store.resolveSearchUrl("notebook", "duckduckgo").startswith("https://duckduckgo.com/?q=notebook")
+        assert store.resolveSearchUrl("notebook", "br").startswith("https://search.brave.com/search?q=notebook")
+        hello = client._hello_payload()
+        assert hello["type"] == "konstela_hello"
+        assert any(e["id"] == "ddg" for e in hello["engines"])
+
+        adblock = main.AdBlocker(store, Path(td))
+        adblock._block.add("ads.exemplo.com")
+        assert adblock.isHostBlocked("https://ads.exemplo.com/promo") is True
+        assert adblock.isHostBlocked("https://loja.exemplo.com/produto") is False
+        store.setAdblockAllowed("ads.exemplo.com", True)
+        assert adblock.isHostBlocked("https://ads.exemplo.com/promo") is False
+
 
 if __name__ == "__main__":
     test_kepler_disabled_by_default_and_persists()

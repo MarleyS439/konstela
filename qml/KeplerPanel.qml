@@ -452,6 +452,9 @@ Rectangle {
             bottomMargin: Kirigami.Units.smallSpacing
             model: panel.kepler ? panel.kepler.messagesModel : null
             property bool followBottom: true
+            readonly property int scrollReserve: msgScrollBar.visible
+                                                 ? msgScrollBar.width + Kirigami.Units.smallSpacing
+                                                 : Kirigami.Units.smallSpacing
             onMovementEnded: followBottom = atYEnd
             onContentHeightChanged: {
                 if (followBottom && !moving && !dragging) {
@@ -459,7 +462,7 @@ Rectangle {
                 }
             }
 
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar { policy: QQC2.ScrollBar.AsNeeded }
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: msgScrollBar; policy: QQC2.ScrollBar.AsNeeded }
 
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent
@@ -485,7 +488,7 @@ Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.leftMargin: Kirigami.Units.largeSpacing
-                    anchors.rightMargin: Kirigami.Units.largeSpacing
+                    anchors.rightMargin: Kirigami.Units.largeSpacing + msgList.scrollReserve
                     spacing: 4
 
                     // Mensagem do usuário

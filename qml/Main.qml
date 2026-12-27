@@ -1073,34 +1073,119 @@ Kirigami.ApplicationWindow {
         keplerLoadTimer.start()
     }
 
-    function extractActivePageContext(callback) {
+    function checkKeplerTargetSecurity(rawUrl) {
+        const u = String(rawUrl || "").trim()
+        if (!u) return { ok: false, reason: "Endereço vazio." }
+        if (!/^https:\/\//i.test(u)) {
+            return { ok: false, reason: "Navegação automática bloqueada: o Kepler só entra em sites HTTPS confiáveis." }
+        }
+        const parts = T.urlParts(u)
+        if (parts.userinfo && parts.userinfo !== "") {
+            return { ok: false, reason: "Endereço suspeito bloqueado (userinfo disfarçado na URL)." }
+        }
+        if (root.adblock && root.adblock.isHostBlocked(u)) {
+            return { ok: false, reason: "Site bloqueado pelos filtros de proteção do Konstela." }
+        }
+        return { ok: true, reason: "" }
+    }
+
+    function checkKeplerTabSafe(tab) {
+        if (!tab || tab.isBlank || !tab.view) {
+            return { ok: false, reason: "Nenhuma página aberta nesta aba." }
+        }
+        if (tab.alert !== null) {
+            return { ok: false, reason: "Interação bloqueada: o Konstela detectou um alerta de segurança nesta página." }
+        }
+        if (tab.certError !== null) {
+            return { ok: false, reason: "Interação bloqueada: o certificado HTTPS desta página não é confiável." }
+        }
+        if (tab.netError !== null) {
+            return { ok: false, reason: "Não foi possível usar a página porque houve erro de carregamento." }
+        }
+        return checkKeplerTargetSecurity(tab.pageUrl)
+    }
+
+    function keplerHasSensitiveText(val) {
+        const s = String(val || "")
+        if (/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/.test(s)) return true          // CPF
+        if (/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/.test(s)) return true  // CNPJ
+        if (/\b(?:\d[ -]*?){13,19}\b/.test(s)) return true                   // cartão
+        if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(s)) return true // e-mail
+        return false
+    }
+
+    function keplerPageJs(includeElements) {
+        const scanEls = includeElements
+            ? "var els=[],rawEls=document.querySelectorAll('input:not([type=\"hidden\"]),textarea,select,button,[role=\"button\"],[role=\"searchbox\"],[role=\"textbox\"],[role=\"combobox\"],[role=\"tab\"],a[href]');"
+            + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|cid|card|cartao|cart[aã]o|credit|debit|cpf|cnpj|rg|ssn|passport|passaporte|email|e-mail|telefone|phone|celular|mobile|cep|postal|zip|address|endereco|endere[cç]o|rua|bairro|pix|conta|agencia|banco|otp|2fa|token|secret|segredo|nascimento|birth)/i;"
+            + "var riskRe=/(finalizar(\\s+a)?\\s*compra|finalizar\\s*pedido|concluir\\s*compra|confirmar\\s*compra|fechar\\s*pedido|efetuar\\s*pagamento|realizar\\s*pagamento|pagar\\s*agora|ir\\s*para\\s*o?\\s*pagamento|comprar\\s*agora|buy\\s*now|place\\s*order|pay\\s*now|checkout|pagar\\s*com\\s*pix|gerar\\s*pix|gerar\\s*boleto|transferir|excluir\\s*conta|apagar\\s*conta|deletar\\s*conta|delete\\s*account)/i;"
+            + "var domEls=[];"
+            + "for(var k=0;k<rawEls.length&&els.length<35;k++){"
+            + "var el=rawEls[k],r=el.getBoundingClientRect();"
+            + "if(!r||r.width<2||r.height<2)continue;"
+            + "var st=getComputedStyle(el);"
+            + "if(st.visibility==='hidden'||st.display==='none'||el.disabled)continue;"
+            + "var tag=el.tagName.toLowerCase(),tp=(el.type||'').toLowerCase();"
+            + "var meta=((el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.autocomplete||'')).trim();"
+            + "var label=(el.getAttribute('aria-label')||el.placeholder||el.innerText||el.value||el.title||el.name||'').replace(/\\s+/g,' ').trim();"
+            + "if(tag==='a'&&!label)continue;"
+            + "var isSens=(tp==='password'||tp==='file'||sensRe.test(meta)||sensRe.test(label));"
+            + "var isBlocked=riskRe.test(label);"
+            + "var kind=(tag==='select')?'select':((tag==='input'||tag==='textarea'||el.getAttribute('role')==='searchbox'||el.getAttribute('role')==='textbox')&&tp!=='submit'&&tp!=='button')?'input':(tag==='a'?'link':'button');"
+            + "var info={index:els.length+1,kind:kind,label:label.slice(0,80),sensitive:isSens,blocked:isBlocked};"
+            + "if(kind==='input'&&!isSens){info.value=String(el.value||'').slice(0,60);}"
+            + "if(kind==='link'){info.href=el.href||'';}"
+            + "if(kind==='select'){var opts=[];for(var o=0;o<el.options.length&&opts.length<12;o++){opts.push((el.options[o].text||'').trim().slice(0,40));}info.options=opts;info.value=el.options[el.selectedIndex]?el.options[el.selectedIndex].text:'';}"
+            + "domEls.push(el);els.push(info);}"
+            + "window.__konstelaEls=domEls;"
+            : "var els=[];"
+        return "(function(){var s=window.getSelection?String(window.getSelection()||''):'';"
+             + "var m=document.querySelector('article,main,[role=\"main\"]')||document.body;"
+             + "var t=m?(m.innerText||m.textContent||''):'';"
+             + "var seen={},links=[];"
+             + "var as=document.querySelectorAll('a[href]');"
+             + "for(var i=0;i<as.length&&links.length<20;i++){"
+             + "var a=as[i],h=a.href||'';"
+             + "if(!/^https:\\/\\//i.test(h)||seen[h])continue;"
+             + "var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();"
+             + "if(!txt||txt.length<2)continue;"
+             + "seen[h]=1;links.push({text:txt.slice(0,80),href:h});}"
+             + scanEls
+             + "return {url:location.href||'',title:document.title||'',"
+             + "selection:s.slice(0,4000),text:t.replace(/\\n{3,}/g,'\\n\\n').trim().slice(0,14000),links:links,elements:els};})()"
+    }
+
+    function extractActivePageContext(callback, includeElements) {
         const tab = root.currentTab
         if (!tab || tab.isBlank || !tab.view) {
             callback({})
             return
         }
-        const js = "(function(){var s=window.getSelection?String(window.getSelection()||''):'';"
-                 + "var m=document.querySelector('article,main,[role=\"main\"]')||document.body;"
-                 + "var t=m?(m.innerText||m.textContent||''):'';"
-                 + "var seen={},links=[];"
-                 + "var as=document.querySelectorAll('a[href]');"
-                 + "for(var i=0;i<as.length&&links.length<20;i++){"
-                 + "var a=as[i],h=a.href||'';"
-                 + "if(!/^https?:\\/\\//i.test(h)||seen[h])continue;"
-                 + "var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();"
-                 + "if(!txt||txt.length<2)continue;"
-                 + "seen[h]=1;links.push({text:txt.slice(0,80),href:h});}"
-                 + "return {url:location.href||'',title:document.title||'',"
-                 + "selection:s.slice(0,4000),text:t.replace(/\\n{3,}/g,'\\n\\n').trim().slice(0,14000),links:links};})()"
-        tab.view.runJavaScript(js, function(res) {
-            callback(res && typeof res === "object" ? res : { url: tab.pageUrl, title: tab.pageTitle, selection: "", text: "", links: [] })
+        tab.view.runJavaScript(keplerPageJs(!!includeElements), function(res) {
+            callback(res && typeof res === "object" ? res : { url: tab.pageUrl, title: tab.pageTitle, selection: "", text: "", links: [], elements: [] })
         })
     }
 
     function handleKeplerBrowserRequest(reqId, kind, payload) {
         if (!root.kepler) return
-        if (kind === "get_page") {
-            const runExtract = () => extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})))
+        if (kind === "check_url") {
+            const sec = checkKeplerTargetSecurity(payload && payload.url)
+            root.kepler.replyBrowserRequest(reqId, { blocked: !sec.ok, reason: sec.reason })
+            return
+        }
+        if (kind === "get_page" || kind === "inspect_page") {
+            const withEls = kind === "inspect_page" || !!(payload && payload.elements)
+            const runExtract = () => {
+                const tab = root.currentTab
+                if (payload && payload.enforceSafe) {
+                    const safe = checkKeplerTabSafe(tab)
+                    if (!safe.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                        return
+                    }
+                }
+                extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})), withEls)
+            }
             if (payload && payload.waitForLoad) {
                 waitForKeplerTabReady(4200, 350, runExtract)
             } else {
@@ -1108,33 +1193,69 @@ Kirigami.ApplicationWindow {
             }
             return
         }
+        if (kind === "search_tab") {
+            const q = String((payload && payload.query) || "").trim()
+            if (!q || !root.store) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Termo de busca vazio." })
+                return
+            }
+            const eng = String((payload && payload.engine) || "").trim()
+            const targetUrl = root.store.resolveSearchUrl(q, eng)
+            const sec = checkKeplerTargetSecurity(targetUrl)
+            if (!sec.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: sec.reason })
+                return
+            }
+            if (!payload || payload.newTab !== false) root.newTab(targetUrl, false, false)
+            else root.navigate(targetUrl, false)
+            waitForKeplerTabReady(4500, 450, () => {
+                const safe = checkKeplerTabSafe(root.currentTab)
+                if (!safe.ok) {
+                    root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                    return
+                }
+                extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})), true)
+            })
+            return
+        }
         if (kind === "click_element") {
             const tab = root.currentTab
-            if (!tab || tab.isBlank || !tab.view) {
-                root.kepler.replyBrowserRequest(reqId, { error: "Nenhuma página aberta para clicar." })
+            const safe = checkKeplerTabSafe(tab)
+            if (!safe.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
                 return
             }
             const q = JSON.stringify(String((payload && payload.query) || "").toLowerCase())
             const idx = (payload && payload.index !== undefined) ? Number(payload.index) : -1
+            const byEl = !!(payload && payload.byElement)
             const js = "(function(){"
-                     + "var idx=" + idx + ",q=" + q + ";"
+                     + "var idx=" + idx + ",q=" + q + ",byEl=" + (byEl ? "true" : "false") + ";"
+                     + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|card|cartao|cart[aã]o|cpf|cnpj|email|telefone|celular|cep|endereco|endere[cç]o|pix|conta|banco)/i;"
+                     + "var riskRe=/(finalizar(\\s+a)?\\s*compra|finalizar\\s*pedido|concluir\\s*compra|confirmar\\s*compra|fechar\\s*pedido|efetuar\\s*pagamento|realizar\\s*pagamento|pagar\\s*agora|ir\\s*para\\s*o?\\s*pagamento|comprar\\s*agora|buy\\s*now|place\\s*order|pay\\s*now|checkout|pagar\\s*com\\s*pix|gerar\\s*pix|gerar\\s*boleto|transferir|excluir\\s*conta|apagar\\s*conta|deletar\\s*conta|delete\\s*account)/i;"
                      + "var seen={},links=[];"
                      + "var as=document.querySelectorAll('a[href]');"
                      + "for(var i=0;i<as.length&&links.length<20;i++){"
                      + "var a=as[i],h=a.href||'';"
-                     + "if(!/^https?:\\/\\//i.test(h)||seen[h])continue;"
+                     + "if(!/^https:\\/\\//i.test(h)||seen[h])continue;"
                      + "var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();"
                      + "if(!txt||txt.length<2)continue;"
                      + "seen[h]=1;links.push(a);}"
                      + "var target=null;"
-                     + "if(idx>=1&&idx<=links.length){target=links[idx-1];}"
+                     + "if(byEl&&Array.isArray(window.__konstelaEls)&&idx>=1&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
+                     + "if(!target&&idx>=1&&idx<=links.length){target=links[idx-1];}"
+                     + "if(!target&&idx>=1&&Array.isArray(window.__konstelaEls)&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
                      + "if(!target&&q){"
-                     + "var els=document.querySelectorAll('a[href],button,[role=\"button\"],input[type=\"submit\"]');"
+                     + "var els=document.querySelectorAll('a[href],button,[role=\"button\"],[role=\"tab\"],input[type=\"submit\"]');"
                      + "for(var j=0;j<els.length;j++){"
                      + "var e=els[j],label=(e.innerText||e.value||e.getAttribute('aria-label')||e.title||'').replace(/\\s+/g,' ').trim().toLowerCase();"
                      + "if(label&&label.indexOf(q)>=0){target=e;break;}}}"
                      + "if(!target)return {error:'Não encontrei link ou botão correspondente na página.'};"
                      + "var name=(target.innerText||target.value||target.getAttribute('aria-label')||target.href||'elemento').replace(/\\s+/g,' ').trim().slice(0,80);"
+                     + "var tp=(target.type||'').toLowerCase();"
+                     + "var meta=((target.name||'')+' '+(target.id||'')+' '+(target.getAttribute('aria-label')||'')+' '+name).trim();"
+                     + "if(tp==='password'||tp==='file'||(target.tagName==='INPUT'&&tp!=='submit'&&tp!=='button'&&sensRe.test(meta))){return {error:'Bloqueado por privacidade: não interajo com campos sensíveis ou arquivos.'};}"
+                     + "if(riskRe.test(name)||riskRe.test(target.getAttribute('aria-label')||'')){return {error:'Ação bloqueada por segurança: não executo pagamentos, compras finais nem exclusões automaticamente. Conclua essa etapa você mesmo.'};}"
+                     + "if(target.href&&!/^https:\\/\\//i.test(target.href)){return {error:'Link bloqueado por segurança: apenas endereços HTTPS são permitidos.'};}"
                      + "target.scrollIntoView({block:'center'});"
                      + "if(target.tagName==='A'&&target.target==='_blank')target.removeAttribute('target');"
                      + "target.click();"
@@ -1144,23 +1265,141 @@ Kirigami.ApplicationWindow {
                     root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao clicar na página." })
                     return
                 }
-                if (payload && payload.newTab && res.href && /^https?:\/\//i.test(res.href)) {
+                if (res.href) {
+                    const sec = checkKeplerTargetSecurity(res.href)
+                    if (!sec.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: sec.reason })
+                        return
+                    }
+                }
+                if (payload && payload.newTab && res.href) {
                     root.newTab(res.href, false, !!payload.private)
-                    waitForKeplerTabReady(3800, 450, () => {
-                        extractActivePageContext((ctx) => {
-                            const out = ctx && typeof ctx === "object" ? ctx : ({})
-                            out.clicked = res.clicked || ""
-                            root.kepler.replyBrowserRequest(reqId, out)
-                        })
-                    })
-                    return
                 }
                 waitForKeplerTabReady(3800, 450, () => {
+                    const safeAfter = checkKeplerTabSafe(root.currentTab)
+                    if (!safeAfter.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: safeAfter.reason })
+                        return
+                    }
                     extractActivePageContext((ctx) => {
                         const out = ctx && typeof ctx === "object" ? ctx : ({})
                         out.clicked = res.clicked || ""
                         root.kepler.replyBrowserRequest(reqId, out)
-                    })
+                    }, true)
+                })
+            })
+            return
+        }
+        if (kind === "fill_element") {
+            const tab = root.currentTab
+            const safe = checkKeplerTabSafe(tab)
+            if (!safe.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                return
+            }
+            const valStr = String((payload && payload.value) || "")
+            if (keplerHasSensitiveText(valStr)) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Bloqueado por privacidade: não preencho dados pessoais ou financeiros (CPF, cartão, e-mail, senha)." })
+                return
+            }
+            const q = JSON.stringify(String((payload && payload.query) || "").toLowerCase())
+            const idx = (payload && payload.index !== undefined) ? Number(payload.index) : -1
+            const valJs = JSON.stringify(valStr)
+            const submit = !(payload && payload.submit === false)
+            const js = "(function(){"
+                     + "var idx=" + idx + ",q=" + q + ",val=" + valJs + ",sub=" + (submit ? "true" : "false") + ";"
+                     + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|cid|card|cartao|cart[aã]o|credit|debit|cpf|cnpj|rg|ssn|passport|passaporte|email|e-mail|telefone|phone|celular|mobile|cep|postal|zip|address|endereco|endere[cç]o|rua|bairro|pix|conta|agencia|banco|otp|2fa|token|secret|segredo|nascimento|birth)/i;"
+                     + "var target=null;"
+                     + "if(idx>=1&&Array.isArray(window.__konstelaEls)&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
+                     + "if(!target){"
+                     + "var inputs=document.querySelectorAll('input:not([type=\"hidden\"]):not([type=\"submit\"]):not([type=\"button\"]),textarea,[role=\"searchbox\"],[role=\"textbox\"]');"
+                     + "for(var i=0;i<inputs.length;i++){"
+                     + "var el=inputs[i],r=el.getBoundingClientRect();if(!r||r.width<2||r.height<2||el.disabled)continue;"
+                     + "var lb=(el.getAttribute('aria-label')||el.placeholder||el.name||el.id||'').toLowerCase();"
+                     + "if(!q||(lb&&lb.indexOf(q)>=0)){target=el;break;}}}"
+                     + "if(!target)return {error:'Não encontrei campo de texto correspondente na página.'};"
+                     + "var tp=(target.type||'').toLowerCase();"
+                     + "var meta=((target.name||'')+' '+(target.id||'')+' '+(target.placeholder||'')+' '+(target.getAttribute('aria-label')||'')+' '+(target.autocomplete||'')).trim();"
+                     + "if(tp==='password'||tp==='file'||tp==='email'||tp==='tel'||sensRe.test(meta)){return {error:'Campo bloqueado por privacidade: não preencho dados pessoais, senhas nem pagamento.'};}"
+                     + "target.scrollIntoView({block:'center'});target.focus();"
+                     + "if(target.tagName==='INPUT'||target.tagName==='TEXTAREA'){"
+                     + "var proto=target.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+                     + "var desc=Object.getOwnPropertyDescriptor(proto,'value');"
+                     + "if(desc&&desc.set)desc.set.call(target,val);else target.value=val;"
+                     + "}else{target.textContent=val;}"
+                     + "target.dispatchEvent(new Event('input',{bubbles:true}));"
+                     + "target.dispatchEvent(new Event('change',{bubbles:true}));"
+                     + "if(sub){"
+                     + "target.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
+                     + "target.dispatchEvent(new KeyboardEvent('keypress',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
+                     + "target.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
+                     + "if(target.form){if(typeof target.form.requestSubmit==='function')target.form.requestSubmit();else target.form.submit();}}"
+                     + "return {filled:(target.getAttribute('aria-label')||target.placeholder||target.name||'campo').slice(0,60)};})()"
+            tab.view.runJavaScript(js, function(res) {
+                if (!res || res.error) {
+                    root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao preencher o campo." })
+                    return
+                }
+                waitForKeplerTabReady(3800, 450, () => {
+                    const safeAfter = checkKeplerTabSafe(root.currentTab)
+                    if (!safeAfter.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: safeAfter.reason })
+                        return
+                    }
+                    extractActivePageContext((ctx) => {
+                        const out = ctx && typeof ctx === "object" ? ctx : ({})
+                        out.filled = res.filled || ""
+                        root.kepler.replyBrowserRequest(reqId, out)
+                    }, true)
+                })
+            })
+            return
+        }
+        if (kind === "select_option") {
+            const tab = root.currentTab
+            const safe = checkKeplerTabSafe(tab)
+            if (!safe.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                return
+            }
+            const q = JSON.stringify(String((payload && payload.query) || "").toLowerCase())
+            const opt = JSON.stringify(String((payload && payload.option) || "").toLowerCase())
+            const idx = (payload && payload.index !== undefined) ? Number(payload.index) : -1
+            const js = "(function(){"
+                     + "var idx=" + idx + ",q=" + q + ",opt=" + opt + ";"
+                     + "var target=null;"
+                     + "if(idx>=1&&Array.isArray(window.__konstelaEls)&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
+                     + "if(!target||target.tagName!=='SELECT'){"
+                     + "var sels=document.querySelectorAll('select');"
+                     + "for(var i=0;i<sels.length;i++){"
+                     + "var lb=(sels[i].getAttribute('aria-label')||sels[i].name||sels[i].id||'').toLowerCase();"
+                     + "if(!q||(lb&&lb.indexOf(q)>=0)){target=sels[i];break;}}}"
+                     + "if(!target||target.tagName!=='SELECT')return {error:'Não encontrei lista de opções na página.'};"
+                     + "var chosen=null;"
+                     + "for(var j=0;j<target.options.length;j++){"
+                     + "var o=target.options[j],txt=(o.text||'').toLowerCase(),val=(o.value||'').toLowerCase();"
+                     + "if(txt.indexOf(opt)>=0||val.indexOf(opt)>=0){chosen=o;break;}}"
+                     + "if(!chosen)return {error:'Opção não encontrada na lista.'};"
+                     + "target.value=chosen.value;chosen.selected=true;"
+                     + "target.dispatchEvent(new Event('input',{bubbles:true}));"
+                     + "target.dispatchEvent(new Event('change',{bubbles:true}));"
+                     + "return {selected:chosen.text||chosen.value};})()"
+            tab.view.runJavaScript(js, function(res) {
+                if (!res || res.error) {
+                    root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao selecionar opção." })
+                    return
+                }
+                waitForKeplerTabReady(2400, 450, () => {
+                    const safeAfter = checkKeplerTabSafe(root.currentTab)
+                    if (!safeAfter.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: safeAfter.reason })
+                        return
+                    }
+                    extractActivePageContext((ctx) => {
+                        const out = ctx && typeof ctx === "object" ? ctx : ({})
+                        out.selected = res.selected || ""
+                        root.kepler.replyBrowserRequest(reqId, out)
+                    }, true)
                 })
             })
             return
@@ -1218,6 +1457,11 @@ Kirigami.ApplicationWindow {
         if (kind === "navigate") {
             const url = String(act.url || "")
             if (!url) return
+            const sec = checkKeplerTargetSecurity(url)
+            if (!sec.ok) {
+                root.showPassiveNotification(sec.reason, "short")
+                return
+            }
             if (act.newTab !== false) root.newTab(url, false, !!act.private)
             else root.navigate(url, false)
             return
@@ -1226,7 +1470,12 @@ Kirigami.ApplicationWindow {
             const q = String(act.query || "").trim()
             if (!q || !root.store) return
             const eng = String(act.engine || "").trim()
-            const targetUrl = eng ? root.store.fixUrl(eng + " " + q) : root.store.searchUrl(q, root.store.defaultEngine)
+            const targetUrl = root.store.resolveSearchUrl(q, eng)
+            const sec = checkKeplerTargetSecurity(targetUrl)
+            if (!sec.ok) {
+                root.showPassiveNotification(sec.reason, "short")
+                return
+            }
             if (act.newTab !== false) root.newTab(targetUrl, false, false)
             else root.navigate(targetUrl, false)
             return

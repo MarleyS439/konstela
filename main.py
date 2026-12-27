@@ -1305,6 +1305,28 @@ class Store(QObject):
         q = QUrl.toPercentEncoding(text.strip()).data().decode()
         return e["url"].replace("%s", q) if e else "about:blank"
 
+    @Slot(str, str, result=str)
+    def resolveSearchUrl(self, query, engine_hint=""):
+        q = (query or "").strip()
+        if not q:
+            return "about:blank"
+        hint = (engine_hint or "").strip().lower()
+        chosen = ""
+        if hint:
+            for e in self._settings["engines"]:
+                eid = str(e.get("id") or "").lower()
+                kw = str(e.get("keyword") or "").lower()
+                name = str(e.get("name") or "").lower()
+                if hint in (eid, kw, name) or (len(hint) >= 3 and hint in name):
+                    chosen = e["id"]
+                    break
+            if not chosen:
+                aliases = {"duckduckgo": "ddg", "duck": "ddg", "wikipedia": "wikipedia", "wiki": "wikipedia"}
+                alt = aliases.get(hint)
+                if alt and any(e.get("id") == alt for e in self._settings["engines"]):
+                    chosen = alt
+        return self.searchUrl(q, chosen or self.defaultEngine)
+
     @Slot(str, result="QVariantMap")
     def keywordEngine(self, text):
         """'yt gatos' → buscador do YouTube e termo 'gatos'."""
@@ -3903,6 +3925,25 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
     @Slot(str, result=int)
     def blockedFor(self, host):
         return self._counts.get(host, 0)
+
+    @Slot(str, result=bool)
+    def isHostBlocked(self, host_or_url):
+        if not self._store.adblockEnabled or not (self._block or self._has_user_rules):
+            return False
+        raw = (host_or_url or "").strip()
+        host = QUrl(raw).host().lower() if "://" in raw else raw.lower()
+        if not host or self._store.isAdblockAllowed(host):
+            return False
+        suffixes = self._suffixes(host)
+        if any(h in self._allow for h in suffixes):
+            return False
+        if self._has_user_rules and any(h in self._user["allow"] for h in suffixes):
+            return False
+        if any(h in self._block for h in suffixes):
+            return True
+        if self._has_user_rules and any(h in self._user["block"] for h in suffixes):
+            return True
+        return False
 
 
 # ------------------------------------------------------- extensões
@@ -6670,6 +6711,21 @@ class KeplerClient(QObject):
         self._flush_timer = QTimer(self, singleShot=True, interval=self.FLUSH_MS)
         self._flush_timer.timeout.connect(self._flush_messages)
         self._store.prefsChanged.connect(self._on_prefs_changed)
+        self._store.enginesChanged.connect(self._sync_engines)
+
+    def _hello_payload(self):
+        return {
+            "type": "konstela_hello",
+            "engines": [
+                {"id": e.get("id", ""), "name": e.get("name", ""), "keyword": e.get("keyword", ""), "url": e.get("url", "")}
+                for e in (self._store.engines or [])
+            ],
+            "default_engine": self._store.defaultEngine,
+        }
+
+    def _sync_engines(self):
+        if self._running:
+            self._send_json(self._hello_payload())
 
     def _on_prefs_changed(self):
         if not self._store.keplerEnabled and self._running:
@@ -6766,7 +6822,7 @@ class KeplerClient(QObject):
             self._running = True
             self.stateChanged.emit()
             sock.connectToServer(self._sock_path)
-            self._send_json({"type": "konstela_hello"})
+            self._send_json(self._hello_payload())
             self._send_json({"type": "details"})
             return
 
@@ -6786,7 +6842,7 @@ class KeplerClient(QObject):
         self._running = True
         self.stateChanged.emit()
         proc.start(cmd[0], cmd[1:])
-        self._send_json({"type": "konstela_hello"})
+        self._send_json(self._hello_payload())
         self._send_json({"type": "details"})
 
     def _on_connected(self):
