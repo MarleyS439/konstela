@@ -1060,6 +1060,56 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    property var _keplerYtJob: null
+    Timer {
+        id: keplerYtTimer
+        interval: 450
+        repeat: true
+        running: false
+        onTriggered: {
+            const job = root._keplerYtJob
+            if (!job) { running = false; return }
+            const tab = root.currentTab
+            if (!tab || tab.isBlank || !tab.view) {
+                running = false
+                root._keplerYtJob = null
+                root.kepler.replyBrowserRequest(job.reqId, { error: "A aba do YouTube foi fechada." })
+                return
+            }
+            job.tries += 1
+            const js = "(function(){"
+                     + "var a=document.querySelector('ytd-video-renderer a#video-title[href*=\"/watch\"], a#video-title[href*=\"/watch\"], ytd-video-renderer a[href*=\"/watch\"]');"
+                     + "if(!a||!a.href)return {pending:true};"
+                     + "var t=(a.getAttribute('title')||a.innerText||a.getAttribute('aria-label')||'vídeo no YouTube').replace(/\\s+/g,' ').trim().slice(0,100);"
+                     + "a.scrollIntoView({block:'center'});"
+                     + "a.click();"
+                     + "return {played:t,href:a.href};})()"
+            tab.view.runJavaScript(js, function(res) {
+                if (root._keplerYtJob !== job) return
+                if (res && res.href) {
+                    keplerYtTimer.stop()
+                    root._keplerYtJob = null
+                    waitForKeplerTabReady(3000, 600, () => {
+                        const safeAfter = checkKeplerTabSafe(root.currentTab)
+                        if (!safeAfter.ok) {
+                            root.kepler.replyBrowserRequest(job.reqId, { error: safeAfter.reason })
+                            return
+                        }
+                        root.kepler.replyBrowserRequest(job.reqId, {
+                            played: res.played || "vídeo no YouTube",
+                            url: res.href,
+                            title: root.currentTab ? root.currentTab.pageTitle : ""
+                        })
+                    })
+                } else if (job.tries >= 7) {
+                    keplerYtTimer.stop()
+                    root._keplerYtJob = null
+                    extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(job.reqId, ctx || ({})), true)
+                }
+            })
+        }
+    }
+
     function waitForKeplerTabReady(maxMs, minMs, callback) {
         keplerLoadTimer.stop()
         const tab = root.currentTab
@@ -1215,6 +1265,37 @@ Kirigami.ApplicationWindow {
                     return
                 }
                 extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})), true)
+            })
+            return
+        }
+        if (kind === "play_youtube") {
+            const q = String((payload && payload.query) || "").trim()
+            const targetUrl = q
+                ? (root.store ? root.store.resolveSearchUrl(q, "youtube")
+                              : ("https://www.youtube.com/results?search_query=" + encodeURIComponent(q)))
+                : "https://www.youtube.com/"
+            const sec = checkKeplerTargetSecurity(targetUrl)
+            if (!sec.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: sec.reason })
+                return
+            }
+            if (!payload || payload.newTab !== false) root.newTab(targetUrl, false, false)
+            else root.navigate(targetUrl, false)
+            if (!q) {
+                waitForKeplerTabReady(4200, 450, () => {
+                    extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})), true)
+                })
+                return
+            }
+            waitForKeplerTabReady(4500, 500, () => {
+                const safe = checkKeplerTabSafe(root.currentTab)
+                if (!safe.ok) {
+                    root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                    return
+                }
+                keplerYtTimer.stop()
+                root._keplerYtJob = { reqId: reqId, tries: 0 }
+                keplerYtTimer.start()
             })
             return
         }
