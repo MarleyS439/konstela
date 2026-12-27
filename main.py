@@ -7104,7 +7104,9 @@ class KeplerClient(QObject):
             detail = str(msg.get("detail") or "")
             if msg.get("error"):
                 detail = (detail + " — " if detail else "") + str(msg["error"])
-            self._append_msg({"kind": "tool", "text": title, "detail": detail, "ok": bool(msg.get("ok", True)), "items": []})
+            img = str(msg.get("image") or "")
+            items = [{"image": img}] if img else []
+            self._append_msg({"kind": "tool", "text": title, "detail": detail, "ok": bool(msg.get("ok", True)), "items": items})
         elif kind == "search_results":
             results = msg.get("results") or []
             if results:

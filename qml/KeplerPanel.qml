@@ -720,31 +720,55 @@ Rectangle {
                         }
                     }
 
-                    // Ferramenta executada
+                    // Ferramenta executada (com imagem opcional, ex.: QR Code de pareamento)
                     Rectangle {
                         visible: rowItem.msgKind === "tool"
                         Layout.fillWidth: true
-                        implicitHeight: toolRow.implicitHeight + Kirigami.Units.smallSpacing
+                        implicitHeight: toolCol.implicitHeight + Kirigami.Units.smallSpacing * 2
                         radius: Kirigami.Units.cornerRadius
                         color: Qt.alpha(rowItem.msgOk ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor, 0.08)
 
-                        RowLayout {
-                            id: toolRow
+                        ColumnLayout {
+                            id: toolCol
                             anchors.fill: parent
-                            anchors.margins: Kirigami.Units.smallSpacing / 2
+                            anchors.margins: Kirigami.Units.smallSpacing
                             spacing: Kirigami.Units.smallSpacing
-                            Kirigami.Icon {
-                                source: rowItem.msgOk ? "checkmark" : "dialog-error"
-                                implicitWidth: Kirigami.Units.iconSizes.small
-                                implicitHeight: implicitWidth
-                            }
-                            QQC2.Label {
+
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: rowItem.msgText + (rowItem.msgDetail !== "" ? " · " + rowItem.msgDetail : "")
-                                font: Kirigami.Theme.smallFont
-                                opacity: 0.85
-                                elide: Text.ElideRight
-                                textFormat: Text.PlainText
+                                spacing: Kirigami.Units.smallSpacing
+                                Kirigami.Icon {
+                                    source: rowItem.msgOk ? "checkmark" : "dialog-error"
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: implicitWidth
+                                }
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    text: rowItem.msgText + (rowItem.msgDetail !== "" ? " · " + rowItem.msgDetail : "")
+                                    font: Kirigami.Theme.smallFont
+                                    opacity: 0.85
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                }
+                            }
+
+                            Rectangle {
+                                readonly property string imgPath: (rowItem.msgItems && rowItem.msgItems.length > 0 && rowItem.msgItems[0].image)
+                                                                  ? String(rowItem.msgItems[0].image) : ""
+                                visible: imgPath !== ""
+                                Layout.alignment: Qt.AlignHCenter
+                                implicitWidth: 196
+                                implicitHeight: 196
+                                radius: Kirigami.Units.cornerRadius
+                                color: "#ffffff"
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 184
+                                    height: 184
+                                    source: parent.imgPath !== "" ? ("file://" + parent.imgPath) : ""
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: false
+                                }
                             }
                         }
                     }
