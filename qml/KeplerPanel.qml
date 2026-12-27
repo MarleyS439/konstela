@@ -819,36 +819,93 @@ Rectangle {
                         }
                     }
 
-                    // Aviso e botões rápidos de recuperação (ex.: trocar modelo na nuvem/local)
+                    // Aviso e opções de recuperação de cota/fallback (padrão local + melhor alternativa destacada)
                     ColumnLayout {
                         visible: rowItem.msgKind === "notice"
                         Layout.fillWidth: true
-                        spacing: 4
+                        spacing: 6
                         QQC2.Label {
                             Layout.fillWidth: true
                             text: rowItem.msgText
                             font: Kirigami.Theme.smallFont
-                            opacity: 0.8
+                            opacity: 0.88
                             wrapMode: Text.Wrap
                             textFormat: Text.PlainText
                         }
-                        Flow {
+                        ColumnLayout {
                             visible: (rowItem.msgItems || []).length > 0
                             Layout.fillWidth: true
                             spacing: 4
                             Repeater {
                                 model: rowItem.msgKind === "notice" ? (rowItem.msgItems || []) : []
-                                delegate: QQC2.Button {
+                                delegate: QQC2.ItemDelegate {
+                                    id: fbOpt
                                     required property var modelData
-                                    text: modelData.label || ""
-                                    font: Kirigami.Theme.smallFont
+                                    readonly property bool isBest: !!(modelData.recommended || modelData.is_default)
+                                    readonly property color badgeColor: modelData.recommended && !modelData.is_default
+                                                                       ? Kirigami.Theme.positiveTextColor
+                                                                       : Kirigami.Theme.highlightColor
+                                    Layout.fillWidth: true
+                                    padding: Kirigami.Units.smallSpacing
                                     onClicked: {
                                         if (!panel.kepler) return
                                         if (modelData.provider === "local") {
                                             const localMod = modelData.model || ((panel.kepler.models || []).length ? panel.kepler.models[0].name : "")
-                                            if (localMod) panel.kepler.setModel(localMod)
+                                            panel.kepler.switchFallbackModel("local", localMod)
                                         } else if (modelData.provider) {
-                                            panel.kepler.setBrainModel(modelData.provider, modelData.model || "")
+                                            panel.kepler.switchFallbackModel(modelData.provider, modelData.model || "")
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: Kirigami.Units.cornerRadius * 1.5
+                                        color: fbOpt.hovered
+                                               ? Qt.alpha(fbOpt.badgeColor, 0.20)
+                                               : fbOpt.isBest
+                                                 ? Qt.alpha(fbOpt.badgeColor, 0.11)
+                                                 : Qt.alpha(Kirigami.Theme.textColor, 0.05)
+                                        border.width: fbOpt.isBest ? 1 : 0
+                                        border.color: Qt.alpha(fbOpt.badgeColor, fbOpt.hovered ? 0.65 : 0.40)
+                                    }
+                                    contentItem: ColumnLayout {
+                                        spacing: 2
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            QQC2.Label {
+                                                Layout.fillWidth: true
+                                                text: fbOpt.modelData.label || ""
+                                                font.weight: fbOpt.isBest ? Font.DemiBold : Font.Normal
+                                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                            }
+                                            Rectangle {
+                                                visible: (fbOpt.modelData.badge || "") !== ""
+                                                radius: height / 2
+                                                color: Qt.alpha(fbOpt.badgeColor, 0.18)
+                                                border.width: 1
+                                                border.color: Qt.alpha(fbOpt.badgeColor, 0.45)
+                                                implicitWidth: badgeLbl.implicitWidth + 12
+                                                implicitHeight: badgeLbl.implicitHeight + 4
+                                                QQC2.Label {
+                                                    id: badgeLbl
+                                                    anchors.centerIn: parent
+                                                    text: fbOpt.modelData.badge || ""
+                                                    color: fbOpt.badgeColor
+                                                    font.weight: Font.DemiBold
+                                                    font.pointSize: Math.max(7, Kirigami.Theme.smallFont.pointSize - 1)
+                                                    textFormat: Text.PlainText
+                                                }
+                                            }
+                                        }
+                                        QQC2.Label {
+                                            visible: (fbOpt.modelData.reason || "") !== ""
+                                            Layout.fillWidth: true
+                                            text: fbOpt.modelData.reason || ""
+                                            font.pointSize: Math.max(7, Kirigami.Theme.smallFont.pointSize - 1)
+                                            opacity: 0.72
+                                            wrapMode: Text.Wrap
+                                            textFormat: Text.PlainText
                                         }
                                     }
                                 }

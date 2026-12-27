@@ -6657,6 +6657,13 @@ class KeplerMessagesModel(QAbstractListModel):
         idx = self.index(row_idx, 0)
         self.dataChanged.emit(idx, idx, [self.TEXT])
 
+    def update_item(self, row_idx: int, item: dict) -> None:
+        if not (0 <= row_idx < len(self._rows)):
+            return
+        self._rows[row_idx] = item
+        idx = self.index(row_idx, 0)
+        self.dataChanged.emit(idx, idx, list(self._KEYS.keys()))
+
     def clear(self) -> None:
         if not self._rows:
             return
@@ -7071,22 +7078,64 @@ class KeplerClient(QObject):
                 self._append_msg({"kind": "notice", "text": str(msg.get("text") or ""), "detail": str(msg.get("style") or ""), "ok": True, "items": []})
         elif kind == "api_fallback":
             prov = str(msg.get("provider") or "")
+            failed_m = str(msg.get("failed_model") or "")
+            label = str(msg.get("label") or prov)
             local_m = str(msg.get("local_model") or "")
-            items = [
-                {"label": f"Trocar para {alt}", "provider": prov, "model": str(alt)}
-                for alt in (msg.get("alternatives") or [])
-                if alt
-            ]
-            if local_m:
-                items.append({"label": f"Usar local ({local_m})", "provider": "local", "model": local_m})
+            raw_opts = msg.get("options") if isinstance(msg.get("options"), list) else []
+            items = []
+            if raw_opts:
+                for opt in raw_opts:
+                    if not isinstance(opt, dict) or not opt.get("provider"):
+                        continue
+                    items.append({
+                        "provider": str(opt.get("provider") or ""),
+                        "model": str(opt.get("model") or ""),
+                        "label": str(opt.get("label") or opt.get("model") or ""),
+                        "badge": str(opt.get("badge") or ""),
+                        "reason": str(opt.get("reason") or ""),
+                        "is_default": bool(opt.get("is_default")),
+                        "recommended": bool(opt.get("recommended")),
+                    })
+            else:
+                if local_m:
+                    items.append({
+                        "provider": "local",
+                        "model": local_m,
+                        "label": f"Ollama local · {local_m}",
+                        "badge": "Fallback padrão",
+                        "reason": "LLM local sem limite de cota · Padrão automático",
+                        "is_default": True,
+                        "recommended": not (msg.get("alternatives") or []),
+                    })
+                for idx_alt, alt in enumerate(msg.get("alternatives") or []):
+                    if not alt:
+                        continue
+                    items.append({
+                        "provider": prov,
+                        "model": str(alt),
+                        "label": f"{label} · {alt}" if label else str(alt),
+                        "badge": "Melhor alternativa" if idx_alt == 0 else "Alternativa",
+                        "reason": "Clique para interromper e reiniciar neste modelo",
+                        "is_default": False,
+                        "recommended": idx_alt == 0,
+                    })
             if items:
-                self._append_msg({
+                head = f"Cota ou limite atingido em {label}" + (f" ({failed_m})" if failed_m else "")
+                card = {
                     "kind": "notice",
-                    "text": f"Troca rápida ({msg.get('label') or prov}):",
+                    "text": f"{head}. Escolha para interromper o processamento atual e reiniciar:",
                     "detail": "warn",
                     "ok": False,
                     "items": items,
-                })
+                }
+                rows = self._msg_model._rows
+                if rows and rows[-1].get("kind") == "notice" and not rows[-1].get("items") and "modelo local" in (rows[-1].get("text") or ""):
+                    self._flush_messages()
+                    self._msg_model.update_item(len(rows) - 1, card)
+                    self.messagesChanged.emit()
+                    self.scrollToEnd.emit()
+                else:
+                    self._append_msg(card)
         elif kind == "block":
             self._reply_idx = -1
             self._append_msg({"kind": "assistant", "text": str(msg.get("text") or ""), "detail": "", "ok": True, "items": []})
@@ -7213,6 +7262,26 @@ class KeplerClient(QObject):
         if mod:
             self._send_json({"type": "brain_model", "provider": prov, "model": mod})
         self._send_json({"type": "message", "text": f"/brain {prov}" + (f" {mod}" if mod else ""), "quiet": True})
+
+    @Slot(str, str)
+    def switchFallbackModel(self, provider: str, model_name: str = ""):
+        prov = (provider or "").strip()
+        if not prov or not self._store.keplerEnabled:
+            return
+        self.ensureStarted()
+        mod = (model_name or "").strip()
+        self._pending_delta.clear()
+        self._reply_idx = -1
+        target_name = mod or ("Ollama local" if prov == "local" else prov)
+        self._status_activity = "working"
+        self._status_label = f"Trocando para {target_name} e reiniciando…"
+        self.statusChanged.emit()
+        self._send_json({
+            "type": "fallback_switch",
+            "provider": prov,
+            "model": mod,
+            "retry": True,
+        })
 
     @Slot()
     def cancel(self):

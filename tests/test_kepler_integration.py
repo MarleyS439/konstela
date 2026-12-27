@@ -166,15 +166,29 @@ def test_kepler_client_events_and_lazy_start():
         assert sent[-1]["voice"] == "pt_BR-faber-medium"
 
         before_msgs = len(client.messages)
+        client._handle_event({"type": "notice", "text": "Respondo com o modelo local (qwen2.5:3b).", "style": "warn"})
         client._handle_event({
             "type": "api_fallback",
             "provider": "gemini",
             "label": "Gemini",
-            "alternatives": ["gemini-2.5-flash"],
+            "failed_model": "gemini-3.5-flash-lite",
+            "alternatives": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
             "local_model": "qwen2.5:3b",
         })
+        # Deve unificar o aviso anterior no único cartão de fallback, com local como fallback padrão primeiro
         assert len(client.messages) == before_msgs + 1
-        assert client.messages[-1]["items"][0]["model"] == "gemini-2.5-flash"
+        items = client.messages[-1]["items"]
+        assert items[0]["provider"] == "local"
+        assert items[0]["model"] == "qwen2.5:3b"
+        assert items[0]["is_default"] is True
+        assert items[1]["model"] == "gemini-2.5-flash-lite"
+        assert items[1]["recommended"] is True
+
+        client.switchFallbackModel("gemini", "gemini-2.5-flash-lite")
+        assert sent[-1]["type"] == "fallback_switch"
+        assert sent[-1]["provider"] == "gemini"
+        assert sent[-1]["model"] == "gemini-2.5-flash-lite"
+        assert sent[-1]["retry"] is True
 
 
 if __name__ == "__main__":
