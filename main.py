@@ -7194,10 +7194,20 @@ class KeplerClient(QObject):
         self.ensureStarted()
         if self._listening or self._speaking_reply:
             self._send_json({"type": "skip"})
+            if not self._busy:
+                self._listening = False
+                self._speaking_reply = False
+                self._status_speaking = False
+                self._status_activity = ""
+                self._status_label = ""
+                self._levels = []
+                self.statusChanged.emit()
         else:
-            self._status_activity = "listening"
-            self._status_label = "Pode falar…"
-            self._listening = True
+            if self._busy:
+                self._send_json({"type": "cancel"})
+            self._status_activity = "working"
+            self._status_label = "Abrindo microfone…"
+            self._listening = False
             self._status_speaking = False
             self.statusChanged.emit()
             payload = {"type": "listen"}
@@ -7287,6 +7297,13 @@ class KeplerClient(QObject):
     def cancel(self):
         if self._running:
             self._send_json({"type": "cancel"})
+        if self._listening and not self._busy:
+            self._listening = False
+            self._status_speaking = False
+            self._status_activity = ""
+            self._status_label = ""
+            self._levels = []
+            self.statusChanged.emit()
 
     @Slot(int, bool)
     def answerConfirm(self, ask_id: int, allow: bool):

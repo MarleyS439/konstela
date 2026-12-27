@@ -190,6 +190,20 @@ def test_kepler_client_events_and_lazy_start():
         assert sent[-1]["model"] == "gemini-2.5-flash-lite"
         assert sent[-1]["retry"] is True
 
+        # Microfone: toggleListen aguarda status real e cancel limpa listening mesmo ocioso
+        client._running = True
+        client._busy = False
+        client._speaking_reply = False
+        client.toggleListen({})
+        assert sent[-1]["type"] == "listen"
+        assert client.listening is False
+        assert client.statusLabel == "Abrindo microfone…"
+        client._handle_event({"type": "status", "activity": "listening", "speaking": False, "levels": [0, 0]})
+        assert client.listening is True
+        client.cancel()
+        assert sent[-1]["type"] == "cancel"
+        assert client.listening is False
+
 
 if __name__ == "__main__":
     test_kepler_disabled_by_default_and_persists()

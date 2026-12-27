@@ -160,7 +160,19 @@ Rectangle {
 
     function readCurrentScreen() {
         if (!panel.kepler || !panel.currentTab) return
-        panel.kepler.sendMessage("Leia e interprete o que está na tela da aba atual agora.", ({}))
+        if (!panel.currentTab.isBlank) {
+            panel.requestPageContext((ctx) => {
+                const text = (ctx && ctx.text) ? String(ctx.text).trim() : ""
+                if (text) {
+                    const payload = Object.assign({}, ctx || ({}), { attach: true })
+                    panel.kepler.sendMessage("Leia e interprete o que está visível na tela da aba atual agora.", payload)
+                } else {
+                    panel.kepler.sendMessage("Leia e interprete o que está na tela da aba atual agora.", ({}))
+                }
+            })
+        } else {
+            panel.kepler.sendMessage("Leia e interprete o que está na tela da aba atual agora.", ({}))
+        }
     }
 
     function toggleVoice() {
@@ -1203,7 +1215,7 @@ Rectangle {
             }
 
             QQC2.ToolButton {
-                icon.name: panel.kepler && (panel.kepler.listening || panel.kepler.speakingReply)
+                icon.name: panel.kepler && panel.kepler.speakingReply
                            ? "media-playback-stop"
                            : "audio-input-microphone"
                 checkable: true
@@ -1220,14 +1232,15 @@ Rectangle {
             }
 
             QQC2.ToolButton {
-                icon.name: panel.kepler && panel.kepler.busy ? "process-stop" : "document-send"
-                enabled: !!(panel.kepler && (panel.kepler.busy || inputField.text.trim() !== ""))
+                readonly property bool showCancelBusy: !!(panel.kepler && panel.kepler.busy && !panel.kepler.listening && !panel.kepler.speakingReply)
+                icon.name: showCancelBusy ? "process-stop" : "document-send"
+                enabled: !!(panel.kepler && (showCancelBusy || inputField.text.trim() !== ""))
                 onClicked: {
-                    if (panel.kepler && panel.kepler.busy) panel.kepler.cancel()
+                    if (showCancelBusy) panel.kepler.cancel()
                     else panel.sendPrompt()
                 }
                 QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: panel.kepler && panel.kepler.busy ? "Cancelar resposta" : "Enviar (Enter)"
+                QQC2.ToolTip.text: showCancelBusy ? "Cancelar resposta" : "Enviar (Enter)"
             }
         }
     }
