@@ -32,7 +32,7 @@ from kepler_bridge import find_kepler_dir, kepler_command
 from secret_store import SecretStore, read_secret_fd, ensure_store_key
 
 from PySide6.QtCore import (
-    Property, QMetaObject, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
+    Property, QAbstractListModel, QByteArray, QMetaObject, QModelIndex, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
 )
 from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
 import PySide6.QtWebChannel  # noqa: F401  (registra o qwebchannel.js nos recursos)
@@ -6558,6 +6558,73 @@ class DownloadResume(QObject):
         self.finished.emit(os.path.basename(target), target)
 
 
+class KeplerMessagesModel(QAbstractListModel):
+    """Modelo incremental para o chat do Kepler no QML (evita reconstruir todos os itens no streaming)."""
+
+    KIND, TEXT, DETAIL, OK, ITEMS = range(Qt.ItemDataRole.UserRole + 1, Qt.ItemDataRole.UserRole + 6)
+    _KEYS = {KIND: "msgKind", TEXT: "msgText", DETAIL: "msgDetail", OK: "msgOk", ITEMS: "msgItems"}
+    countChanged = Signal()
+
+    def __init__(self, max_rows: int = 80, parent=None):
+        super().__init__(parent)
+        self._max_rows = max_rows
+        self._rows = []
+
+    def roleNames(self):
+        return {role: QByteArray(name.encode()) for role, name in self._KEYS.items()}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._rows)):
+            return None
+        row = self._rows[index.row()]
+        if role == self.KIND:
+            return row.get("kind", "")
+        if role == self.TEXT:
+            return row.get("text", "")
+        if role == self.DETAIL:
+            return row.get("detail", "")
+        if role == self.OK:
+            return bool(row.get("ok", True))
+        if role == self.ITEMS:
+            return row.get("items", [])
+        return None
+
+    @Property(int, notify=countChanged)
+    def count(self):
+        return len(self._rows)
+
+    def append_item(self, item: dict) -> int:
+        if len(self._rows) >= self._max_rows:
+            cut = len(self._rows) - self._max_rows + 1
+            self.beginRemoveRows(QModelIndex(), 0, cut - 1)
+            del self._rows[:cut]
+            self.endRemoveRows()
+        pos = len(self._rows)
+        self.beginInsertRows(QModelIndex(), pos, pos)
+        self._rows.append(item)
+        self.endInsertRows()
+        self.countChanged.emit()
+        return pos
+
+    def update_text(self, row_idx: int, new_text: str) -> None:
+        if not (0 <= row_idx < len(self._rows)):
+            return
+        self._rows[row_idx]["text"] = new_text
+        idx = self.index(row_idx, 0)
+        self.dataChanged.emit(idx, idx, [self.TEXT])
+
+    def clear(self) -> None:
+        if not self._rows:
+            return
+        self.beginResetModel()
+        self._rows.clear()
+        self.endResetModel()
+        self.countChanged.emit()
+
+
 class KeplerClient(QObject):
     """Cliente sob demanda do painel lateral do Kepler (socket fora da sandbox ou QProcess local)."""
 
@@ -6594,10 +6661,10 @@ class KeplerClient(QObject):
         self._status_label = ""
         self._levels = []
         self._error = ""
-        self._messages = []
+        self._msg_model = KeplerMessagesModel(max_rows=self.MAX_MESSAGES, parent=self)
         self._reply_idx = -1
+        self._pending_delta = []
         self._pending_ask = {}
-        self._dirty = False
         self._flush_timer = QTimer(self, singleShot=True, interval=self.FLUSH_MS)
         self._flush_timer.timeout.connect(self._flush_messages)
         self._store.prefsChanged.connect(self._on_prefs_changed)
@@ -6605,8 +6672,9 @@ class KeplerClient(QObject):
     def _on_prefs_changed(self):
         if not self._store.keplerEnabled and self._running:
             self.stop()
-            self._messages = []
+            self._msg_model.clear()
             self._reply_idx = -1
+            self._pending_delta.clear()
             self._pending_ask = {}
             self.messagesChanged.emit()
             self.askChanged.emit()
@@ -6663,9 +6731,13 @@ class KeplerClient(QObject):
     def errorText(self):
         return self._error
 
+    @Property(QObject, constant=True)
+    def messagesModel(self):
+        return self._msg_model
+
     @Property("QVariantList", notify=messagesChanged)
     def messages(self):
-        return self._messages
+        return self._msg_model._rows
 
     @Property("QVariantMap", notify=askChanged)
     def pendingAsk(self):
@@ -6792,22 +6864,26 @@ class KeplerClient(QObject):
             if isinstance(msg, dict):
                 self._handle_event(msg)
 
-    def _append_msg(self, item: dict):
-        self._messages.append(item)
-        if len(self._messages) > self.MAX_MESSAGES:
-            cut = len(self._messages) - self.MAX_MESSAGES
-            del self._messages[:cut]
-            if self._reply_idx >= 0:
-                self._reply_idx = max(-1, self._reply_idx - cut)
-        self._dirty = True
-        if not self._flush_timer.isActive():
-            self._flush_timer.start()
+    def _append_msg(self, item: dict) -> int:
+        self._flush_messages()
+        idx = self._msg_model.append_item(item)
+        self.messagesChanged.emit()
+        self.scrollToEnd.emit()
+        return idx
 
     def _flush_messages(self):
-        if self._dirty:
-            self._dirty = False
+        if not self._pending_delta:
+            return
+        chunk = "".join(self._pending_delta)
+        self._pending_delta.clear()
+        if self._reply_idx < 0 or self._reply_idx >= len(self._msg_model._rows):
+            self._reply_idx = self._msg_model.append_item({"kind": "assistant", "text": chunk, "detail": "", "ok": True, "items": []})
             self.messagesChanged.emit()
             self.scrollToEnd.emit()
+        else:
+            current = self._msg_model._rows[self._reply_idx].get("text", "")
+            self._msg_model.update_text(self._reply_idx, current + chunk)
+            self.messagesChanged.emit()
 
     def _handle_event(self, msg: dict):
         kind = msg.get("type", "")
@@ -6831,6 +6907,7 @@ class KeplerClient(QObject):
         elif kind == "busy":
             self._busy = bool(msg.get("value"))
             if not self._busy:
+                self._flush_messages()
                 self._reply_idx = -1
             self.stateChanged.emit()
         elif kind == "status":
@@ -6845,18 +6922,11 @@ class KeplerClient(QObject):
             self._reply_idx = -1
             self._append_msg({"kind": "user", "text": str(msg.get("text") or ""), "detail": "", "ok": True, "items": []})
         elif kind == "reply":
-            self._append_msg({"kind": "assistant", "text": "", "detail": str(msg.get("note") or ""), "ok": True, "items": []})
-            self._reply_idx = len(self._messages) - 1
+            self._reply_idx = self._append_msg({"kind": "assistant", "text": "", "detail": str(msg.get("note") or ""), "ok": True, "items": []})
         elif kind == "text":
             delta = str(msg.get("delta") or "")
-            if self._reply_idx < 0 or self._reply_idx >= len(self._messages):
-                self._append_msg({"kind": "assistant", "text": delta, "detail": "", "ok": True, "items": []})
-                self._reply_idx = len(self._messages) - 1
-            else:
-                updated = dict(self._messages[self._reply_idx])
-                updated["text"] = updated.get("text", "") + delta
-                self._messages[self._reply_idx] = updated
-                self._dirty = True
+            if delta:
+                self._pending_delta.append(delta)
                 if not self._flush_timer.isActive():
                     self._flush_timer.start()
         elif kind == "tool":
@@ -6895,7 +6965,8 @@ class KeplerClient(QObject):
                 self._pending_ask = {}
                 self.askChanged.emit()
         elif kind == "clear":
-            self._messages = []
+            self._pending_delta.clear()
+            self._msg_model.clear()
             self._reply_idx = -1
             self.messagesChanged.emit()
         elif kind == "browser_action":
@@ -6992,7 +7063,8 @@ class KeplerClient(QObject):
 
     @Slot()
     def clearConversation(self):
-        self._messages = []
+        self._pending_delta.clear()
+        self._msg_model.clear()
         self._reply_idx = -1
         self.messagesChanged.emit()
         if self._running:

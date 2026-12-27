@@ -80,6 +80,7 @@ def test_kepler_client_events_and_lazy_start():
         })
         client._flush_messages()
         assert len(client.messages) == 3
+        assert client.messagesModel.rowCount() == 3
         assert client.messages[1]["text"] == "Resumo pronto."
         assert client.messages[2]["kind"] == "search"
 

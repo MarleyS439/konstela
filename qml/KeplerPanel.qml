@@ -142,9 +142,7 @@ Rectangle {
     Connections {
         target: panel.kepler
         function onScrollToEnd() {
-            Qt.callLater(() => {
-                if (msgList.count > 0) msgList.positionViewAtEnd()
-            })
+            if (msgList.followBottom) Qt.callLater(() => msgList.positionViewAtEnd())
         }
     }
 
@@ -393,7 +391,14 @@ Rectangle {
             spacing: Kirigami.Units.smallSpacing
             topMargin: Kirigami.Units.smallSpacing
             bottomMargin: Kirigami.Units.smallSpacing
-            model: panel.kepler ? panel.kepler.messages : []
+            model: panel.kepler ? panel.kepler.messagesModel : null
+            property bool followBottom: true
+            onMovementEnded: followBottom = atYEnd
+            onContentHeightChanged: {
+                if (followBottom && !moving && !dragging) {
+                    Qt.callLater(() => { if (msgList.followBottom) msgList.positionViewAtEnd() })
+                }
+            }
 
             QQC2.ScrollBar.vertical: QQC2.ScrollBar { policy: QQC2.ScrollBar.AsNeeded }
 
@@ -408,7 +413,11 @@ Rectangle {
 
             delegate: Item {
                 id: rowItem
-                required property var modelData
+                required property string msgKind
+                required property string msgText
+                required property string msgDetail
+                required property bool msgOk
+                required property var msgItems
                 width: msgList.width
                 implicitHeight: rowCol.implicitHeight + Kirigami.Units.smallSpacing
 
@@ -423,7 +432,7 @@ Rectangle {
                     // Mensagem do usuário
                     Rectangle {
                         id: userBubble
-                        visible: rowItem.modelData.kind === "user"
+                        visible: rowItem.msgKind === "user"
                         Layout.alignment: Qt.AlignRight
                         Layout.maximumWidth: rowCol.width * 0.88
                         implicitWidth: Math.min(rowCol.width * 0.88, userRow.implicitWidth + Kirigami.Units.largeSpacing * 1.2)
@@ -442,7 +451,7 @@ Rectangle {
                             spacing: 4
                             QQC2.Label {
                                 Layout.fillWidth: true
-                                text: rowItem.modelData.text || ""
+                                text: rowItem.msgText
                                 wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
                             }
@@ -455,7 +464,7 @@ Rectangle {
                                 padding: 2
                                 icon.name: copied ? "checkmark" : "edit-copy"
                                 onClicked: {
-                                    panel.copyToClipboard(rowItem.modelData.text || "")
+                                    panel.copyToClipboard(rowItem.msgText)
                                     copied = true
                                     userCopyReset.restart()
                                 }
@@ -468,7 +477,7 @@ Rectangle {
 
                     // Resposta do assistente
                     Rectangle {
-                        visible: rowItem.modelData.kind === "assistant"
+                        visible: rowItem.msgKind === "assistant"
                         Layout.fillWidth: true
                         implicitHeight: assistCol.implicitHeight + Kirigami.Units.smallSpacing * 2
                         radius: Kirigami.Units.cornerRadius * 2
@@ -481,9 +490,9 @@ Rectangle {
                             spacing: 4
 
                             QQC2.Label {
-                                visible: (rowItem.modelData.detail || "") !== ""
+                                visible: rowItem.msgDetail !== ""
                                 Layout.fillWidth: true
-                                text: rowItem.modelData.detail || ""
+                                text: rowItem.msgDetail
                                 opacity: 0.6
                                 font: Kirigami.Theme.smallFont
                                 textFormat: Text.PlainText
@@ -499,7 +508,7 @@ Rectangle {
                                 color: Kirigami.Theme.textColor
                                 selectionColor: Kirigami.Theme.highlightColor
                                 selectedTextColor: Kirigami.Theme.highlightedTextColor
-                                text: panel.formatAssistantRichText(rowItem.modelData.text || "")
+                                text: panel.formatAssistantRichText(rowItem.msgText)
                                 textFormat: TextEdit.RichText
                                 onLinkActivated: (link) => panel.openUrl(link, true)
                                 MouseArea {
@@ -519,7 +528,7 @@ Rectangle {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 4
-                                property var msgUrls: panel.extractUrls(rowItem.modelData.text || "")
+                                property var msgUrls: panel.extractUrls(rowItem.msgText)
 
                                 QQC2.ToolButton {
                                     id: assistCopyBtn
@@ -529,7 +538,7 @@ Rectangle {
                                     display: QQC2.AbstractButton.TextBesideIcon
                                     font: Kirigami.Theme.smallFont
                                     onClicked: {
-                                        panel.copyToClipboard(rowItem.modelData.text || "")
+                                        panel.copyToClipboard(rowItem.msgText)
                                         copied = true
                                         assistCopyReset.restart()
                                     }
@@ -584,11 +593,11 @@ Rectangle {
 
                     // Ferramenta executada
                     Rectangle {
-                        visible: rowItem.modelData.kind === "tool"
+                        visible: rowItem.msgKind === "tool"
                         Layout.fillWidth: true
                         implicitHeight: toolRow.implicitHeight + Kirigami.Units.smallSpacing
                         radius: Kirigami.Units.cornerRadius
-                        color: Qt.alpha(rowItem.modelData.ok ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor, 0.08)
+                        color: Qt.alpha(rowItem.msgOk ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor, 0.08)
 
                         RowLayout {
                             id: toolRow
@@ -596,13 +605,13 @@ Rectangle {
                             anchors.margins: Kirigami.Units.smallSpacing / 2
                             spacing: Kirigami.Units.smallSpacing
                             Kirigami.Icon {
-                                source: rowItem.modelData.ok ? "checkmark" : "dialog-error"
+                                source: rowItem.msgOk ? "checkmark" : "dialog-error"
                                 implicitWidth: Kirigami.Units.iconSizes.small
                                 implicitHeight: implicitWidth
                             }
                             QQC2.Label {
                                 Layout.fillWidth: true
-                                text: rowItem.modelData.text + (rowItem.modelData.detail ? " · " + rowItem.modelData.detail : "")
+                                text: rowItem.msgText + (rowItem.msgDetail !== "" ? " · " + rowItem.msgDetail : "")
                                 font: Kirigami.Theme.smallFont
                                 opacity: 0.85
                                 elide: Text.ElideRight
@@ -613,13 +622,13 @@ Rectangle {
 
                     // Cartões clicáveis de pesquisa interativa
                     ColumnLayout {
-                        visible: rowItem.modelData.kind === "search"
+                        visible: rowItem.msgKind === "search"
                         Layout.fillWidth: true
                         spacing: 4
 
                         QQC2.Label {
                             Layout.fillWidth: true
-                            text: "Resultados: " + (rowItem.modelData.text || "")
+                            text: "Resultados: " + rowItem.msgText
                             font: Kirigami.Theme.smallFont
                             opacity: 0.7
                             textFormat: Text.PlainText
@@ -627,7 +636,7 @@ Rectangle {
                         }
 
                         Repeater {
-                            model: rowItem.modelData.items || []
+                            model: rowItem.msgItems || []
                             delegate: QQC2.ItemDelegate {
                                 id: resItem
                                 required property var modelData
@@ -692,9 +701,9 @@ Rectangle {
 
                     // Aviso
                     QQC2.Label {
-                        visible: rowItem.modelData.kind === "notice"
+                        visible: rowItem.msgKind === "notice"
                         Layout.fillWidth: true
-                        text: rowItem.modelData.text || ""
+                        text: rowItem.msgText
                         font: Kirigami.Theme.smallFont
                         opacity: 0.75
                         wrapMode: Text.Wrap
