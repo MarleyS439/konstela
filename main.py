@@ -6694,6 +6694,8 @@ class KeplerClient(QObject):
         self._running = False
         self._busy = False
         self._listening = False
+        self._status_speaking = False
+        self._speaking_reply = False
         self._mode = "texto"
         self._model = ""
         self._brain = "local"
@@ -6752,6 +6754,14 @@ class KeplerClient(QObject):
     @Property(bool, notify=statusChanged)
     def listening(self):
         return self._listening
+
+    @Property(bool, notify=statusChanged)
+    def statusSpeaking(self):
+        return self._status_speaking
+
+    @Property(bool, notify=statusChanged)
+    def speakingReply(self):
+        return self._speaking_reply
 
     @Property(str, notify=stateChanged)
     def mode(self):
@@ -6862,6 +6872,8 @@ class KeplerClient(QObject):
         self._running = False
         self._busy = False
         self._listening = False
+        self._status_speaking = False
+        self._speaking_reply = False
         self._status_activity = ""
         self._status_label = ""
         self._levels = []
@@ -6971,10 +6983,18 @@ class KeplerClient(QObject):
         elif kind == "status":
             act = str(msg.get("activity") or "")
             self._status_activity = act
-            self._status_label = str(msg.get("label") or "")
-            self._listening = act == "listen"
+            self._listening = act in ("listening", "listen")
+            self._speaking_reply = act == "speaking"
+            self._status_speaking = bool(msg.get("speaking")) or self._speaking_reply
+            label = str(msg.get("label") or "")
+            if not label:
+                if self._listening:
+                    label = "Ouvindo…" if self._status_speaking else "Pode falar…"
+                elif self._speaking_reply:
+                    label = "Falando…"
+            self._status_label = label
             lv = msg.get("levels")
-            self._levels = list(lv) if isinstance(lv, list) else []
+            self._levels = list(lv) if (isinstance(lv, list) and act) else []
             self.statusChanged.emit()
         elif kind == "user":
             self._reply_idx = -1
@@ -7064,13 +7084,23 @@ class KeplerClient(QObject):
         if not self._store.keplerEnabled:
             return
         self.ensureStarted()
-        if self._listening:
+        if self._listening or self._speaking_reply:
             self._send_json({"type": "skip"})
         else:
+            self._status_activity = "listening"
+            self._status_label = "Pode falar…"
+            self._listening = True
+            self._status_speaking = False
+            self.statusChanged.emit()
             payload = {"type": "listen"}
             if isinstance(page_context, dict) and page_context:
                 payload["page_context"] = page_context
             self._send_json(payload)
+
+    @Slot()
+    def stopSpeaking(self):
+        if self._running:
+            self._send_json({"type": "skip"})
 
     @Slot(str)
     def setMode(self, mode: str):

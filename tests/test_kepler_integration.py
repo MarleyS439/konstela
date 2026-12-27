@@ -130,6 +130,22 @@ def test_kepler_client_events_and_lazy_start():
         store.setAdblockAllowed("ads.exemplo.com", True)
         assert adblock.isHostBlocked("https://ads.exemplo.com/promo") is False
 
+        # Estado de voz (listening/speaking/fim de fala)
+        client._handle_event({"type": "status", "activity": "listening", "speaking": True, "levels": [1, 3, 6]})
+        assert client.listening is True
+        assert client.statusSpeaking is True
+        assert client.speakingReply is False
+        assert client.levels == [1, 3, 6]
+
+        client._handle_event({"type": "status", "activity": "working", "label": "Entendendo sua fala…", "levels": []})
+        assert client.listening is False
+        assert client.statusSpeaking is False
+        assert client.statusLabel == "Entendendo sua fala…"
+
+        client._handle_event({"type": "status", "activity": "speaking", "levels": [2, 5, 4]})
+        assert client.speakingReply is True
+        assert client.statusSpeaking is True
+
 
 if __name__ == "__main__":
     test_kepler_disabled_by_default_and_persists()

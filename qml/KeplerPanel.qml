@@ -831,33 +831,143 @@ Rectangle {
             }
         }
 
-        // Indicador de voz/status
+        // Indicador de voz e processamento no estilo Google (onda ao vivo / pontos pulsantes)
         Rectangle {
-            visible: !!(panel.kepler && (panel.kepler.listening || panel.kepler.statusLabel !== ""))
+            id: voiceStatusBox
+            readonly property bool isListening: !!(panel.kepler && panel.kepler.listening)
+            readonly property bool isVoiceHearing: !!(panel.kepler && panel.kepler.statusSpeaking)
+            readonly property bool isSpeakingReply: !!(panel.kepler && panel.kepler.speakingReply)
+            readonly property bool isWaveMode: isListening || isSpeakingReply
+            readonly property var googleColors: ["#4285F4", "#EA4335", "#FBBC05", "#34A853"]
+            visible: !!(panel.kepler && (isListening || isSpeakingReply || panel.kepler.statusLabel !== ""))
             Layout.fillWidth: true
-            implicitHeight: statusRow.implicitHeight + Kirigami.Units.smallSpacing
-            color: panel.kepler && panel.kepler.listening
-                   ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14)
-                   : Qt.alpha(Kirigami.Theme.textColor, 0.04)
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            implicitHeight: statusRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+            radius: Kirigami.Units.cornerRadius * 2.5
+            color: isListening && isVoiceHearing
+                   ? Qt.alpha("#4285F4", 0.14)
+                   : isSpeakingReply
+                     ? Qt.alpha("#34A853", 0.12)
+                     : isListening
+                       ? Qt.alpha(Kirigami.Theme.highlightColor, 0.10)
+                       : Qt.alpha(Kirigami.Theme.textColor, 0.05)
+            border.width: isWaveMode ? 1 : 0
+            border.color: isListening && isVoiceHearing
+                          ? Qt.alpha("#4285F4", 0.45)
+                          : isSpeakingReply
+                            ? Qt.alpha("#34A853", 0.4)
+                            : Qt.alpha(Kirigami.Theme.highlightColor, 0.3)
 
             RowLayout {
                 id: statusRow
                 anchors.fill: parent
-                anchors.margins: Kirigami.Units.smallSpacing / 2
+                anchors.leftMargin: Kirigami.Units.largeSpacing
+                anchors.rightMargin: Kirigami.Units.smallSpacing
+                anchors.topMargin: Kirigami.Units.smallSpacing
+                anchors.bottomMargin: Kirigami.Units.smallSpacing
                 spacing: Kirigami.Units.smallSpacing
-                QQC2.BusyIndicator {
-                    running: parent.visible
-                    implicitWidth: Kirigami.Units.iconSizes.small
-                    implicitHeight: implicitWidth
+
+                // Equalizador reativo Google durante escuta/fala
+                Row {
+                    visible: voiceStatusBox.isWaveMode
+                    spacing: 3
+                    Layout.alignment: Qt.AlignVCenter
+                    height: 22
+                    Repeater {
+                        model: 12
+                        delegate: Rectangle {
+                            required property int index
+                            readonly property var lv: panel.kepler ? panel.kepler.levels : []
+                            readonly property int amp: lv.length > 0
+                                                       ? Number(lv[Math.max(0, lv.length - 12 + index)] || 0)
+                                                       : 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 3
+                            radius: 1.5
+                            color: voiceStatusBox.googleColors[index % 4]
+                            opacity: voiceStatusBox.isVoiceHearing ? 0.95 : 0.55
+                            height: voiceStatusBox.isVoiceHearing
+                                    ? Math.max(5, Math.min(22, 5 + amp * 2.4))
+                                    : 6
+                            Behavior on height { NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
+                        }
+                    }
                 }
+
+                // 4 pontos animados ao parar de falar / transcrever / pensar
+                Row {
+                    id: dotsRow
+                    visible: !voiceStatusBox.isWaveMode && voiceStatusBox.visible
+                    spacing: 4
+                    Layout.alignment: Qt.AlignVCenter
+                    height: 18
+                    Repeater {
+                        model: 4
+                        delegate: Item {
+                            required property int index
+                            width: 7
+                            height: 18
+                            Rectangle {
+                                property real offset: 0
+                                width: 7
+                                height: 7
+                                radius: 3.5
+                                y: 5 + offset
+                                color: voiceStatusBox.googleColors[index % 4]
+                                SequentialAnimation on offset {
+                                    running: dotsRow.visible
+                                    loops: Animation.Infinite
+                                    PauseAnimation { duration: index * 110 }
+                                    NumberAnimation { to: -4; duration: 220; easing.type: Easing.OutQuad }
+                                    NumberAnimation { to: 0; duration: 220; easing.type: Easing.InQuad }
+                                    PauseAnimation { duration: Math.max(0, 440 - index * 110) }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 QQC2.Label {
                     Layout.fillWidth: true
-                    text: panel.kepler && panel.kepler.listening
-                          ? "Ouvindo… clique no microfone para enviar"
-                          : (panel.kepler ? panel.kepler.statusLabel : "")
-                    font: Kirigami.Theme.smallFont
+                    text: {
+                        if (!panel.kepler) return ""
+                        if (voiceStatusBox.isListening) {
+                            return voiceStatusBox.isVoiceHearing ? "Ouvindo… fale normalmente" : "Pode falar…"
+                        }
+                        if (voiceStatusBox.isSpeakingReply) return "Falando resposta…"
+                        return panel.kepler.statusLabel || ""
+                    }
+                    font.weight: voiceStatusBox.isWaveMode ? Font.Medium : Font.Normal
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
+                }
+
+                QQC2.ToolButton {
+                    visible: voiceStatusBox.isListening && voiceStatusBox.isVoiceHearing
+                    icon.name: "dialog-ok-apply"
+                    text: "Enviar"
+                    display: QQC2.AbstractButton.TextBesideIcon
+                    font: Kirigami.Theme.smallFont
+                    onClicked: if (panel.kepler) panel.kepler.toggleListen({})
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: "Concluir fala e enviar agora"
+                }
+
+                QQC2.ToolButton {
+                    visible: voiceStatusBox.isListening || voiceStatusBox.isSpeakingReply
+                    icon.name: "media-playback-stop"
+                    text: voiceStatusBox.isSpeakingReply ? "Parar" : "Cancelar"
+                    display: QQC2.AbstractButton.TextBesideIcon
+                    font: Kirigami.Theme.smallFont
+                    onClicked: {
+                        if (!panel.kepler) return
+                        if (voiceStatusBox.isSpeakingReply) panel.kepler.stopSpeaking()
+                        else panel.kepler.cancel()
+                    }
                 }
             }
         }
@@ -960,15 +1070,20 @@ Rectangle {
             }
 
             QQC2.ToolButton {
-                icon.name: panel.kepler && panel.kepler.listening ? "media-playback-stop" : "audio-input-microphone"
+                icon.name: panel.kepler && (panel.kepler.listening || panel.kepler.speakingReply)
+                           ? "media-playback-stop"
+                           : "audio-input-microphone"
                 checkable: true
-                checked: !!(panel.kepler && panel.kepler.listening)
+                checked: !!(panel.kepler && (panel.kepler.listening || panel.kepler.speakingReply))
+                highlighted: !!(panel.kepler && panel.kepler.listening && panel.kepler.statusSpeaking)
                 enabled: !!(panel.kepler && panel.kepler.available)
                 onClicked: panel.toggleVoice()
                 QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: panel.kepler && panel.kepler.listening
-                                   ? "Parar gravação e enviar"
-                                   : "Falar comando de voz"
+                QQC2.ToolTip.text: panel.kepler && panel.kepler.speakingReply
+                                   ? "Parar fala do Kepler"
+                                   : panel.kepler && panel.kepler.listening
+                                     ? "Concluir gravação e enviar"
+                                     : "Falar comando de voz"
             }
 
             QQC2.ToolButton {
