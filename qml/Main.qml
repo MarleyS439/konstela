@@ -1037,6 +1037,18 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    function toggleKeplerVoice() {
+        if (!root.store || !root.store.keplerEnabled || !root.kepler) return
+        keplerVisible = true
+        if (keplerLoader) keplerLoader.active = true
+        root.kepler.ensureStarted()
+        if (root.currentTab && !root.currentTab.isBlank) {
+            extractActivePageContext((ctx) => root.kepler.toggleListen(ctx || ({})))
+        } else {
+            root.kepler.toggleListen(({}))
+        }
+    }
+
     property var _keplerLoadJob: null
     Timer {
         id: keplerLoadTimer
@@ -1166,7 +1178,7 @@ Kirigami.ApplicationWindow {
 
     function keplerPageJs(includeElements) {
         const scanEls = includeElements
-            ? "var els=[],rawEls=document.querySelectorAll('input:not([type=\"hidden\"]),textarea,select,button,[role=\"button\"],[role=\"searchbox\"],[role=\"textbox\"],[role=\"combobox\"],[role=\"tab\"],a[href]');"
+            ? "var els=[],rawEls=document.querySelectorAll('input:not([type=\"hidden\"]),textarea,select,button,[role=\"button\"],[role=\"searchbox\"],[role=\"textbox\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"checkbox\"],[role=\"radio\"],[role=\"tab\"],a[href]');"
             + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|cid|card|cartao|cart[aã]o|credit|debit|cpf|cnpj|rg|ssn|passport|passaporte|email|e-mail|telefone|phone|celular|mobile|cep|postal|zip|address|endereco|endere[cç]o|rua|bairro|pix|conta|agencia|banco|otp|2fa|token|secret|segredo|nascimento|birth)/i;"
             + "var riskRe=/(finalizar(\\s+a)?\\s*compra|finalizar\\s*pedido|concluir\\s*compra|confirmar\\s*compra|fechar\\s*pedido|efetuar\\s*pagamento|realizar\\s*pagamento|pagar\\s*agora|ir\\s*para\\s*o?\\s*pagamento|comprar\\s*agora|buy\\s*now|place\\s*order|pay\\s*now|checkout|pagar\\s*com\\s*pix|gerar\\s*pix|gerar\\s*boleto|transferir|excluir\\s*conta|apagar\\s*conta|deletar\\s*conta|delete\\s*account)/i;"
             + "var domEls=[];"
@@ -1175,17 +1187,20 @@ Kirigami.ApplicationWindow {
             + "if(!r||r.width<2||r.height<2)continue;"
             + "var st=getComputedStyle(el);"
             + "if(st.visibility==='hidden'||st.display==='none'||el.disabled)continue;"
-            + "var tag=el.tagName.toLowerCase(),tp=(el.type||'').toLowerCase();"
+            + "var tag=el.tagName.toLowerCase(),tp=(el.type||'').toLowerCase(),rl=(el.getAttribute('role')||'').toLowerCase();"
             + "var meta=((el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.autocomplete||'')).trim();"
-            + "var label=(el.getAttribute('aria-label')||el.placeholder||el.innerText||el.value||el.title||el.name||'').replace(/\\s+/g,' ').trim();"
+            + "var lblEl=(el.id&&document.querySelector('label[for=\"'+CSS.escape(el.id)+'\"]'))||el.closest('label');"
+            + "var label=(el.getAttribute('aria-label')||el.placeholder||(lblEl?lblEl.innerText:'')||el.innerText||el.value||el.title||el.name||'').replace(/\\s+/g,' ').trim();"
             + "if(tag==='a'&&!label)continue;"
             + "var isSens=(tp==='password'||tp==='file'||sensRe.test(meta)||sensRe.test(label));"
             + "var isBlocked=riskRe.test(label);"
-            + "var kind=(tag==='select')?'select':((tag==='input'||tag==='textarea'||el.getAttribute('role')==='searchbox'||el.getAttribute('role')==='textbox')&&tp!=='submit'&&tp!=='button')?'input':(tag==='a'?'link':'button');"
+            + "var isCheck=(tp==='checkbox'||tp==='radio'||rl==='checkbox'||rl==='radio');"
+            + "var kind=(tag==='select'||rl==='combobox'||rl==='listbox')?'select':(isCheck?'checkbox':((tag==='input'||tag==='textarea'||rl==='searchbox'||rl==='textbox')&&tp!=='submit'&&tp!=='button')?'input':(tag==='a'?'link':'button'));"
             + "var info={index:els.length+1,kind:kind,label:label.slice(0,80),sensitive:isSens,blocked:isBlocked};"
             + "if(kind==='input'&&!isSens){info.value=String(el.value||'').slice(0,60);}"
+            + "if(kind==='checkbox'){info.value=(el.checked||el.getAttribute('aria-checked')==='true')?'marcado':'desmarcado';}"
             + "if(kind==='link'){info.href=el.href||'';}"
-            + "if(kind==='select'){var opts=[];for(var o=0;o<el.options.length&&opts.length<12;o++){opts.push((el.options[o].text||'').trim().slice(0,40));}info.options=opts;info.value=el.options[el.selectedIndex]?el.options[el.selectedIndex].text:'';}"
+            + "if(kind==='select'&&tag==='select'){var opts=[];for(var o=0;o<el.options.length&&opts.length<12;o++){opts.push((el.options[o].text||'').trim().slice(0,40));}info.options=opts;info.value=el.options[el.selectedIndex]?el.options[el.selectedIndex].text:'';}"
             + "domEls.push(el);els.push(info);}"
             + "window.__konstelaEls=domEls;"
             : "var els=[];"
@@ -1338,6 +1353,9 @@ Kirigami.ApplicationWindow {
                      + "if(riskRe.test(name)||riskRe.test(target.getAttribute('aria-label')||'')){return {error:'Ação bloqueada por segurança: não executo pagamentos, compras finais nem exclusões automaticamente. Conclua essa etapa você mesmo.'};}"
                      + "if(target.href&&!/^https:\\/\\//i.test(target.href)){return {error:'Link bloqueado por segurança: apenas endereços HTTPS são permitidos.'};}"
                      + "target.scrollIntoView({block:'center'});"
+                     + "try{var _o=target.style.outline,_oo=target.style.outlineOffset,_bs=target.style.boxShadow;"
+                     + "target.style.outline='3px solid #4285F4';target.style.outlineOffset='2px';target.style.boxShadow='0 0 0 4px rgba(66,133,244,0.28)';"
+                     + "setTimeout(function(){try{target.style.outline=_o;target.style.outlineOffset=_oo;target.style.boxShadow=_bs;}catch(e){}},900);}catch(e){}"
                      + "if(target.tagName==='A'&&target.target==='_blank')target.removeAttribute('target');"
                      + "target.click();"
                      + "return {clicked:name,href:target.href||''};})()"
@@ -1403,6 +1421,9 @@ Kirigami.ApplicationWindow {
                      + "var meta=((target.name||'')+' '+(target.id||'')+' '+(target.placeholder||'')+' '+(target.getAttribute('aria-label')||'')+' '+(target.autocomplete||'')).trim();"
                      + "if(tp==='password'||tp==='file'||tp==='email'||tp==='tel'||sensRe.test(meta)){return {error:'Campo bloqueado por privacidade: não preencho dados pessoais, senhas nem pagamento.'};}"
                      + "target.scrollIntoView({block:'center'});target.focus();"
+                     + "try{var _o=target.style.outline,_oo=target.style.outlineOffset,_bs=target.style.boxShadow;"
+                     + "target.style.outline='3px solid #4285F4';target.style.outlineOffset='2px';target.style.boxShadow='0 0 0 4px rgba(66,133,244,0.28)';"
+                     + "setTimeout(function(){try{target.style.outline=_o;target.style.outlineOffset=_oo;target.style.boxShadow=_bs;}catch(e){}},900);}catch(e){}"
                      + "if(target.tagName==='INPUT'||target.tagName==='TEXTAREA'){"
                      + "var proto=target.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
                      + "var desc=Object.getOwnPropertyDescriptor(proto,'value');"
@@ -1448,23 +1469,42 @@ Kirigami.ApplicationWindow {
             const idx = (payload && payload.index !== undefined) ? Number(payload.index) : -1
             const js = "(function(){"
                      + "var idx=" + idx + ",q=" + q + ",opt=" + opt + ";"
+                     + "var hl=function(el){try{var _o=el.style.outline,_oo=el.style.outlineOffset,_bs=el.style.boxShadow;"
+                     + "el.style.outline='3px solid #4285F4';el.style.outlineOffset='2px';el.style.boxShadow='0 0 0 4px rgba(66,133,244,0.28)';"
+                     + "setTimeout(function(){try{el.style.outline=_o;el.style.outlineOffset=_oo;el.style.boxShadow=_bs;}catch(e){}},900);}catch(e){}};"
                      + "var target=null;"
                      + "if(idx>=1&&Array.isArray(window.__konstelaEls)&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
-                     + "if(!target||target.tagName!=='SELECT'){"
-                     + "var sels=document.querySelectorAll('select');"
-                     + "for(var i=0;i<sels.length;i++){"
-                     + "var lb=(sels[i].getAttribute('aria-label')||sels[i].name||sels[i].id||'').toLowerCase();"
-                     + "if(!q||(lb&&lb.indexOf(q)>=0)){target=sels[i];break;}}}"
-                     + "if(!target||target.tagName!=='SELECT')return {error:'Não encontrei lista de opções na página.'};"
+                     + "if(target&&target.tagName==='SELECT'){"
                      + "var chosen=null;"
                      + "for(var j=0;j<target.options.length;j++){"
                      + "var o=target.options[j],txt=(o.text||'').toLowerCase(),val=(o.value||'').toLowerCase();"
                      + "if(txt.indexOf(opt)>=0||val.indexOf(opt)>=0){chosen=o;break;}}"
                      + "if(!chosen)return {error:'Opção não encontrada na lista.'};"
+                     + "target.scrollIntoView({block:'center'});hl(target);"
                      + "target.value=chosen.value;chosen.selected=true;"
                      + "target.dispatchEvent(new Event('input',{bubbles:true}));"
                      + "target.dispatchEvent(new Event('change',{bubbles:true}));"
-                     + "return {selected:chosen.text||chosen.value};})()"
+                     + "return {selected:chosen.text||chosen.value};}"
+                     + "var sels=document.querySelectorAll('select');"
+                     + "for(var i=0;i<sels.length;i++){"
+                     + "var lb=(sels[i].getAttribute('aria-label')||sels[i].name||sels[i].id||'').toLowerCase();"
+                     + "if(!q||(lb&&lb.indexOf(q)>=0)){target=sels[i];break;}}"
+                     + "if(target&&target.tagName==='SELECT'){"
+                     + "var chosen2=null;"
+                     + "for(var j2=0;j2<target.options.length;j2++){"
+                     + "var o2=target.options[j2],txt2=(o2.text||'').toLowerCase(),val2=(o2.value||'').toLowerCase();"
+                     + "if(txt2.indexOf(opt)>=0||val2.indexOf(opt)>=0){chosen2=o2;break;}}"
+                     + "if(chosen2){target.scrollIntoView({block:'center'});hl(target);target.value=chosen2.value;chosen2.selected=true;"
+                     + "target.dispatchEvent(new Event('input',{bubbles:true}));target.dispatchEvent(new Event('change',{bubbles:true}));"
+                     + "return {selected:chosen2.text||chosen2.value};}}"
+                     + "if(target&&((target.getAttribute('role')||'')==='combobox'||target.tagName==='BUTTON')){target.scrollIntoView({block:'center'});hl(target);target.click();}"
+                     + "var needle=opt||q;"
+                     + "var custom=document.querySelectorAll('[role=\"option\"],[role=\"menuitem\"],[role=\"menuitemradio\"],[role=\"checkbox\"],[role=\"radio\"],input[type=\"checkbox\"],input[type=\"radio\"],label');"
+                     + "for(var k=0;k<custom.length;k++){"
+                     + "var c=custom[k],r=c.getBoundingClientRect();if(!r||r.width<2||r.height<2)continue;"
+                     + "var lbl=(c.getAttribute('aria-label')||c.innerText||c.value||c.title||'').replace(/\\s+/g,' ').trim();"
+                     + "if(lbl&&lbl.toLowerCase().indexOf(needle)>=0){c.scrollIntoView({block:'center'});hl(c);c.click();return {selected:lbl.slice(0,60)};}}"
+                     + "return {error:'Não encontrei essa opção ou filtro na página.'};})()"
             tab.view.runJavaScript(js, function(res) {
                 if (!res || res.error) {
                     root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao selecionar opção." })
@@ -2243,6 +2283,7 @@ Kirigami.ApplicationWindow {
     // Ctrl+B fica para o site (negrito em editores web, como no Chrome); favoritos em Ctrl+Shift+O.
     Shortcut { sequence: "Ctrl+Shift+O"; onActivated: root.showSidebar("bookmarks") }
     Shortcut { sequence: "Ctrl+Shift+K"; enabled: !!(root.store && root.store.keplerEnabled); onActivated: root.toggleKepler() }
+    Shortcut { sequence: "Ctrl+Shift+M"; enabled: !!(root.store && root.store.keplerEnabled); onActivated: root.toggleKeplerVoice() }
     Shortcut { sequence: "Ctrl+H"; onActivated: root.showSidebar("history") }
     Shortcut { sequences: ["Ctrl+J", "Ctrl+Shift+Y"]; onActivated: root.showSidebar("downloads") }
     Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.showSidebar("passwords") }

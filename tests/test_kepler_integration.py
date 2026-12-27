@@ -146,6 +146,36 @@ def test_kepler_client_events_and_lazy_start():
         assert client.speakingReply is True
         assert client.statusSpeaking is True
 
+        # Configurações de voz e fallback de API
+        client._handle_event({
+            "type": "details",
+            "brain": "gemini",
+            "models": [{"name": "qwen2.5:3b", "size": "2.0 GB"}],
+            "brains": [{"name": "gemini", "label": "Gemini", "configured": True, "model": "gemini-3.5-flash"}],
+            "voice": "pt_BR-cadu-medium",
+            "voices": [{"id": "pt_BR-cadu-medium", "label": "PT-BR · Cadu"}],
+            "voice_speed": 1.15,
+            "whisper": "small",
+            "whisper_models": [{"name": "base", "text": "rápido"}, {"name": "small", "text": "preciso"}],
+        })
+        assert client.voice == "pt_BR-cadu-medium"
+        assert abs(client.voiceSpeed - 1.15) < 0.01
+        assert client.whisperModel == "small"
+        client.setVoiceSettings("pt_BR-faber-medium", 1.15, "base")
+        assert sent[-1]["type"] == "voice_settings"
+        assert sent[-1]["voice"] == "pt_BR-faber-medium"
+
+        before_msgs = len(client.messages)
+        client._handle_event({
+            "type": "api_fallback",
+            "provider": "gemini",
+            "label": "Gemini",
+            "alternatives": ["gemini-2.5-flash"],
+            "local_model": "qwen2.5:3b",
+        })
+        assert len(client.messages) == before_msgs + 1
+        assert client.messages[-1]["items"][0]["model"] == "gemini-2.5-flash"
+
 
 if __name__ == "__main__":
     test_kepler_disabled_by_default_and_persists()

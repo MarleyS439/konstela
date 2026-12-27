@@ -345,6 +345,59 @@ Rectangle {
                             checked: !!(panel.kepler && panel.kepler.mode === "voz")
                             onTriggered: if (panel.kepler) panel.kepler.setMode("voz")
                         }
+                        QQC2.MenuSeparator { visible: !!(panel.kepler && ((panel.kepler.voices || []).length > 0 || (panel.kepler.whisperModels || []).length > 0)) }
+                        QQC2.Menu {
+                            title: "Voz do Kepler"
+                            enabled: !!(panel.kepler && (panel.kepler.voices || []).length > 0)
+                            Instantiator {
+                                model: panel.kepler ? (panel.kepler.voices || []) : []
+                                delegate: QQC2.MenuItem {
+                                    required property var modelData
+                                    checkable: true
+                                    checked: !!(panel.kepler && panel.kepler.voice === modelData.id)
+                                    text: modelData.label || modelData.id
+                                    onTriggered: if (panel.kepler) panel.kepler.setVoiceSettings(modelData.id, -1, "")
+                                }
+                                onObjectAdded: (idx, obj) => parent.insertItem(idx, obj)
+                                onObjectRemoved: (idx, obj) => parent.removeItem(obj)
+                            }
+                        }
+                        QQC2.Menu {
+                            title: "Velocidade da fala"
+                            Instantiator {
+                                model: [
+                                    { speed: 0.85, label: "0,85x · Mais calma" },
+                                    { speed: 1.0, label: "1,0x · Normal" },
+                                    { speed: 1.15, label: "1,15x · Ágil" },
+                                    { speed: 1.3, label: "1,3x · Rápida" }
+                                ]
+                                delegate: QQC2.MenuItem {
+                                    required property var modelData
+                                    checkable: true
+                                    checked: !!(panel.kepler && Math.abs(panel.kepler.voiceSpeed - modelData.speed) < 0.05)
+                                    text: modelData.label
+                                    onTriggered: if (panel.kepler) panel.kepler.setVoiceSettings("", modelData.speed, "")
+                                }
+                                onObjectAdded: (idx, obj) => parent.insertItem(idx, obj)
+                                onObjectRemoved: (idx, obj) => parent.removeItem(obj)
+                            }
+                        }
+                        QQC2.Menu {
+                            title: "Ouvido (Whisper)"
+                            enabled: !!(panel.kepler && (panel.kepler.whisperModels || []).length > 0)
+                            Instantiator {
+                                model: panel.kepler ? (panel.kepler.whisperModels || []) : []
+                                delegate: QQC2.MenuItem {
+                                    required property var modelData
+                                    checkable: true
+                                    checked: !!(panel.kepler && panel.kepler.whisperModel === modelData.name)
+                                    text: modelData.name + (modelData.text ? " · " + modelData.text : "")
+                                    onTriggered: if (panel.kepler) panel.kepler.setVoiceSettings("", -1, modelData.name)
+                                }
+                                onObjectAdded: (idx, obj) => parent.insertItem(idx, obj)
+                                onObjectRemoved: (idx, obj) => parent.removeItem(obj)
+                            }
+                        }
                     }
                 }
 
@@ -766,15 +819,41 @@ Rectangle {
                         }
                     }
 
-                    // Aviso
-                    QQC2.Label {
+                    // Aviso e botões rápidos de recuperação (ex.: trocar modelo na nuvem/local)
+                    ColumnLayout {
                         visible: rowItem.msgKind === "notice"
                         Layout.fillWidth: true
-                        text: rowItem.msgText
-                        font: Kirigami.Theme.smallFont
-                        opacity: 0.75
-                        wrapMode: Text.Wrap
-                        textFormat: Text.PlainText
+                        spacing: 4
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            text: rowItem.msgText
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.8
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
+                        Flow {
+                            visible: (rowItem.msgItems || []).length > 0
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Repeater {
+                                model: rowItem.msgKind === "notice" ? (rowItem.msgItems || []) : []
+                                delegate: QQC2.Button {
+                                    required property var modelData
+                                    text: modelData.label || ""
+                                    font: Kirigami.Theme.smallFont
+                                    onClicked: {
+                                        if (!panel.kepler) return
+                                        if (modelData.provider === "local") {
+                                            const localMod = modelData.model || ((panel.kepler.models || []).length ? panel.kepler.models[0].name : "")
+                                            if (localMod) panel.kepler.setModel(localMod)
+                                        } else if (modelData.provider) {
+                                            panel.kepler.setBrainModel(modelData.provider, modelData.model || "")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

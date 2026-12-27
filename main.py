@@ -6701,6 +6701,11 @@ class KeplerClient(QObject):
         self._brain = "local"
         self._models = []
         self._brains = []
+        self._voices = []
+        self._voice_name = ""
+        self._voice_speed = 1.0
+        self._whisper_models = []
+        self._whisper_model = "base"
         self._status_activity = ""
         self._status_label = ""
         self._levels = []
@@ -6782,6 +6787,26 @@ class KeplerClient(QObject):
     @Property("QVariantList", notify=detailsChanged)
     def brains(self):
         return self._brains
+
+    @Property("QVariantList", notify=detailsChanged)
+    def voices(self):
+        return self._voices
+
+    @Property(str, notify=stateChanged)
+    def voice(self):
+        return self._voice_name
+
+    @Property(float, notify=stateChanged)
+    def voiceSpeed(self):
+        return self._voice_speed
+
+    @Property("QVariantList", notify=detailsChanged)
+    def whisperModels(self):
+        return self._whisper_models
+
+    @Property(str, notify=detailsChanged)
+    def whisperModel(self):
+        return self._whisper_model
 
     @Property(str, notify=statusChanged)
     def statusActivity(self):
@@ -6966,6 +6991,12 @@ class KeplerClient(QObject):
             new_brain = str(msg.get("brain_name") or "local")
             brain_changed = new_brain != self._brain
             self._brain = new_brain
+            self._voice_name = str(msg.get("voice") or self._voice_name)
+            if msg.get("voice_speed") is not None:
+                try:
+                    self._voice_speed = float(msg.get("voice_speed"))
+                except (TypeError, ValueError):
+                    pass
             self.stateChanged.emit()
             if brain_changed:
                 self.detailsChanged.emit()
@@ -6973,7 +7004,17 @@ class KeplerClient(QObject):
             self._models = list(msg.get("models") or [])
             self._brains = list(msg.get("brains") or [])
             self._brain = str(msg.get("brain") or "local")
+            self._voices = list(msg.get("voices") or [])
+            self._voice_name = str(msg.get("voice") or self._voice_name)
+            if msg.get("voice_speed") is not None:
+                try:
+                    self._voice_speed = float(msg.get("voice_speed"))
+                except (TypeError, ValueError):
+                    pass
+            self._whisper_models = list(msg.get("whisper_models") or [])
+            self._whisper_model = str(msg.get("whisper") or self._whisper_model)
             self.detailsChanged.emit()
+            self.stateChanged.emit()
         elif kind == "busy":
             self._busy = bool(msg.get("value"))
             if not self._busy:
@@ -7028,6 +7069,24 @@ class KeplerClient(QObject):
             if not msg.get("quiet"):
                 self._reply_idx = -1
                 self._append_msg({"kind": "notice", "text": str(msg.get("text") or ""), "detail": str(msg.get("style") or ""), "ok": True, "items": []})
+        elif kind == "api_fallback":
+            prov = str(msg.get("provider") or "")
+            local_m = str(msg.get("local_model") or "")
+            items = [
+                {"label": f"Trocar para {alt}", "provider": prov, "model": str(alt)}
+                for alt in (msg.get("alternatives") or [])
+                if alt
+            ]
+            if local_m:
+                items.append({"label": f"Usar local ({local_m})", "provider": "local", "model": local_m})
+            if items:
+                self._append_msg({
+                    "kind": "notice",
+                    "text": f"Troca rápida ({msg.get('label') or prov}):",
+                    "detail": "warn",
+                    "ok": False,
+                    "items": items,
+                })
         elif kind == "block":
             self._reply_idx = -1
             self._append_msg({"kind": "assistant", "text": str(msg.get("text") or ""), "detail": "", "ok": True, "items": []})
@@ -7101,6 +7160,20 @@ class KeplerClient(QObject):
     def stopSpeaking(self):
         if self._running:
             self._send_json({"type": "skip"})
+
+    @Slot(str, float, str)
+    def setVoiceSettings(self, voice="", speed=-1.0, whisper=""):
+        if not self._store.keplerEnabled:
+            return
+        self.ensureStarted()
+        payload = {"type": "voice_settings"}
+        if voice:
+            payload["voice"] = str(voice)
+        if speed is not None and float(speed) > 0:
+            payload["speed"] = float(speed)
+        if whisper:
+            payload["whisper"] = str(whisper)
+        self._send_json(payload)
 
     @Slot(str)
     def setMode(self, mode: str):
