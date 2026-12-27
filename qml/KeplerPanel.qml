@@ -901,7 +901,7 @@ Rectangle {
                         text: panel.previewCard && panel.previewCard.title
                               ? panel.previewCard.title : panel.hoveredPreviewUrl
                         font.weight: Font.DemiBold
-                        font: Kirigami.Theme.smallFont
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                     }
