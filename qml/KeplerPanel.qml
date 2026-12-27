@@ -104,32 +104,119 @@ Rectangle {
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
-                    QQC2.Label {
+                    QQC2.ToolButton {
+                        id: modelBtn
                         Layout.fillWidth: true
-                        text: !panel.kepler ? ""
-                              : !panel.kepler.running ? "Em espera (baixo consumo)"
-                              : panel.kepler.busy ? (panel.kepler.statusLabel || "Processando…")
-                              : (panel.kepler.modelName || "Pronto")
-                        opacity: 0.65
-                        font: Kirigami.Theme.smallFont
-                        elide: Text.ElideRight
+                        Layout.maximumWidth: Kirigami.Units.gridUnit * 14
+                        padding: 0
+                        leftPadding: 0
+                        rightPadding: 4
+                        flat: true
+                        enabled: !!(panel.kepler && panel.kepler.available && !panel.kepler.busy)
+                        onClicked: {
+                            if (panel.kepler && panel.kepler.models.length === 0) panel.kepler.requestDetails()
+                            modelMenu.visible ? modelMenu.close() : modelMenu.open()
+                        }
+                        contentItem: RowLayout {
+                            spacing: 4
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                text: !panel.kepler ? ""
+                                      : panel.kepler.busy ? (panel.kepler.statusLabel || "Processando…")
+                                      : (panel.kepler.modelName || "Escolher modelo")
+                                opacity: 0.72
+                                font: Kirigami.Theme.smallFont
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+                            Kirigami.Icon {
+                                source: "arrow-down"
+                                implicitWidth: 10
+                                implicitHeight: 10
+                                opacity: 0.65
+                            }
+                        }
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.text: "Trocar modelo de IA"
+
+                        QQC2.Menu {
+                            id: modelMenu
+                            y: modelBtn.height
+                            Instantiator {
+                                model: panel.kepler ? panel.kepler.models : []
+                                delegate: QQC2.MenuItem {
+                                    required property var modelData
+                                    checkable: true
+                                    checked: !!(panel.kepler && panel.kepler.brain === "local" && panel.kepler.modelName === modelData.name)
+                                    text: modelData.name + (modelData.size ? " (" + modelData.size + ")" : "")
+                                    onTriggered: if (panel.kepler) panel.kepler.setModel(modelData.name)
+                                }
+                                onObjectAdded: (idx, obj) => modelMenu.insertItem(idx, obj)
+                                onObjectRemoved: (idx, obj) => modelMenu.removeItem(obj)
+                            }
+                            QQC2.MenuSeparator { visible: !!(panel.kepler && panel.kepler.brains && panel.kepler.brains.some(b => b.configured)) }
+                            Instantiator {
+                                model: panel.kepler ? (panel.kepler.brains || []).filter(b => b.configured) : []
+                                delegate: QQC2.MenuItem {
+                                    required property var modelData
+                                    checkable: true
+                                    checked: !!(panel.kepler && panel.kepler.brain === modelData.name)
+                                    text: modelData.label + (modelData.model ? " (" + modelData.model + ")" : "")
+                                    onTriggered: if (panel.kepler) panel.kepler.setBrainModel(modelData.name, modelData.model || "")
+                                }
+                                onObjectAdded: (idx, obj) => modelMenu.addItem(obj)
+                                onObjectRemoved: (idx, obj) => modelMenu.removeItem(obj)
+                            }
+                            QQC2.MenuSeparator {}
+                            QQC2.MenuItem {
+                                text: "Atualizar lista de modelos"
+                                icon.name: "view-refresh"
+                                onTriggered: if (panel.kepler) panel.kepler.requestDetails()
+                            }
+                        }
                     }
                 }
 
-                // Modo de voz / texto
+                // Modo de resposta (texto / híbrido com voz / voz contínua)
                 QQC2.ToolButton {
-                    icon.name: panel.kepler && panel.kepler.mode === "texto" ? "audio-volume-muted" : "audio-volume-high"
+                    id: voiceModeBtn
+                    icon.name: panel.kepler && panel.kepler.mode !== "texto" ? "audio-volume-high" : "audio-volume-muted"
                     checkable: true
                     checked: !!(panel.kepler && panel.kepler.mode !== "texto")
-                    enabled: !!(panel.kepler && panel.kepler.running)
-                    onClicked: {
-                        if (!panel.kepler) return
-                        panel.kepler.setMode(panel.kepler.mode === "texto" ? "hibrido" : "texto")
-                    }
+                    enabled: !!(panel.kepler && panel.kepler.available)
+                    onClicked: modeMenu.visible ? modeMenu.close() : modeMenu.open()
                     QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.text: panel.kepler && panel.kepler.mode !== "texto"
-                                       ? "Resposta falada ligada (clique para silenciar)"
-                                       : "Ativar resposta falada (modo híbrido)"
+                    QQC2.ToolTip.text: !panel.kepler ? "Modo de voz"
+                                       : panel.kepler.mode === "voz" ? "Modo voz contínua (clique para trocar)"
+                                       : panel.kepler.mode === "hibrido" ? "Resposta em voz ativa (clique para trocar)"
+                                       : "Resposta em voz desligada (clique para ativar)"
+
+                    QQC2.Menu {
+                        id: modeMenu
+                        y: voiceModeBtn.height
+                        x: voiceModeBtn.width - width
+                        QQC2.MenuItem {
+                            text: "Só texto (silencioso)"
+                            icon.name: "audio-volume-muted"
+                            checkable: true
+                            checked: !!(panel.kepler && panel.kepler.mode === "texto")
+                            onTriggered: if (panel.kepler) panel.kepler.setMode("texto")
+                        }
+                        QQC2.MenuItem {
+                            text: "Híbrido (fala as respostas)"
+                            icon.name: "audio-volume-high"
+                            checkable: true
+                            checked: !!(panel.kepler && panel.kepler.mode === "hibrido")
+                            onTriggered: if (panel.kepler) panel.kepler.setMode("hibrido")
+                        }
+                        QQC2.MenuItem {
+                            text: "Voz contínua (ouve e fala)"
+                            icon.name: "audio-input-microphone"
+                            checkable: true
+                            checked: !!(panel.kepler && panel.kepler.mode === "voz")
+                            onTriggered: if (panel.kepler) panel.kepler.setMode("voz")
+                        }
+                    }
                 }
 
                 // Menu de economia de memória / conversa

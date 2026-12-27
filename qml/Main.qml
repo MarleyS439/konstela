@@ -1037,6 +1037,42 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    property var _keplerLoadJob: null
+    Timer {
+        id: keplerLoadTimer
+        interval: 180
+        repeat: true
+        running: false
+        onTriggered: {
+            const job = root._keplerLoadJob
+            if (!job) { running = false; return }
+            const tab = root.currentTab
+            const view = tab ? tab.view : null
+            if (view && view.loading) job.seenLoading = true
+            const timedOut = Date.now() >= job.deadline
+            const settled = !tab || tab.isBlank || !view || (!view.loading && (job.seenLoading || Date.now() >= job.minWait))
+            if (timedOut || settled) {
+                running = false
+                root._keplerLoadJob = null
+                const cb = job.callback
+                if (cb) cb()
+            }
+        }
+    }
+
+    function waitForKeplerTabReady(maxMs, minMs, callback) {
+        keplerLoadTimer.stop()
+        const tab = root.currentTab
+        const now = Date.now()
+        root._keplerLoadJob = {
+            deadline: now + maxMs,
+            minWait: now + minMs,
+            seenLoading: !!(tab && tab.view && tab.view.loading),
+            callback: callback
+        }
+        keplerLoadTimer.start()
+    }
+
     function extractActivePageContext(callback) {
         const tab = root.currentTab
         if (!tab || tab.isBlank || !tab.view) {
@@ -1046,17 +1082,76 @@ Kirigami.ApplicationWindow {
         const js = "(function(){var s=window.getSelection?String(window.getSelection()||''):'';"
                  + "var m=document.querySelector('article,main,[role=\"main\"]')||document.body;"
                  + "var t=m?(m.innerText||m.textContent||''):'';"
+                 + "var seen={},links=[];"
+                 + "var as=document.querySelectorAll('a[href]');"
+                 + "for(var i=0;i<as.length&&links.length<20;i++){"
+                 + "var a=as[i],h=a.href||'';"
+                 + "if(!/^https?:\\/\\//i.test(h)||seen[h])continue;"
+                 + "var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();"
+                 + "if(!txt||txt.length<2)continue;"
+                 + "seen[h]=1;links.push({text:txt.slice(0,80),href:h});}"
                  + "return {url:location.href||'',title:document.title||'',"
-                 + "selection:s.slice(0,4000),text:t.replace(/\\n{3,}/g,'\\n\\n').trim().slice(0,14000)};})()"
+                 + "selection:s.slice(0,4000),text:t.replace(/\\n{3,}/g,'\\n\\n').trim().slice(0,14000),links:links};})()"
         tab.view.runJavaScript(js, function(res) {
-            callback(res && typeof res === "object" ? res : { url: tab.pageUrl, title: tab.pageTitle, selection: "", text: "" })
+            callback(res && typeof res === "object" ? res : { url: tab.pageUrl, title: tab.pageTitle, selection: "", text: "", links: [] })
         })
     }
 
     function handleKeplerBrowserRequest(reqId, kind, payload) {
         if (!root.kepler) return
         if (kind === "get_page") {
-            extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})))
+            const runExtract = () => extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})))
+            if (payload && payload.waitForLoad) {
+                waitForKeplerTabReady(4200, 350, runExtract)
+            } else {
+                runExtract()
+            }
+            return
+        }
+        if (kind === "click_element") {
+            const tab = root.currentTab
+            if (!tab || tab.isBlank || !tab.view) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Nenhuma página aberta para clicar." })
+                return
+            }
+            const q = JSON.stringify(String((payload && payload.query) || "").toLowerCase())
+            const idx = (payload && payload.index !== undefined) ? Number(payload.index) : -1
+            const js = "(function(){"
+                     + "var idx=" + idx + ",q=" + q + ";"
+                     + "var seen={},links=[];"
+                     + "var as=document.querySelectorAll('a[href]');"
+                     + "for(var i=0;i<as.length&&links.length<20;i++){"
+                     + "var a=as[i],h=a.href||'';"
+                     + "if(!/^https?:\\/\\//i.test(h)||seen[h])continue;"
+                     + "var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();"
+                     + "if(!txt||txt.length<2)continue;"
+                     + "seen[h]=1;links.push(a);}"
+                     + "var target=null;"
+                     + "if(idx>=1&&idx<=links.length){target=links[idx-1];}"
+                     + "if(!target&&q){"
+                     + "var els=document.querySelectorAll('a[href],button,[role=\"button\"],input[type=\"submit\"]');"
+                     + "for(var j=0;j<els.length;j++){"
+                     + "var e=els[j],label=(e.innerText||e.value||e.getAttribute('aria-label')||e.title||'').replace(/\\s+/g,' ').trim().toLowerCase();"
+                     + "if(label&&label.indexOf(q)>=0){target=e;break;}}}"
+                     + "if(!target)return {error:'Não encontrei link ou botão correspondente na página.'};"
+                     + "var name=(target.innerText||target.value||target.getAttribute('aria-label')||target.href||'elemento').replace(/\\s+/g,' ').trim().slice(0,80);"
+                     + "target.scrollIntoView({block:'center'});"
+                     + "if(target.tagName==='A'&&target.target==='_blank')target.removeAttribute('target');"
+                     + "target.click();"
+                     + "return {clicked:name,href:target.href||''};})()"
+            tab.view.runJavaScript(js, function(res) {
+                if (!res || res.error) {
+                    root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao clicar na página." })
+                    return
+                }
+                waitForKeplerTabReady(3800, 450, () => {
+                    extractActivePageContext((ctx) => {
+                        const out = ctx && typeof ctx === "object" ? ctx : ({})
+                        out.clicked = res.clicked || ""
+                        root.kepler.replyBrowserRequest(reqId, out)
+                    })
+                })
+            })
             return
         }
         if (kind === "list_tabs") {
@@ -1077,25 +1172,25 @@ Kirigami.ApplicationWindow {
         }
         if (kind === "capture_screen") {
             const tab = root.currentTab
-            if (!tab) {
-                root.kepler.replyBrowserRequest(reqId, { error: "Nenhuma aba ativa para capturar." })
+            const target = tab ? (tab.isBlank ? tab : (tab.view || tab)) : root.mainPage
+            if (!target) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Nenhuma janela aberta para capturar." })
                 return
             }
             const outPath = root.kepler.makeScreenCapturePath()
-            const target = tab.isBlank ? tab : (tab.view || tab)
             const ok = target.grabToImage((result) => {
                 if (result && result.saveToFile(outPath)) {
                     root.kepler.replyBrowserRequest(reqId, {
                         path: outPath,
-                        url: tab.isBlank ? "" : tab.pageUrl,
-                        title: tab.isBlank ? "Nova aba" : tab.pageTitle
+                        url: (tab && !tab.isBlank) ? tab.pageUrl : "",
+                        title: tab ? (tab.isBlank ? "Nova aba" : tab.pageTitle) : "Konstela"
                     })
                 } else {
-                    root.kepler.replyBrowserRequest(reqId, { error: "Falha ao capturar a imagem da aba." })
+                    root.kepler.replyBrowserRequest(reqId, { error: "Falha ao capturar a imagem da janela." })
                 }
             })
             if (!ok) {
-                root.kepler.replyBrowserRequest(reqId, { error: "Não foi possível iniciar a captura da aba." })
+                root.kepler.replyBrowserRequest(reqId, { error: "Não foi possível iniciar a captura da janela." })
             }
             return
         }

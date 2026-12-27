@@ -6562,6 +6562,7 @@ class KeplerClient(QObject):
     """Cliente sob demanda do painel lateral do Kepler (socket fora da sandbox ou QProcess local)."""
 
     stateChanged = Signal()
+    detailsChanged = Signal()
     messagesChanged = Signal()
     statusChanged = Signal()
     askChanged = Signal()
@@ -6586,6 +6587,9 @@ class KeplerClient(QObject):
         self._listening = False
         self._mode = "texto"
         self._model = ""
+        self._brain = "local"
+        self._models = []
+        self._brains = []
         self._status_activity = ""
         self._status_label = ""
         self._levels = []
@@ -6630,6 +6634,18 @@ class KeplerClient(QObject):
     @Property(str, notify=stateChanged)
     def modelName(self):
         return self._model
+
+    @Property(str, notify=detailsChanged)
+    def brain(self):
+        return self._brain
+
+    @Property("QVariantList", notify=detailsChanged)
+    def models(self):
+        return self._models
+
+    @Property("QVariantList", notify=detailsChanged)
+    def brains(self):
+        return self._brains
 
     @Property(str, notify=statusChanged)
     def statusActivity(self):
@@ -6677,6 +6693,7 @@ class KeplerClient(QObject):
             self.stateChanged.emit()
             sock.connectToServer(self._sock_path)
             self._send_json({"type": "konstela_hello"})
+            self._send_json({"type": "details"})
             return
 
         kdir = find_kepler_dir()
@@ -6696,6 +6713,7 @@ class KeplerClient(QObject):
         self.stateChanged.emit()
         proc.start(cmd[0], cmd[1:])
         self._send_json({"type": "konstela_hello"})
+        self._send_json({"type": "details"})
 
     def _on_connected(self):
         self._flush_pending_writes()
@@ -6799,7 +6817,17 @@ class KeplerClient(QObject):
         elif kind == "state":
             self._model = str(msg.get("brain") or msg.get("model") or "")
             self._mode = str(msg.get("mode") or "texto")
+            new_brain = str(msg.get("brain_name") or "local")
+            brain_changed = new_brain != self._brain
+            self._brain = new_brain
             self.stateChanged.emit()
+            if brain_changed:
+                self.detailsChanged.emit()
+        elif kind == "details":
+            self._models = list(msg.get("models") or [])
+            self._brains = list(msg.get("brains") or [])
+            self._brain = str(msg.get("brain") or "local")
+            self.detailsChanged.emit()
         elif kind == "busy":
             self._busy = bool(msg.get("value"))
             if not self._busy:
@@ -6907,8 +6935,42 @@ class KeplerClient(QObject):
 
     @Slot(str)
     def setMode(self, mode: str):
-        if mode in ("texto", "voz", "hibrido") and self._running:
-            self._send_json({"type": "message", "text": f"/{mode}", "quiet": True})
+        cmd_map = {"texto": "/text", "hibrido": "/hybrid", "voz": "/voice"}
+        cmd = cmd_map.get(mode)
+        if not cmd or not self._store.keplerEnabled:
+            return
+        self.ensureStarted()
+        self._mode = mode
+        self.stateChanged.emit()
+        self._send_json({"type": "message", "text": cmd, "quiet": True})
+
+    @Slot()
+    def requestDetails(self):
+        if not self._store.keplerEnabled:
+            return
+        self.ensureStarted()
+        self._send_json({"type": "details"})
+
+    @Slot(str)
+    def setModel(self, model_name: str):
+        clean = (model_name or "").strip()
+        if not clean or not self._store.keplerEnabled:
+            return
+        self.ensureStarted()
+        if self._brain != "local":
+            self._send_json({"type": "message", "text": "/brain local", "quiet": True})
+        self._send_json({"type": "message", "text": f"/model {clean}", "quiet": True})
+
+    @Slot(str, str)
+    def setBrainModel(self, provider: str, model_name: str = ""):
+        prov = (provider or "").strip()
+        if not prov or not self._store.keplerEnabled:
+            return
+        self.ensureStarted()
+        mod = (model_name or "").strip()
+        if mod:
+            self._send_json({"type": "brain_model", "provider": prov, "model": mod})
+        self._send_json({"type": "message", "text": f"/brain {prov}" + (f" {mod}" if mod else ""), "quiet": True})
 
     @Slot()
     def cancel(self):
@@ -6934,7 +6996,7 @@ class KeplerClient(QObject):
         self._reply_idx = -1
         self.messagesChanged.emit()
         if self._running:
-            self._send_json({"type": "message", "text": "/limpar", "quiet": True})
+            self._send_json({"type": "message", "text": "/clear", "quiet": True})
 
     @Slot()
     def unloadModel(self):

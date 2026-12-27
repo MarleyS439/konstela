@@ -88,6 +88,25 @@ def test_kepler_client_events_and_lazy_start():
         assert actions[0]["op"] == "new"
         assert requests == [(7, "get_page", {"type": "browser_request", "id": 7, "kind": "get_page"})]
 
+        client._handle_event({
+            "type": "details",
+            "brain": "local",
+            "models": [{"name": "qwen2.5:3b", "size": "2.0 GB"}],
+            "brains": [{"name": "gemini", "label": "Gemini", "configured": True, "model": "gemini-2.5-flash"}],
+        })
+        assert len(client.models) == 1
+        assert client.models[0]["name"] == "qwen2.5:3b"
+        assert client.brain == "local"
+
+        store.setKeplerEnabled(True)
+        sent = []
+        client.ensureStarted = lambda: setattr(client, "_running", True)
+        client._send_json = lambda p: sent.append(p)
+        client.setMode("hibrido")
+        client.setModel("qwen2.5:3b")
+        assert sent[0]["text"] == "/hybrid"
+        assert sent[1]["text"] == "/model qwen2.5:3b"
+
 
 if __name__ == "__main__":
     test_kepler_disabled_by_default_and_persists()
