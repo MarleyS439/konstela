@@ -49,7 +49,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.39"
+APP_VERSION = "1.0.40"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -1134,9 +1134,9 @@ class Store(QObject):
     @Slot(str, result=str)
     def complete(self, typed):
         """Autocompletar em linha: devolve o texto completo (ex.: 'wha' → 'whatsapp.com')."""
-        p = typed.strip()
-        if not p or " " in p or "://" in p:
+        if not typed or any(ch.isspace() for ch in typed) or "://" in typed:
             return ""
+        p = typed
         pl = p.lower()
         for item in self._ranked():
             rest = strip_scheme(item["url"])

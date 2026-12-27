@@ -200,7 +200,7 @@ QQC2.TextField {
         }
         const growing = typed.length > lastLength && cursorPosition === typed.length
         lastLength = typed.length
-        if (growing && !searchMode) {
+        if (growing && !searchMode && !/\s/.test(typed)) {
             const completed = store.complete(typed)
             if (completed.length > typed.length) {
                 text = completed
