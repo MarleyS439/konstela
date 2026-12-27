@@ -1643,6 +1643,15 @@ Kirigami.ApplicationWindow {
             if (root.store) root.store.copyText(String(act.text || ""))
             return
         }
+        if (kind === "focus") {
+            root.show()
+            root.raise()
+            root.requestActivate()
+            if (act.hide_panel === true) {
+                root.keplerVisible = false
+            }
+            return
+        }
         if (kind === "navigate") {
             const url = String(act.url || "")
             if (!url) return
