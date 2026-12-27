@@ -64,7 +64,7 @@ Rectangle {
                      () => side.store.deleteBookmarkFolder(folder.id, false), "Excluir")
     }
 
-    signal openUrl(string url, bool newTab)
+    signal openUrl(string url, bool newTab, bool background)
     signal closeRequested()
     signal masterPasswordRequested(string mode)
 
@@ -296,6 +296,16 @@ Rectangle {
                     }
 
                     // Zona rápida para tirar um favorito da pasta e soltar na raiz
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.largeSpacing
+                        Layout.rightMargin: Kirigami.Units.largeSpacing
+                        text: "Dica: Ctrl+clique ou botão do meio abre em nova aba."
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.65
+                        wrapMode: Text.WordWrap
+                    }
+
                     Rectangle {
                         id: rootDropZone
                         Layout.fillWidth: true
@@ -620,7 +630,7 @@ Rectangle {
                     QQC2.MenuItem {
                         text: "Abrir em nova aba"
                         icon.name: "tab-new"
-                        onTriggered: side.openUrl(bmItemMenu.site.url, true)
+                        onTriggered: side.openUrl(bmItemMenu.site.url, true, false)
                     }
                     QQC2.MenuItem {
                         text: "Mover para pasta…"
@@ -1239,7 +1249,7 @@ Rectangle {
                             readonly property string secret: passwordsPage.revealedMap[key] || ""
                             width: ListView.view.width
                             // Clicar no card (fora dos botões) abre o site numa nova aba
-                            onClicked: side.openUrl(modelData.host.includes("://") ? modelData.host : "https://" + modelData.host, true)
+                            onClicked: side.openUrl(modelData.host.includes("://") ? modelData.host : "https://" + modelData.host, true, false)
                             contentItem: RowLayout {
                                 spacing: Kirigami.Units.smallSpacing
                                 Kirigami.Icon {
@@ -1841,21 +1851,47 @@ Rectangle {
         }
     }
 
-    // Linha de site (favoritos/histórico): clique abre na aba atual, botão do meio ou Ctrl+clique em nova aba.
+    // Linha de site (favoritos/histórico): clique abre na aba atual, botão do meio ou Ctrl+clique em nova aba em segundo plano.
     component SiteRow: QQC2.ItemDelegate {
         id: row
         property var site: ({})
         property string subtitle
         property alias trailing: trailingSlot.data
+        property bool _openedInNewTab: false
         width: ListView.view ? ListView.view.width : (parent ? parent.width : 0)
         text: site.title || ""
 
+        Timer {
+            id: suppressClickTimer
+            interval: 150
+            onTriggered: row._openedInNewTab = false
+        }
+
         TapHandler {
             acceptedButtons: Qt.MiddleButton
-            onTapped: side.openUrl(row.site.url, true)
+            onTapped: side.openUrl(row.site.url, true, true)
         }
-        onClicked: side.openUrl(site.url, false)
-        Keys.onReturnPressed: side.openUrl(site.url, false)
+        TapHandler {
+            acceptedButtons: Qt.LeftButton
+            acceptedModifiers: Qt.ControlModifier
+            grabPermissions: PointerHandler.CanTakeOverFromItems | PointerHandler.ApprovesTakeOverByAnything
+            onTapped: {
+                row._openedInNewTab = true
+                suppressClickTimer.restart()
+                side.openUrl(row.site.url, true, true)
+            }
+        }
+        onClicked: {
+            if (row._openedInNewTab) {
+                row._openedInNewTab = false
+                return
+            }
+            side.openUrl(site.url, false, false)
+        }
+        Keys.onReturnPressed: side.openUrl(site.url, false, false)
+        QQC2.ToolTip.text: (row.site.title ? row.site.title + "\n" : "") + "Clique: abrir · Ctrl+clique / botão do meio: nova aba"
+        QQC2.ToolTip.visible: hovered
+        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
 
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing

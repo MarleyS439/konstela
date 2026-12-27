@@ -785,7 +785,7 @@ Kirigami.ApplicationWindow {
         if (pendingPermissions.some(r => r.tab === item))
             pendingPermissions = pendingPermissions.filter(r => r.tab !== item)
         const wasIncognito = tabs.get(index).incognito
-        if (item && !item.isBlank && !wasIncognito)
+        if (item && !item.isBlank && !wasIncognito && item.pageUrl !== "")
             closedUrls = closedUrls.concat([item.pageUrl]).slice(-20)
         // Só a página inicial vazia aberta: Ctrl+W não tem o que fechar (recriar a aba a cada
         // toque travava a janela à toa)
@@ -1012,9 +1012,9 @@ Kirigami.ApplicationWindow {
         newTab(target)
     }
 
-    function navigate(target, inNewTab) {
+    function navigate(target, inNewTab, inBackground) {
         // Nova aba a partir de uma aba anônima continua anônima (nada vaza para o perfil normal)
-        if (inNewTab || !currentTab) newTab(target, false, currentTab ? currentTab.incognito : false)
+        if (inNewTab || !currentTab) newTab(target, !!inBackground, currentTab ? currentTab.incognito : false)
         else currentTab.load(target)
     }
 
@@ -3309,7 +3309,7 @@ Kirigami.ApplicationWindow {
                     extensions: root.extensions
                     permissions: root.permissions
                     securityLog: root.securityLog
-                    onOpenUrl: (url, newTab) => root.navigate(url, newTab)
+                    onOpenUrl: (url, newTab, background) => root.navigate(url, newTab, background)
                     onMasterPasswordRequested: (mode) => root.masterItem().ask(mode)
                     onCloseRequested: root.sidebarVisible = false
                 }
@@ -3772,7 +3772,7 @@ Kirigami.ApplicationWindow {
                                 kepler: root.kepler
                                 store: root.store
                                 currentTab: root.currentTab
-                                onOpenUrl: (url, newTab) => root.navigate(url, newTab)
+                                onOpenUrl: (url, newTab, background) => root.navigate(url, newTab, background)
                                 onCloseRequested: root.keplerVisible = false
                                 onRequestPageContext: (cb) => root.extractActivePageContext(cb)
                             }
