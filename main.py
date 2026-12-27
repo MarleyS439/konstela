@@ -6803,6 +6803,49 @@ class KeplerClient(QObject):
     def voice(self):
         return self._voice_name
 
+    @Property(str, notify=messagesChanged)
+    def lastAssistantSummary(self):
+        for row in reversed(self._msg_model._rows):
+            if row.get("kind") == "assistant" and (row.get("text") or "").strip():
+                txt = re.sub(r"\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)", r"\1", row.get("text") or "")
+                txt = re.sub(r"[*_`#>-]+", " ", txt)
+                txt = " ".join(txt.split())
+                return txt[:160] + ("…" if len(txt) > 160 else "")
+        return ""
+
+    @Slot(str, str)
+    def notifyCompletion(self, title: str, body: str = ""):
+        """Dispara notificação nativa no Plasma via D-Bus (org.freedesktop.Notifications) ao concluir tarefa autônoma."""
+        try:
+            from gi.repository import Gio, GLib
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            bus.call_sync(
+                "org.freedesktop.Notifications",
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "Notify",
+                GLib.Variant(
+                    "(susssasa{sv}i)",
+                    (
+                        "Konstela · Kepler",
+                        0,
+                        "konstela",
+                        str(title or "Kepler concluiu a tarefa"),
+                        str(body or ""),
+                        [],
+                        {},
+                        5000,
+                    ),
+                ),
+                None,
+                Gio.DBusCallFlags.NONE,
+                1500,
+                None,
+            )
+        except Exception:
+            pass
+        return self._voice_name
+
     @Property(float, notify=stateChanged)
     def voiceSpeed(self):
         return self._voice_speed

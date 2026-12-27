@@ -239,7 +239,9 @@ Kirigami.ApplicationWindow {
     property real keplerWidth: Kirigami.Units.gridUnit * 22
     property bool keplerAutonomous: false
     property bool _keplerAutoHiddenPanel: false
+    property bool _keplerWasYoutubePlay: false
     property bool keplerDoneUnread: false
+    property var _keplerOpenedTabs: []
     onKeplerVisibleChanged: {
         if (keplerVisible) {
             keplerDoneUnread = false
@@ -1037,15 +1039,39 @@ Kirigami.ApplicationWindow {
         sidebarVisible = true
     }
 
-    function setKeplerAutonomousActive() {
+    function setKeplerAutonomousActive(isYoutube) {
         if (!root.store || !root.store.keplerEnabled || !root.kepler || !root.kepler.busy) return
+        if (isYoutube) root._keplerWasYoutubePlay = true
         if (!root.keplerAutonomous) {
             root.keplerAutonomous = true
+            root._keplerWasYoutubePlay = !!isYoutube
             if (root.keplerVisible) {
                 root._keplerAutoHiddenPanel = true
                 root.keplerVisible = false
             }
         }
+    }
+
+    function openKeplerTab(url, privateTab) {
+        const t = root.newTab(url, false, !!privateTab)
+        if (t) {
+            const list = root._keplerOpenedTabs.slice()
+            list.push(t)
+            root._keplerOpenedTabs = list
+        }
+        return t
+    }
+
+    function closeKeplerResearchTabs() {
+        const keep = root.currentTab
+        const toClose = root._keplerOpenedTabs.slice()
+        for (let i = 0; i < toClose.length; i++) {
+            const t = toClose[i]
+            if (!t || t === keep) continue
+            const idx = root.tabItems.indexOf(t)
+            if (idx >= 0) root.closeTab(idx)
+        }
+        root._keplerOpenedTabs = keep ? [keep] : []
     }
 
     function toggleKepler() {
@@ -1260,7 +1286,7 @@ Kirigami.ApplicationWindow {
         if (kind === "search_tab" || kind === "play_youtube" || kind === "inspect_page"
                 || kind === "click_element" || kind === "fill_element" || kind === "select_option"
                 || (kind === "get_page" && !!(payload && payload.waitForLoad))) {
-            root.setKeplerAutonomousActive()
+            root.setKeplerAutonomousActive(kind === "play_youtube")
         }
         if (kind === "check_url") {
             const sec = checkKeplerTargetSecurity(payload && payload.url)
@@ -1300,7 +1326,7 @@ Kirigami.ApplicationWindow {
                 root.kepler.replyBrowserRequest(reqId, { error: sec.reason })
                 return
             }
-            if (!payload || payload.newTab !== false) root.newTab(targetUrl, false, false)
+            if (!payload || payload.newTab !== false) root.openKeplerTab(targetUrl, false)
             else root.navigate(targetUrl, false)
             waitForKeplerTabReady(4500, 450, () => {
                 const safe = checkKeplerTabSafe(root.currentTab)
@@ -1323,7 +1349,7 @@ Kirigami.ApplicationWindow {
                 root.kepler.replyBrowserRequest(reqId, { error: sec.reason })
                 return
             }
-            if (!payload || payload.newTab !== false) root.newTab(targetUrl, false, false)
+            if (!payload || payload.newTab !== false) root.openKeplerTab(targetUrl, false)
             else root.navigate(targetUrl, false)
             if (!q) {
                 waitForKeplerTabReady(4200, 450, () => {
@@ -1409,7 +1435,7 @@ Kirigami.ApplicationWindow {
                     }
                 }
                 if (payload && payload.newTab && res.href) {
-                    root.newTab(res.href, false, !!payload.private)
+                    root.openKeplerTab(res.href, !!payload.private)
                 }
                 waitForKeplerTabReady(4000, 750, () => {
                     const safeAfter = checkKeplerTabSafe(root.currentTab)
@@ -1611,7 +1637,7 @@ Kirigami.ApplicationWindow {
         if (!act) return
         const kind = act.action || ""
         if (kind === "navigate" || kind === "search" || kind === "scroll" || kind === "tab") {
-            root.setKeplerAutonomousActive()
+            root.setKeplerAutonomousActive(false)
         }
         if (kind === "copy_text") {
             if (root.store) root.store.copyText(String(act.text || ""))
@@ -1625,7 +1651,7 @@ Kirigami.ApplicationWindow {
                 root.showPassiveNotification(sec.reason, "short")
                 return
             }
-            if (act.newTab !== false) root.newTab(url, false, !!act.private)
+            if (act.newTab !== false) root.openKeplerTab(url, !!act.private)
             else root.navigate(url, false)
             return
         }
@@ -1639,7 +1665,7 @@ Kirigami.ApplicationWindow {
                 root.showPassiveNotification(sec.reason, "short")
                 return
             }
-            if (act.newTab !== false) root.newTab(targetUrl, false, false)
+            if (act.newTab !== false) root.openKeplerTab(targetUrl, false)
             else root.navigate(targetUrl, false)
             return
         }
@@ -1656,9 +1682,22 @@ Kirigami.ApplicationWindow {
         if (kind === "tab") {
             const op = String(act.op || "")
             if (op === "new") root.newTab("")
-            else if (op === "close") {
-                const idx = act.index !== undefined ? Number(act.index) - 1 : root.currentIndex
-                if (idx >= 0 && idx < tabs.count) root.closeTab(idx)
+            else if (op === "close_others") {
+                root.closeKeplerResearchTabs()
+            } else if (op === "close") {
+                if (act.query) {
+                    const needle = String(act.query).toLowerCase()
+                    for (let i = tabs.count - 1; i >= 0; i--) {
+                        const t = tabAt(i)
+                        if (t && ((t.pageTitle || "").toLowerCase().indexOf(needle) >= 0 || (t.pageUrl || "").toLowerCase().indexOf(needle) >= 0)) {
+                            root.closeTab(i)
+                            break
+                        }
+                    }
+                } else {
+                    const idx = act.index !== undefined ? Number(act.index) - 1 : root.currentIndex
+                    if (idx >= 0 && idx < tabs.count) root.closeTab(idx)
+                }
             } else if (op === "next" && tabs.count > 0) root.currentIndex = (root.currentIndex + 1) % tabs.count
             else if (op === "prev" && tabs.count > 0) root.currentIndex = (root.currentIndex - 1 + tabs.count) % tabs.count
             else if (op === "reload" && root.currentView) root.currentView.reload()
@@ -2138,8 +2177,31 @@ Kirigami.ApplicationWindow {
         function onStateChanged() {
             if (root.kepler && !root.kepler.busy && root.keplerAutonomous) {
                 root.keplerAutonomous = false
-                if (!root.keplerVisible) root.keplerDoneUnread = true
+                const summary = root.kepler.lastAssistantSummary || "Pesquisa concluída."
+                const wasYoutube = root._keplerWasYoutubePlay
+                const autoHidden = root._keplerAutoHiddenPanel
+                root._keplerWasYoutubePlay = false
                 root._keplerAutoHiddenPanel = false
+                // Reabre o painel com os melhores resultados quando ele foi ocultado para pesquisa/comparação
+                if (autoHidden && !wasYoutube) {
+                    root.keplerVisible = true
+                    root.keplerDoneUnread = false
+                } else if (!root.keplerVisible) {
+                    root.keplerDoneUnread = true
+                }
+                root.showPassiveNotification(
+                    wasYoutube ? "Reproduzindo no YouTube" : ("Kepler concluiu: " + summary),
+                    "long",
+                    root.keplerVisible ? "" : "Ver resultados",
+                    () => {
+                        root.keplerVisible = true
+                        if (keplerLoader) keplerLoader.active = true
+                    }
+                )
+                root.kepler.notifyCompletion(
+                    wasYoutube ? "Kepler · YouTube" : "Kepler concluiu a pesquisa",
+                    summary
+                )
             }
         }
     }
