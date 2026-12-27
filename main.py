@@ -6635,6 +6635,7 @@ class KeplerClient(QObject):
     askChanged = Signal()
     browserActionRequested = Signal("QVariantMap")
     browserRequestReceived = Signal(int, str, "QVariantMap")
+    linkPreview = Signal(str, str, str, str)
     scrollToEnd = Signal()
 
     MAX_MESSAGES = 80
@@ -6665,6 +6666,7 @@ class KeplerClient(QObject):
         self._reply_idx = -1
         self._pending_delta = []
         self._pending_ask = {}
+        self._preview_cache = {}
         self._flush_timer = QTimer(self, singleShot=True, interval=self.FLUSH_MS)
         self._flush_timer.timeout.connect(self._flush_messages)
         self._store.prefsChanged.connect(self._on_prefs_changed)
@@ -6964,6 +6966,16 @@ class KeplerClient(QObject):
             if self._pending_ask:
                 self._pending_ask = {}
                 self.askChanged.emit()
+        elif kind == "preview":
+            url = str(msg.get("url") or "")
+            if url:
+                title = str(msg.get("title") or "")
+                desc = str(msg.get("description") or "")
+                fav = str(msg.get("favicon") or "")
+                if len(self._preview_cache) >= 64:
+                    self._preview_cache.pop(next(iter(self._preview_cache)))
+                self._preview_cache[url] = (title, desc, fav)
+                self.linkPreview.emit(url, title, desc, fav)
         elif kind == "clear":
             self._pending_delta.clear()
             self._msg_model.clear()
@@ -7060,6 +7072,18 @@ class KeplerClient(QObject):
     def replyBrowserRequest(self, req_id: int, data: dict):
         if self._running:
             self._send_json({"type": "browser_response", "id": req_id, "data": data or {}})
+
+    @Slot(str)
+    def requestLinkPreview(self, url: str):
+        clean = (url or "").strip()
+        if not clean.startswith(("http://", "https://")):
+            return
+        cached = self._preview_cache.get(clean)
+        if cached is not None:
+            self.linkPreview.emit(clean, cached[0], cached[1], cached[2])
+            return
+        if self._running:
+            self._send_json({"type": "preview", "url": clean})
 
     @Slot()
     def clearConversation(self):

@@ -14,6 +14,8 @@ Rectangle {
     property var currentTab: null
     property bool shown: false
     property bool includePageContext: true
+    property string hoveredPreviewUrl: ""
+    property var previewCard: null
 
     signal openUrl(string url, bool newTab)
     signal closeRequested()
@@ -22,6 +24,39 @@ Rectangle {
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
     color: Kirigami.Theme.backgroundColor
+
+    Timer {
+        id: previewDebounce
+        interval: 260
+        onTriggered: {
+            if (panel.hoveredPreviewUrl && panel.kepler) {
+                panel.kepler.requestLinkPreview(panel.hoveredPreviewUrl)
+            }
+        }
+    }
+
+    function requestHoverPreview(url) {
+        const clean = String(url || "").trim()
+        if (clean === panel.hoveredPreviewUrl) return
+        panel.previewCard = null
+        panel.hoveredPreviewUrl = clean
+        previewDebounce.stop()
+        if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            previewDebounce.start()
+        }
+    }
+
+    Connections {
+        target: panel.kepler
+        function onLinkPreview(url, title, description, favicon) {
+            if (url === panel.hoveredPreviewUrl) {
+                panel.previewCard = { url: url, title: title, description: description, favicon: favicon }
+            }
+        }
+        function onScrollToEnd() {
+            if (msgList.followBottom) Qt.callLater(() => msgList.positionViewAtEnd())
+        }
+    }
 
     function copyToClipboard(txt) {
         if (!txt) return
@@ -139,13 +174,6 @@ Rectangle {
         }
     }
 
-    Connections {
-        target: panel.kepler
-        function onScrollToEnd() {
-            if (msgList.followBottom) Qt.callLater(() => msgList.positionViewAtEnd())
-        }
-    }
-
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -230,15 +258,43 @@ Rectangle {
                             QQC2.MenuSeparator { visible: !!(panel.kepler && panel.kepler.brains && panel.kepler.brains.some(b => b.configured)) }
                             Instantiator {
                                 model: panel.kepler ? (panel.kepler.brains || []).filter(b => b.configured) : []
-                                delegate: QQC2.MenuItem {
+                                delegate: QQC2.Menu {
+                                    id: brainSubMenu
                                     required property var modelData
-                                    checkable: true
-                                    checked: !!(panel.kepler && panel.kepler.brain === modelData.name)
-                                    text: modelData.label + (modelData.model ? " (" + modelData.model + ")" : "")
-                                    onTriggered: if (panel.kepler) panel.kepler.setBrainModel(modelData.name, modelData.model || "")
+                                    title: modelData.label + (modelData.paused ? " (pausado)" : (modelData.model ? " · " + modelData.model : ""))
+                                    QQC2.MenuItem {
+                                        visible: !!(brainSubMenu.modelData.paused)
+                                        height: visible ? implicitHeight : 0
+                                        enabled: false
+                                        text: "Erro recente: " + (brainSubMenu.modelData.paused || "")
+                                    }
+                                    QQC2.MenuItem {
+                                        visible: !!(brainSubMenu.modelData.models_loading)
+                                        height: visible ? implicitHeight : 0
+                                        enabled: false
+                                        text: "Carregando modelos…"
+                                    }
+                                    Instantiator {
+                                        model: brainSubMenu.modelData.models || []
+                                        delegate: QQC2.MenuItem {
+                                            required property string modelData
+                                            checkable: true
+                                            checked: !!(panel.kepler && panel.kepler.brain === brainSubMenu.modelData.name && panel.kepler.modelName.indexOf(modelData) === 0)
+                                            text: modelData
+                                            onTriggered: if (panel.kepler) panel.kepler.setBrainModel(brainSubMenu.modelData.name, modelData)
+                                        }
+                                        onObjectAdded: (idx, obj) => brainSubMenu.insertItem(idx, obj)
+                                        onObjectRemoved: (idx, obj) => brainSubMenu.removeItem(obj)
+                                    }
+                                    QQC2.MenuItem {
+                                        visible: !brainSubMenu.modelData.models_loading && (!brainSubMenu.modelData.models || brainSubMenu.modelData.models.length === 0)
+                                        height: visible ? implicitHeight : 0
+                                        text: "Usar padrão (" + (brainSubMenu.modelData.model || brainSubMenu.modelData.label) + ")"
+                                        onTriggered: if (panel.kepler) panel.kepler.setBrainModel(brainSubMenu.modelData.name, brainSubMenu.modelData.model || "")
+                                    }
                                 }
-                                onObjectAdded: (idx, obj) => modelMenu.addItem(obj)
-                                onObjectRemoved: (idx, obj) => modelMenu.removeItem(obj)
+                                onObjectAdded: (idx, obj) => modelMenu.insertMenu(idx, obj)
+                                onObjectRemoved: (idx, obj) => modelMenu.removeMenu(obj)
                             }
                             QQC2.MenuSeparator {}
                             QQC2.MenuItem {
@@ -342,7 +398,10 @@ Rectangle {
             Flow {
                 id: quickFlow
                 anchors.fill: parent
-                anchors.margins: Kirigami.Units.smallSpacing
+                anchors.topMargin: Kirigami.Units.smallSpacing
+                anchors.bottomMargin: Kirigami.Units.smallSpacing
+                anchors.leftMargin: Kirigami.Units.largeSpacing
+                anchors.rightMargin: Kirigami.Units.largeSpacing
                 spacing: Kirigami.Units.smallSpacing
 
                 QQC2.Button {
@@ -425,8 +484,8 @@ Rectangle {
                     id: rowCol
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.leftMargin: Kirigami.Units.smallSpacing
-                    anchors.rightMargin: Kirigami.Units.smallSpacing
+                    anchors.leftMargin: Kirigami.Units.largeSpacing
+                    anchors.rightMargin: Kirigami.Units.largeSpacing
                     spacing: 4
 
                     // Mensagem do usuário
@@ -510,6 +569,7 @@ Rectangle {
                                 selectedTextColor: Kirigami.Theme.highlightedTextColor
                                 text: panel.formatAssistantRichText(rowItem.msgText)
                                 textFormat: TextEdit.RichText
+                                onHoveredLinkChanged: panel.requestHoverPreview(hoveredLink)
                                 onLinkActivated: (link) => panel.openUrl(link, true)
                                 MouseArea {
                                     anchors.fill: parent
@@ -642,6 +702,10 @@ Rectangle {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 padding: Kirigami.Units.smallSpacing
+                                onHoveredChanged: {
+                                    if (hovered && resItem.modelData.url) panel.requestHoverPreview(resItem.modelData.url)
+                                    else if (!hovered && panel.hoveredPreviewUrl === resItem.modelData.url) panel.requestHoverPreview("")
+                                }
                                 onClicked: if (resItem.modelData.url) panel.openUrl(resItem.modelData.url, true)
                                 background: Rectangle {
                                     radius: Kirigami.Units.cornerRadius
@@ -797,10 +861,81 @@ Rectangle {
 
         Kirigami.Separator { Layout.fillWidth: true }
 
+        // Cartão flutuante de prévia de link ao passar o mouse
+        Rectangle {
+            visible: panel.hoveredPreviewUrl !== ""
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            implicitHeight: previewRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+            radius: Kirigami.Units.cornerRadius * 1.5
+            color: Kirigami.Theme.backgroundColor
+            border.width: 1
+            border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.45)
+
+            RowLayout {
+                id: previewRow
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.smallSpacing
+
+                Image {
+                    visible: !!(panel.previewCard && panel.previewCard.favicon)
+                    source: panel.previewCard && panel.previewCard.favicon ? panel.previewCard.favicon : ""
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    fillMode: Image.PreserveAspectFit
+                }
+                Kirigami.Icon {
+                    visible: !(panel.previewCard && panel.previewCard.favicon)
+                    source: "globe"
+                    implicitWidth: 16
+                    implicitHeight: 16
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: panel.previewCard && panel.previewCard.title
+                              ? panel.previewCard.title : panel.hoveredPreviewUrl
+                        font.weight: Font.DemiBold
+                        font: Kirigami.Theme.smallFont
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+                    QQC2.Label {
+                        visible: !!(panel.previewCard && panel.previewCard.description)
+                        Layout.fillWidth: true
+                        text: panel.previewCard ? (panel.previewCard.description || "") : ""
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.75
+                        maximumLineCount: 2
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+                    QQC2.Label {
+                        visible: !!(panel.previewCard && panel.previewCard.title)
+                        Layout.fillWidth: true
+                        text: panel.hoveredPreviewUrl
+                        font: Kirigami.Theme.smallFont
+                        color: Kirigami.Theme.linkColor
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+                }
+            }
+        }
+
         // Barra de entrada (texto e comando de voz)
         RowLayout {
             Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.smallSpacing
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
             spacing: Kirigami.Units.smallSpacing
 
             QQC2.ScrollView {

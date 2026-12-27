@@ -108,6 +108,13 @@ def test_kepler_client_events_and_lazy_start():
         assert sent[0]["text"] == "/hybrid"
         assert sent[1]["text"] == "/model qwen2.5:3b"
 
+        previews = []
+        client.linkPreview.connect(lambda u, t, d, f: previews.append((u, t, d, f)))
+        client._handle_event({"type": "preview", "url": "https://kde.org", "title": "KDE", "description": "Community", "favicon": ""})
+        client.requestLinkPreview("https://kde.org")
+        assert len(previews) == 2
+        assert previews[1][1] == "KDE"
+
 
 if __name__ == "__main__":
     test_kepler_disabled_by_default_and_persists()
