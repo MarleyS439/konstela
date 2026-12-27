@@ -1144,6 +1144,17 @@ Kirigami.ApplicationWindow {
                     root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao clicar na página." })
                     return
                 }
+                if (payload && payload.newTab && res.href && /^https?:\/\//i.test(res.href)) {
+                    root.newTab(res.href, false, !!payload.private)
+                    waitForKeplerTabReady(3800, 450, () => {
+                        extractActivePageContext((ctx) => {
+                            const out = ctx && typeof ctx === "object" ? ctx : ({})
+                            out.clicked = res.clicked || ""
+                            root.kepler.replyBrowserRequest(reqId, out)
+                        })
+                    })
+                    return
+                }
                 waitForKeplerTabReady(3800, 450, () => {
                     extractActivePageContext((ctx) => {
                         const out = ctx && typeof ctx === "object" ? ctx : ({})
@@ -1200,6 +1211,10 @@ Kirigami.ApplicationWindow {
     function handleKeplerBrowserAction(act) {
         if (!act) return
         const kind = act.action || ""
+        if (kind === "copy_text") {
+            if (root.store) root.store.copyText(String(act.text || ""))
+            return
+        }
         if (kind === "navigate") {
             const url = String(act.url || "")
             if (!url) return
@@ -3186,6 +3201,7 @@ Kirigami.ApplicationWindow {
                             KeplerPanel {
                                 shown: keplerHolder.shown
                                 kepler: root.kepler
+                                store: root.store
                                 currentTab: root.currentTab
                                 onOpenUrl: (url, newTab) => root.navigate(url, newTab)
                                 onCloseRequested: root.keplerVisible = false

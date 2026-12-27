@@ -10,6 +10,7 @@ Rectangle {
     id: panel
 
     property var kepler: null
+    property var store: null
     property var currentTab: null
     property bool shown: false
     property bool includePageContext: true
@@ -21,6 +22,79 @@ Rectangle {
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
     color: Kirigami.Theme.backgroundColor
+
+    function copyToClipboard(txt) {
+        if (!txt) return
+        if (panel.store && panel.store.copyText) panel.store.copyText(String(txt))
+    }
+
+    function extractUrls(raw) {
+        const s = String(raw || "")
+        const out = []
+        const seen = {}
+        const re = /https?:\/\/[^\s<>"')]+/gi
+        let m
+        while ((m = re.exec(s)) !== null && out.length < 8) {
+            const u = m[0].replace(/[.,;:!?]+$/, "")
+            if (!seen[u]) { seen[u] = true; out.push(u) }
+        }
+        return out
+    }
+
+    function escapeHtml(s) {
+        return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    }
+
+    function formatAssistantRichText(raw) {
+        let txt = String(raw || "")
+        const tokens = []
+        // 1. Links Markdown [texto](https://...)
+        txt = txt.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, function(_, label, url) {
+            const idx = tokens.length
+            tokens.push('<a href="' + escapeHtml(url) + '">' + escapeHtml(label) + '</a>')
+            return "\x00L" + idx + "\x00"
+        })
+        // 2. URLs soltas
+        txt = txt.replace(/https?:\/\/[^\s<>"')]+/gi, function(url) {
+            const clean = url.replace(/[.,;:!?]+$/, "")
+            const tail = url.slice(clean.length)
+            const idx = tokens.length
+            tokens.push('<a href="' + escapeHtml(clean) + '">' + escapeHtml(clean) + '</a>')
+            return "\x00L" + idx + "\x00" + tail
+        })
+        let html = escapeHtml(txt)
+        html = html.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+        html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>")
+        html = html.replace(/\n/g, "<br>")
+        html = html.replace(/\x00L(\d+)\x00/g, function(_, i) { return tokens[Number(i)] || "" })
+        return html
+    }
+
+    function openLinkContextMenu(url) {
+        if (!url) return
+        linkMenu.targetUrl = url
+        linkMenu.popup()
+    }
+
+    QQC2.Menu {
+        id: linkMenu
+        property string targetUrl: ""
+        QQC2.MenuItem {
+            text: "Abrir em nova aba"
+            icon.name: "tab-new"
+            onTriggered: panel.openUrl(linkMenu.targetUrl, true)
+        }
+        QQC2.MenuItem {
+            text: "Abrir nesta aba"
+            icon.name: "globe"
+            onTriggered: panel.openUrl(linkMenu.targetUrl, false)
+        }
+        QQC2.MenuItem {
+            text: "Copiar endereço do link"
+            icon.name: "edit-copy"
+            onTriggered: panel.copyToClipboard(linkMenu.targetUrl)
+        }
+    }
 
     function dispatchMessage(text) {
         const clean = (text || "").trim()
@@ -347,23 +421,47 @@ Rectangle {
 
                     // Mensagem do usuário
                     Rectangle {
+                        id: userBubble
                         visible: rowItem.modelData.kind === "user"
                         Layout.alignment: Qt.AlignRight
                         Layout.maximumWidth: rowCol.width * 0.88
-                        implicitWidth: Math.min(rowCol.width * 0.88, userText.implicitWidth + Kirigami.Units.largeSpacing * 1.5)
-                        implicitHeight: userText.implicitHeight + Kirigami.Units.smallSpacing * 2
+                        implicitWidth: Math.min(rowCol.width * 0.88, userRow.implicitWidth + Kirigami.Units.largeSpacing * 1.2)
+                        implicitHeight: userRow.implicitHeight + Kirigami.Units.smallSpacing * 2
                         radius: Kirigami.Units.cornerRadius * 2
                         color: Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
                         border.width: 1
                         border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.35)
 
-                        QQC2.Label {
-                            id: userText
+                        HoverHandler { id: userHover }
+
+                        RowLayout {
+                            id: userRow
                             anchors.fill: parent
                             anchors.margins: Kirigami.Units.smallSpacing
-                            text: rowItem.modelData.text || ""
-                            wrapMode: Text.Wrap
-                            textFormat: Text.PlainText
+                            spacing: 4
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                text: rowItem.modelData.text || ""
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                            }
+                            QQC2.ToolButton {
+                                id: userCopyBtn
+                                property bool copied: false
+                                visible: userHover.hovered || copied
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                padding: 2
+                                icon.name: copied ? "checkmark" : "edit-copy"
+                                onClicked: {
+                                    panel.copyToClipboard(rowItem.modelData.text || "")
+                                    copied = true
+                                    userCopyReset.restart()
+                                }
+                                QQC2.ToolTip.visible: hovered
+                                QQC2.ToolTip.text: copied ? "Copiado!" : "Copiar mensagem"
+                                Timer { id: userCopyReset; interval: 1500; onTriggered: userCopyBtn.copied = false }
+                            }
                         }
                     }
 
@@ -392,6 +490,7 @@ Rectangle {
                             }
 
                             TextEdit {
+                                id: assistEdit
                                 Layout.fillWidth: true
                                 readOnly: true
                                 selectByMouse: true
@@ -399,8 +498,85 @@ Rectangle {
                                 color: Kirigami.Theme.textColor
                                 selectionColor: Kirigami.Theme.highlightColor
                                 selectedTextColor: Kirigami.Theme.highlightedTextColor
-                                text: rowItem.modelData.text || ""
-                                textFormat: TextEdit.PlainText
+                                text: panel.formatAssistantRichText(rowItem.modelData.text || "")
+                                textFormat: TextEdit.RichText
+                                onLinkActivated: (link) => panel.openUrl(link, true)
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.RightButton
+                                    cursorShape: assistEdit.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                    onClicked: (mouse) => {
+                                        if (assistEdit.hoveredLink) {
+                                            panel.openLinkContextMenu(assistEdit.hoveredLink)
+                                            mouse.accepted = true
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Barra de ações da resposta: copiar mensagem e controlar links detectados
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                property var msgUrls: panel.extractUrls(rowItem.modelData.text || "")
+
+                                QQC2.ToolButton {
+                                    id: assistCopyBtn
+                                    property bool copied: false
+                                    icon.name: copied ? "checkmark" : "edit-copy"
+                                    text: copied ? "Copiado" : "Copiar"
+                                    display: QQC2.AbstractButton.TextBesideIcon
+                                    font: Kirigami.Theme.smallFont
+                                    onClicked: {
+                                        panel.copyToClipboard(rowItem.modelData.text || "")
+                                        copied = true
+                                        assistCopyReset.restart()
+                                    }
+                                    Timer { id: assistCopyReset; interval: 1500; onTriggered: assistCopyBtn.copied = false }
+                                }
+
+                                QQC2.ToolButton {
+                                    id: linksBtn
+                                    visible: parent.msgUrls.length > 0
+                                    icon.name: "link"
+                                    text: parent.msgUrls.length === 1 ? "Link" : ("Links (" + parent.msgUrls.length + ")")
+                                    display: QQC2.AbstractButton.TextBesideIcon
+                                    font: Kirigami.Theme.smallFont
+                                    onClicked: {
+                                        if (parent.msgUrls.length === 1) panel.openLinkContextMenu(parent.msgUrls[0])
+                                        else msgLinksMenu.visible ? msgLinksMenu.close() : msgLinksMenu.open()
+                                    }
+                                    QQC2.Menu {
+                                        id: msgLinksMenu
+                                        y: linksBtn.height
+                                        Instantiator {
+                                            model: linksBtn.parent.msgUrls
+                                            delegate: QQC2.Menu {
+                                                required property string modelData
+                                                title: modelData.replace(/^https?:\/\//i, "").slice(0, 42)
+                                                QQC2.MenuItem {
+                                                    text: "Abrir em nova aba"
+                                                    icon.name: "tab-new"
+                                                    onTriggered: panel.openUrl(modelData, true)
+                                                }
+                                                QQC2.MenuItem {
+                                                    text: "Abrir nesta aba"
+                                                    icon.name: "globe"
+                                                    onTriggered: panel.openUrl(modelData, false)
+                                                }
+                                                QQC2.MenuItem {
+                                                    text: "Copiar link"
+                                                    icon.name: "edit-copy"
+                                                    onTriggered: panel.copyToClipboard(modelData)
+                                                }
+                                            }
+                                            onObjectAdded: (idx, obj) => msgLinksMenu.insertMenu(idx, obj)
+                                            onObjectRemoved: (idx, obj) => msgLinksMenu.removeMenu(obj)
+                                        }
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
                             }
                         }
                     }
@@ -465,13 +641,37 @@ Rectangle {
                                 }
                                 contentItem: ColumnLayout {
                                     spacing: 2
-                                    QQC2.Label {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        text: resItem.modelData.title || resItem.modelData.url || ""
-                                        font.weight: Font.DemiBold
-                                        color: Kirigami.Theme.linkColor
-                                        elide: Text.ElideRight
-                                        textFormat: Text.PlainText
+                                        spacing: 2
+                                        QQC2.Label {
+                                            Layout.fillWidth: true
+                                            text: resItem.modelData.title || resItem.modelData.url || ""
+                                            font.weight: Font.DemiBold
+                                            color: Kirigami.Theme.linkColor
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                        }
+                                        QQC2.ToolButton {
+                                            visible: !!(resItem.modelData.url)
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            padding: 2
+                                            icon.name: "globe"
+                                            onClicked: panel.openUrl(resItem.modelData.url, false)
+                                            QQC2.ToolTip.visible: hovered
+                                            QQC2.ToolTip.text: "Abrir nesta aba"
+                                        }
+                                        QQC2.ToolButton {
+                                            visible: !!(resItem.modelData.url)
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            padding: 2
+                                            icon.name: "edit-copy"
+                                            onClicked: panel.copyToClipboard(resItem.modelData.url)
+                                            QQC2.ToolTip.visible: hovered
+                                            QQC2.ToolTip.text: "Copiar link"
+                                        }
                                     }
                                     QQC2.Label {
                                         visible: (resItem.modelData.snippet || "") !== ""
