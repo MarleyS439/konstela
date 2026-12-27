@@ -36,6 +36,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
+from kepler_bridge import find_kepler_dir, run_supervisor
 from secret_store import ensure_store_key
 
 APP_DIR = Path(__file__).resolve().parent
@@ -294,6 +295,33 @@ def start_compactor(keep_fds):
             except OSError:
                 pass
             compactor(r, cg)
+        except BaseException:                         # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+        finally:
+            os._exit(0)
+    os.close(r)
+    os.set_inheritable(w, True)
+    return w
+
+
+def start_kepler_supervisor(sock_path, keep_fds):
+    """Inicia o supervisor ocioso do Kepler fora da sandbox; devolve o fd de vida para o navegador."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(w)
+            for fd in keep_fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                os.setsid()
+            except OSError:
+                pass
+            run_supervisor(sock_path, r)
         except BaseException:                         # noqa: BLE001
             import traceback
             traceback.print_exc()
@@ -611,6 +639,9 @@ def main():
     proxy_sock = SOCKET_DIR / f"bus-{secrets.token_hex(6)}"
     sync_fd = start_dbus_proxy(proxy_sock)
     compact_fd = start_compactor([sync_fd])
+    kepler_sock = SOCKET_DIR / f"kepler-{secrets.token_hex(6)}.sock"
+    keep = [sync_fd] + ([compact_fd] if compact_fd is not None else [])
+    kepler_alive_fd = start_kepler_supervisor(kepler_sock, keep)
     locked = landlock_scope()
     if not locked:
         print("Konstela: kernel sem Landlock com escopo; sockets abstratos do sistema ficam alcançáveis.",
@@ -618,6 +649,10 @@ def main():
     extra = dict({"KONSTELA_LANDLOCK": "1"} if locked else {}, **nextcloud_hint())
     if compact_fd is not None:
         extra["KONSTELA_COMPACT_FD"] = str(compact_fd)
+    extra["KONSTELA_KEPLER_SOCK"] = str(kepler_sock)
+    extra["KONSTELA_KEPLER_ALIVE_FD"] = str(kepler_alive_fd)
+    if find_kepler_dir() is not None:
+        extra["KONSTELA_KEPLER_AVAILABLE"] = "1"
     # Chave do armazém de senhas lida/criada AQUI, FORA do bwrap (onde o KWallet é acessível com a
     # identidade do próprio Konstela) e migração das entradas antigas; a chave vai por um fd herdado.
     # Assim o motor isolado NUNCA fala com o kwalletd — por isso o --talk=kwalletd saiu do DBUS_RULES.

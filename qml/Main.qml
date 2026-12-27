@@ -61,6 +61,7 @@ Kirigami.ApplicationWindow {
         if (windows) windows.refreshThemeIcon()
     }
     property var plasma: null               // definido por main.py (integração com o Plasma)
+    property var kepler: null               // definido por main.py (painel opcional do Kepler)
     property var appInfo: ({})              // definido por main.py (versões e proteções ativas)
     property var resources: null            // definido por main.py (memória: ResourceMonitor)
     property var compactor: null            // definido por main.py (abas em repouso no zram)
@@ -234,6 +235,19 @@ Kirigami.ApplicationWindow {
     property bool findVisible: false
     property bool sidebarVisible: false
     property real sidebarWidth: Kirigami.Units.gridUnit * 20
+    property bool keplerVisible: false
+    property real keplerWidth: Kirigami.Units.gridUnit * 22
+    property bool keplerAutonomous: false
+    property bool _keplerAutoHiddenPanel: false
+    property bool _keplerWasYoutubePlay: false
+    property bool keplerDoneUnread: false
+    property var _keplerOpenedTabs: []
+    onKeplerVisibleChanged: {
+        if (keplerVisible) {
+            keplerDoneUnread = false
+            _keplerAutoHiddenPanel = false
+        }
+    }
     // Largura da lista de abas verticais (quando ligada em Ajustes)
     property real verticalTabsWidth: Kirigami.Units.gridUnit * 15
 
@@ -1024,6 +1038,707 @@ Kirigami.ApplicationWindow {
         sidebarItem().section = section
         sidebarVisible = true
     }
+
+    function setKeplerAutonomousActive(isYoutube) {
+        if (!root.store || !root.store.keplerEnabled || !root.kepler || !root.kepler.busy) return
+        if (isYoutube) root._keplerWasYoutubePlay = true
+        if (!root.keplerAutonomous) {
+            root.keplerAutonomous = true
+            root._keplerWasYoutubePlay = !!isYoutube
+            if (root.keplerVisible) {
+                root._keplerAutoHiddenPanel = true
+                root.keplerVisible = false
+            }
+        }
+    }
+
+    function openKeplerTab(url, privateTab) {
+        const t = root.newTab(url, false, !!privateTab)
+        if (t) {
+            const list = root._keplerOpenedTabs.slice()
+            list.push(t)
+            root._keplerOpenedTabs = list
+        }
+        return t
+    }
+
+    function closeKeplerResearchTabs() {
+        const keep = root.currentTab
+        const toClose = root._keplerOpenedTabs.slice()
+        for (let i = 0; i < toClose.length; i++) {
+            const t = toClose[i]
+            if (!t || t === keep) continue
+            const idx = root.tabItems.indexOf(t)
+            if (idx >= 0) root.closeTab(idx)
+        }
+        root._keplerOpenedTabs = keep ? [keep] : []
+    }
+
+    function toggleKepler() {
+        if (!root.store || !root.store.keplerEnabled) return
+        keplerVisible = !keplerVisible
+        if (keplerVisible) {
+            keplerDoneUnread = false
+            _keplerAutoHiddenPanel = false
+            if (keplerLoader) keplerLoader.active = true
+            if (root.kepler) root.kepler.ensureStarted()
+        }
+    }
+
+    function toggleKeplerVoice() {
+        if (!root.store || !root.store.keplerEnabled || !root.kepler) return
+        keplerVisible = true
+        if (keplerLoader) keplerLoader.active = true
+        root.kepler.ensureStarted()
+        if (root.currentTab && !root.currentTab.isBlank) {
+            extractActivePageContext((ctx) => root.kepler.toggleListen(ctx || ({})))
+        } else {
+            root.kepler.toggleListen(({}))
+        }
+    }
+
+    property var _keplerLoadJob: null
+    Timer {
+        id: keplerLoadTimer
+        interval: 180
+        repeat: true
+        running: false
+        onTriggered: {
+            const job = root._keplerLoadJob
+            if (!job) { running = false; return }
+            const tab = root.currentTab
+            const view = tab ? tab.view : null
+            if (view && view.loading) job.seenLoading = true
+            const timedOut = Date.now() >= job.deadline
+            const settled = !tab || tab.isBlank || !view || (!view.loading && (job.seenLoading || Date.now() >= job.minWait))
+            if (timedOut || settled) {
+                running = false
+                root._keplerLoadJob = null
+                const cb = job.callback
+                if (cb) cb()
+            }
+        }
+    }
+
+    property var _keplerYtJob: null
+    Timer {
+        id: keplerYtTimer
+        interval: 450
+        repeat: true
+        running: false
+        onTriggered: {
+            const job = root._keplerYtJob
+            if (!job) { running = false; return }
+            const tab = root.currentTab
+            if (!tab || tab.isBlank || !tab.view) {
+                running = false
+                root._keplerYtJob = null
+                root.kepler.replyBrowserRequest(job.reqId, { error: "A aba do YouTube foi fechada." })
+                return
+            }
+            job.tries += 1
+            const js = "(function(){"
+                     + "var a=document.querySelector('ytd-video-renderer a#video-title[href*=\"/watch\"], a#video-title[href*=\"/watch\"], ytd-video-renderer a[href*=\"/watch\"]');"
+                     + "if(!a||!a.href)return {pending:true};"
+                     + "var t=(a.getAttribute('title')||a.innerText||a.getAttribute('aria-label')||'vídeo no YouTube').replace(/\\s+/g,' ').trim().slice(0,100);"
+                     + "a.scrollIntoView({block:'center'});"
+                     + "a.click();"
+                     + "return {played:t,href:a.href};})()"
+            tab.view.runJavaScript(js, function(res) {
+                if (root._keplerYtJob !== job) return
+                if (res && res.href) {
+                    keplerYtTimer.stop()
+                    root._keplerYtJob = null
+                    waitForKeplerTabReady(3000, 600, () => {
+                        const safeAfter = checkKeplerTabSafe(root.currentTab)
+                        if (!safeAfter.ok) {
+                            root.kepler.replyBrowserRequest(job.reqId, { error: safeAfter.reason })
+                            return
+                        }
+                        root.kepler.replyBrowserRequest(job.reqId, {
+                            played: res.played || "vídeo no YouTube",
+                            url: res.href,
+                            title: root.currentTab ? root.currentTab.pageTitle : ""
+                        })
+                    })
+                } else if (job.tries >= 7) {
+                    keplerYtTimer.stop()
+                    root._keplerYtJob = null
+                    extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(job.reqId, ctx || ({})), true)
+                }
+            })
+        }
+    }
+
+    function waitForKeplerTabReady(maxMs, minMs, callback) {
+        keplerLoadTimer.stop()
+        const tab = root.currentTab
+        const now = Date.now()
+        root._keplerLoadJob = {
+            deadline: now + maxMs,
+            minWait: now + minMs,
+            seenLoading: !!(tab && tab.view && tab.view.loading),
+            callback: callback
+        }
+        keplerLoadTimer.start()
+    }
+
+    function checkKeplerTargetSecurity(rawUrl) {
+        const u = String(rawUrl || "").trim()
+        if (!u) return { ok: false, reason: "Endereço vazio." }
+        if (!/^https:\/\//i.test(u)) {
+            return { ok: false, reason: "Navegação automática bloqueada: o Kepler só entra em sites HTTPS confiáveis." }
+        }
+        const parts = T.urlParts(u)
+        if (parts.userinfo && parts.userinfo !== "") {
+            return { ok: false, reason: "Endereço suspeito bloqueado (userinfo disfarçado na URL)." }
+        }
+        if (root.adblock && root.adblock.isHostBlocked(u)) {
+            return { ok: false, reason: "Site bloqueado pelos filtros de proteção do Konstela." }
+        }
+        return { ok: true, reason: "" }
+    }
+
+    function checkKeplerTabSafe(tab) {
+        if (!tab || tab.isBlank || !tab.view) {
+            return { ok: false, reason: "Nenhuma página aberta nesta aba." }
+        }
+        if (tab.alert !== null) {
+            return { ok: false, reason: "Interação bloqueada: o Konstela detectou um alerta de segurança nesta página." }
+        }
+        if (tab.certError !== null) {
+            return { ok: false, reason: "Interação bloqueada: o certificado HTTPS desta página não é confiável." }
+        }
+        if (tab.netError !== null) {
+            return { ok: false, reason: "Não foi possível usar a página porque houve erro de carregamento." }
+        }
+        return checkKeplerTargetSecurity(tab.pageUrl)
+    }
+
+    function keplerHasSensitiveText(val) {
+        const s = String(val || "")
+        if (/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/.test(s)) return true          // CPF
+        if (/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/.test(s)) return true  // CNPJ
+        if (/\b(?:\d[ -]*?){13,19}\b/.test(s)) return true                   // cartão
+        if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(s)) return true // e-mail
+        return false
+    }
+
+    function keplerPageJs(includeElements) {
+        const scanEls = includeElements
+            ? "var mainRoot=document.querySelector('main,article,[role=\"main\"],#search,#rso,#results,.results,.ui-search-results')||document.body;"
+            + "var els=[],seenEls=new Set(),domEls=[];"
+            + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|cid|card|cartao|cart[aã]o|credit|debit|cpf|cnpj|rg|ssn|passport|passaporte|email|e-mail|telefone|phone|celular|mobile|cep|postal|zip|address|endereco|endere[cç]o|rua|bairro|pix|conta|agencia|banco|otp|2fa|token|secret|segredo|nascimento|birth)/i;"
+            + "var riskRe=/(finalizar(\\s+a)?\\s*compra|finalizar\\s*pedido|concluir\\s*compra|confirmar\\s*compra|fechar\\s*pedido|efetuar\\s*pagamento|realizar\\s*pagamento|pagar\\s*agora|ir\\s*para\\s*o?\\s*pagamento|comprar\\s*agora|buy\\s*now|place\\s*order|pay\\s*now|checkout|pagar\\s*com\\s*pix|gerar\\s*pix|gerar\\s*boleto|transferir|excluir\\s*conta|apagar\\s*conta|deletar\\s*conta|delete\\s*account)/i;"
+            + "var pushEl=function(el){"
+            + "if(!el||seenEls.has(el)||els.length>=45)return;"
+            + "seenEls.add(el);"
+            + "var r=el.getBoundingClientRect();if(!r||r.width<2||r.height<2)return;"
+            + "var st=getComputedStyle(el);if(st.visibility==='hidden'||st.display==='none'||el.disabled)return;"
+            + "var tag=el.tagName.toLowerCase(),tp=(el.type||'').toLowerCase(),rl=(el.getAttribute('role')||'').toLowerCase();"
+            + "var meta=((el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.autocomplete||'')).trim();"
+            + "var lblEl=(el.id&&document.querySelector('label[for=\"'+CSS.escape(el.id)+'\"]'))||el.closest('label');"
+            + "var label=(el.getAttribute('aria-label')||el.placeholder||(lblEl?lblEl.innerText:'')||el.innerText||el.value||el.title||el.name||'').replace(/\\s+/g,' ').trim();"
+            + "if(tag==='a'&&(!label||label.length<2))return;"
+            + "var isSens=(tp==='password'||tp==='file'||sensRe.test(meta)||sensRe.test(label));"
+            + "var isBlocked=riskRe.test(label);"
+            + "var isCheck=(tp==='checkbox'||tp==='radio'||rl==='checkbox'||rl==='radio');"
+            + "var kind=(tag==='select'||rl==='combobox'||rl==='listbox')?'select':(isCheck?'checkbox':((tag==='input'||tag==='textarea'||rl==='searchbox'||rl==='textbox')&&tp!=='submit'&&tp!=='button')?'input':(tag==='a'?'link':'button'));"
+            + "var info={index:els.length+1,kind:kind,label:label.slice(0,80),sensitive:isSens,blocked:isBlocked};"
+            + "if(kind==='input'&&!isSens){info.value=String(el.value||'').slice(0,60);}"
+            + "if(kind==='checkbox'){info.value=(el.checked||el.getAttribute('aria-checked')==='true')?'marcado':'desmarcado';}"
+            + "if(kind==='link'){info.href=el.href||'';}"
+            + "if(kind==='select'&&tag==='select'){var opts=[];for(var o=0;o<el.options.length&&opts.length<12;o++){opts.push((el.options[o].text||'').trim().slice(0,40));}info.options=opts;info.value=el.options[el.selectedIndex]?el.options[el.selectedIndex].text:'';}"
+            + "domEls.push(el);els.push(info);};"
+            + "var searchSel='input[type=\"search\"],input[name*=\"q\" i],input[placeholder*=\"busc\" i],input[placeholder*=\"pesquis\" i],input[placeholder*=\"procur\" i],[role=\"searchbox\"]';"
+            + "var ctrlSel='input:not([type=\"hidden\"]),textarea,select,button,[role=\"button\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"checkbox\"],[role=\"radio\"],[role=\"tab\"],a[href]';"
+            + "document.querySelectorAll(searchSel).forEach(pushEl);"
+            + "mainRoot.querySelectorAll(ctrlSel).forEach(pushEl);"
+            + "if(els.length<35){document.querySelectorAll(ctrlSel).forEach(function(e){if(!e.closest('footer'))pushEl(e);});}"
+            + "window.__konstelaEls=domEls;"
+            : "var els=[];"
+        return "(function(){var s=window.getSelection?String(window.getSelection()||''):'';"
+             + "var m=document.querySelector('article,main,[role=\"main\"],#search,#rso,#results')||document.body;"
+             + "var t=m?(m.innerText||m.textContent||''):'';"
+             + "var seen={},links=[],linkEls=[];"
+             + "var addLink=function(a){if(links.length>=25)return;var h=a.href||'';if(!/^https:\\/\\//i.test(h)||seen[h])return;var r=a.getBoundingClientRect();if(!r||r.width<2||r.height<2)return;var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();if(!txt||txt.length<2)return;seen[h]=1;links.push({text:txt.slice(0,90),href:h});linkEls.push(a);};"
+             + "m.querySelectorAll('a[href]').forEach(addLink);"
+             + "if(links.length<25){document.querySelectorAll('a[href]').forEach(function(a){if(!a.closest('footer'))addLink(a);});}"
+             + "window.__konstelaLinks=linkEls;"
+             + scanEls
+             + "return {url:location.href||'',title:document.title||'',"
+             + "selection:s.slice(0,4000),text:t.replace(/\\n{3,}/g,'\\n\\n').trim().slice(0,14000),links:links,elements:els};})()"
+    }
+
+    function extractActivePageContext(callback, includeElements) {
+        const tab = root.currentTab
+        if (!tab || tab.isBlank || !tab.view) {
+            callback({})
+            return
+        }
+        tab.view.runJavaScript(keplerPageJs(!!includeElements), function(res) {
+            callback(res && typeof res === "object" ? res : { url: tab.pageUrl, title: tab.pageTitle, selection: "", text: "", links: [], elements: [] })
+        })
+    }
+
+    function handleKeplerBrowserRequest(reqId, kind, payload) {
+        if (!root.kepler) return
+        if (kind === "search_tab" || kind === "play_youtube" || kind === "inspect_page"
+                || kind === "click_element" || kind === "fill_element" || kind === "select_option"
+                || (kind === "get_page" && !!(payload && payload.waitForLoad))) {
+            root.setKeplerAutonomousActive(kind === "play_youtube")
+        }
+        if (kind === "check_url") {
+            const sec = checkKeplerTargetSecurity(payload && payload.url)
+            root.kepler.replyBrowserRequest(reqId, { blocked: !sec.ok, reason: sec.reason })
+            return
+        }
+        if (kind === "get_page" || kind === "inspect_page") {
+            const withEls = kind === "inspect_page" || !!(payload && payload.elements)
+            const runExtract = () => {
+                const tab = root.currentTab
+                if (payload && payload.enforceSafe) {
+                    const safe = checkKeplerTabSafe(tab)
+                    if (!safe.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                        return
+                    }
+                }
+                extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})), withEls)
+            }
+            if (payload && payload.waitForLoad) {
+                waitForKeplerTabReady(4200, 350, runExtract)
+            } else {
+                runExtract()
+            }
+            return
+        }
+        if (kind === "search_tab") {
+            const q = String((payload && payload.query) || "").trim()
+            if (!q || !root.store) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Termo de busca vazio." })
+                return
+            }
+            const eng = String((payload && payload.engine) || "").trim()
+            const targetUrl = root.store.resolveSearchUrl(q, eng)
+            const sec = checkKeplerTargetSecurity(targetUrl)
+            if (!sec.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: sec.reason })
+                return
+            }
+            if (!payload || payload.newTab !== false) root.openKeplerTab(targetUrl, false)
+            else root.navigate(targetUrl, false)
+            waitForKeplerTabReady(4500, 450, () => {
+                const safe = checkKeplerTabSafe(root.currentTab)
+                if (!safe.ok) {
+                    root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                    return
+                }
+                extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})), true)
+            })
+            return
+        }
+        if (kind === "play_youtube") {
+            const q = String((payload && payload.query) || "").trim()
+            const targetUrl = q
+                ? (root.store ? root.store.resolveSearchUrl(q, "youtube")
+                              : ("https://www.youtube.com/results?search_query=" + encodeURIComponent(q)))
+                : "https://www.youtube.com/"
+            const sec = checkKeplerTargetSecurity(targetUrl)
+            if (!sec.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: sec.reason })
+                return
+            }
+            if (!payload || payload.newTab !== false) root.openKeplerTab(targetUrl, false)
+            else root.navigate(targetUrl, false)
+            if (!q) {
+                waitForKeplerTabReady(4200, 450, () => {
+                    extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})), true)
+                })
+                return
+            }
+            waitForKeplerTabReady(4500, 500, () => {
+                const safe = checkKeplerTabSafe(root.currentTab)
+                if (!safe.ok) {
+                    root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                    return
+                }
+                keplerYtTimer.stop()
+                root._keplerYtJob = { reqId: reqId, tries: 0 }
+                keplerYtTimer.start()
+            })
+            return
+        }
+        if (kind === "click_element") {
+            const tab = root.currentTab
+            const safe = checkKeplerTabSafe(tab)
+            if (!safe.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                return
+            }
+            const q = JSON.stringify(String((payload && payload.query) || "").toLowerCase())
+            const idx = (payload && payload.index !== undefined) ? Number(payload.index) : -1
+            const byEl = !!(payload && payload.byElement)
+            const js = "(function(){"
+                     + "var idx=" + idx + ",q=" + q + ",byEl=" + (byEl ? "true" : "false") + ";"
+                     + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|card|cartao|cart[aã]o|cpf|cnpj|email|telefone|celular|cep|endereco|endere[cç]o|pix|conta|banco)/i;"
+                     + "var riskRe=/(finalizar(\\s+a)?\\s*compra|finalizar\\s*pedido|concluir\\s*compra|confirmar\\s*compra|fechar\\s*pedido|efetuar\\s*pagamento|realizar\\s*pagamento|pagar\\s*agora|ir\\s*para\\s*o?\\s*pagamento|comprar\\s*agora|buy\\s*now|place\\s*order|pay\\s*now|checkout|pagar\\s*com\\s*pix|gerar\\s*pix|gerar\\s*boleto|transferir|excluir\\s*conta|apagar\\s*conta|deletar\\s*conta|delete\\s*account)/i;"
+                     + "var links=Array.isArray(window.__konstelaLinks)&&window.__konstelaLinks.length?window.__konstelaLinks:[];"
+                     + "if(!links.length){"
+                     + "var seen={},mRoot=document.querySelector('article,main,[role=\"main\"],#search,#rso,#results')||document.body;"
+                     + "var addL=function(a){if(links.length>=25)return;var h=a.href||'';if(!/^https:\\/\\//i.test(h)||seen[h])return;var r=a.getBoundingClientRect();if(!r||r.width<2||r.height<2)return;var txt=(a.innerText||a.getAttribute('aria-label')||a.title||'').replace(/\\s+/g,' ').trim();if(!txt||txt.length<2)return;seen[h]=1;links.push(a);};"
+                     + "mRoot.querySelectorAll('a[href]').forEach(addL);"
+                     + "if(links.length<25)document.querySelectorAll('a[href]').forEach(function(a){if(!a.closest('footer'))addL(a);});}"
+                     + "var target=null;"
+                     + "if(byEl&&Array.isArray(window.__konstelaEls)&&idx>=1&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
+                     + "if(!target&&idx>=1&&idx<=links.length){target=links[idx-1];}"
+                     + "if(!target&&idx>=1&&Array.isArray(window.__konstelaEls)&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
+                     + "if(!target&&q){"
+                     + "var words=q.split(/\\s+/).filter(function(w){return w.length>=2;}),bestScore=-1;"
+                     + "var els=document.querySelectorAll('a[href],button,[role=\"button\"],[role=\"tab\"],[role=\"checkbox\"],[role=\"radio\"],input[type=\"submit\"]');"
+                     + "for(var j=0;j<els.length;j++){"
+                     + "var e=els[j],rc=e.getBoundingClientRect();if(!rc||rc.width<2||rc.height<2)continue;"
+                     + "var label=(e.innerText||e.value||e.getAttribute('aria-label')||e.title||'').replace(/\\s+/g,' ').trim().toLowerCase();"
+                     + "if(!label)continue;"
+                     + "var sc=0;"
+                     + "if(label.indexOf(q)>=0)sc+=6;"
+                     + "else if(words.length>0&&words.every(function(w){return label.indexOf(w)>=0;}))sc+=4;"
+                     + "else continue;"
+                     + "if(e.closest('main,article,[role=\"main\"],#search,#rso,#results,.ui-search-results'))sc+=5;"
+                     + "if(!e.closest('header,nav,footer'))sc+=3;"
+                     + "if(sc>bestScore){bestScore=sc;target=e;}}}"
+                     + "if(!target)return {error:'Não encontrei link ou botão correspondente na página.'};"
+                     + "var name=(target.innerText||target.value||target.getAttribute('aria-label')||target.href||'elemento').replace(/\\s+/g,' ').trim().slice(0,80);"
+                     + "var tp=(target.type||'').toLowerCase();"
+                     + "var meta=((target.name||'')+' '+(target.id||'')+' '+(target.getAttribute('aria-label')||'')+' '+name).trim();"
+                     + "if(tp==='password'||tp==='file'||(target.tagName==='INPUT'&&tp!=='submit'&&tp!=='button'&&sensRe.test(meta))){return {error:'Bloqueado por privacidade: não interajo com campos sensíveis ou arquivos.'};}"
+                     + "if(riskRe.test(name)||riskRe.test(target.getAttribute('aria-label')||'')){return {error:'Ação bloqueada por segurança: não executo pagamentos, compras finais nem exclusões automaticamente. Conclua essa etapa você mesmo.'};}"
+                     + "if(target.href&&!/^https:\\/\\//i.test(target.href)){return {error:'Link bloqueado por segurança: apenas endereços HTTPS são permitidos.'};}"
+                     + "target.scrollIntoView({block:'center'});"
+                     + "var _hc=" + JSON.stringify(Kirigami.Theme.highlightColor.toString()) + ";"
+                     + "try{var _o=target.style.outline,_oo=target.style.outlineOffset;"
+                     + "target.style.outline='3px solid '+_hc;target.style.outlineOffset='2px';"
+                     + "setTimeout(function(){try{target.style.outline=_o;target.style.outlineOffset=_oo;}catch(e){}},900);}catch(e){}"
+                     + "if(target.tagName==='A'&&target.target==='_blank')target.removeAttribute('target');"
+                     + "target.click();"
+                     + "return {clicked:name,href:target.href||''};})()"
+            tab.view.runJavaScript(js, function(res) {
+                if (!res || res.error) {
+                    root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao clicar na página." })
+                    return
+                }
+                if (res.href) {
+                    const sec = checkKeplerTargetSecurity(res.href)
+                    if (!sec.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: sec.reason })
+                        return
+                    }
+                }
+                if (payload && payload.newTab && res.href) {
+                    root.openKeplerTab(res.href, !!payload.private)
+                }
+                waitForKeplerTabReady(4000, 750, () => {
+                    const safeAfter = checkKeplerTabSafe(root.currentTab)
+                    if (!safeAfter.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: safeAfter.reason })
+                        return
+                    }
+                    extractActivePageContext((ctx) => {
+                        const out = ctx && typeof ctx === "object" ? ctx : ({})
+                        out.clicked = res.clicked || ""
+                        root.kepler.replyBrowserRequest(reqId, out)
+                    }, true)
+                })
+            })
+            return
+        }
+        if (kind === "fill_element") {
+            const tab = root.currentTab
+            const safe = checkKeplerTabSafe(tab)
+            if (!safe.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                return
+            }
+            const valStr = String((payload && payload.value) || "")
+            if (keplerHasSensitiveText(valStr)) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Bloqueado por privacidade: não preencho dados pessoais ou financeiros (CPF, cartão, e-mail, senha)." })
+                return
+            }
+            const q = JSON.stringify(String((payload && payload.query) || "").toLowerCase())
+            const idx = (payload && payload.index !== undefined) ? Number(payload.index) : -1
+            const valJs = JSON.stringify(valStr)
+            const submit = !(payload && payload.submit === false)
+            const js = "(function(){"
+                     + "var idx=" + idx + ",q=" + q + ",val=" + valJs + ",sub=" + (submit ? "true" : "false") + ";"
+                     + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|cid|card|cartao|cart[aã]o|credit|debit|cpf|cnpj|rg|ssn|passport|passaporte|email|e-mail|telefone|phone|celular|mobile|cep|postal|zip|address|endereco|endere[cç]o|rua|bairro|pix|conta|agencia|banco|otp|2fa|token|secret|segredo|nascimento|birth)/i;"
+                     + "var target=null;"
+                     + "if(idx>=1&&Array.isArray(window.__konstelaEls)&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
+                     + "if(!target){"
+                     + "var inputs=document.querySelectorAll('input:not([type=\"hidden\"]):not([type=\"submit\"]):not([type=\"button\"]),textarea,[role=\"searchbox\"],[role=\"textbox\"]');"
+                     + "for(var i=0;i<inputs.length;i++){"
+                     + "var el=inputs[i],r=el.getBoundingClientRect();if(!r||r.width<2||r.height<2||el.disabled)continue;"
+                     + "var lb=(el.getAttribute('aria-label')||el.placeholder||el.name||el.id||'').toLowerCase();"
+                     + "if(!q||(lb&&lb.indexOf(q)>=0)){target=el;break;}}}"
+                     + "if(!target)return {error:'Não encontrei campo de texto correspondente na página.'};"
+                     + "var tp=(target.type||'').toLowerCase();"
+                     + "var meta=((target.name||'')+' '+(target.id||'')+' '+(target.placeholder||'')+' '+(target.getAttribute('aria-label')||'')+' '+(target.autocomplete||'')).trim();"
+                     + "if(tp==='password'||tp==='file'||tp==='email'||tp==='tel'||sensRe.test(meta)){return {error:'Campo bloqueado por privacidade: não preencho dados pessoais, senhas nem pagamento.'};}"
+                     + "target.scrollIntoView({block:'center'});target.focus();"
+                     + "var _hc=" + JSON.stringify(Kirigami.Theme.highlightColor.toString()) + ";"
+                     + "try{var _o=target.style.outline,_oo=target.style.outlineOffset;"
+                     + "target.style.outline='3px solid '+_hc;target.style.outlineOffset='2px';"
+                     + "setTimeout(function(){try{target.style.outline=_o;target.style.outlineOffset=_oo;}catch(e){}},900);}catch(e){}"
+                     + "if(target.tagName==='INPUT'||target.tagName==='TEXTAREA'){"
+                     + "var proto=target.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+                     + "var desc=Object.getOwnPropertyDescriptor(proto,'value');"
+                     + "if(desc&&desc.set)desc.set.call(target,val);else target.value=val;"
+                     + "}else{target.textContent=val;}"
+                     + "target.dispatchEvent(new Event('input',{bubbles:true}));"
+                     + "target.dispatchEvent(new Event('change',{bubbles:true}));"
+                     + "if(sub){"
+                     + "target.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
+                     + "target.dispatchEvent(new KeyboardEvent('keypress',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
+                     + "target.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
+                     + "if(target.form){if(typeof target.form.requestSubmit==='function')target.form.requestSubmit();else target.form.submit();}}"
+                     + "return {filled:(target.getAttribute('aria-label')||target.placeholder||target.name||'campo').slice(0,60)};})()"
+            tab.view.runJavaScript(js, function(res) {
+                if (!res || res.error) {
+                    root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao preencher o campo." })
+                    return
+                }
+                waitForKeplerTabReady(4000, 750, () => {
+                    const safeAfter = checkKeplerTabSafe(root.currentTab)
+                    if (!safeAfter.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: safeAfter.reason })
+                        return
+                    }
+                    extractActivePageContext((ctx) => {
+                        const out = ctx && typeof ctx === "object" ? ctx : ({})
+                        out.filled = res.filled || ""
+                        root.kepler.replyBrowserRequest(reqId, out)
+                    }, true)
+                })
+            })
+            return
+        }
+        if (kind === "select_option") {
+            const tab = root.currentTab
+            const safe = checkKeplerTabSafe(tab)
+            if (!safe.ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: safe.reason })
+                return
+            }
+            const q = JSON.stringify(String((payload && payload.query) || "").toLowerCase())
+            const opt = JSON.stringify(String((payload && payload.option) || "").toLowerCase())
+            const idx = (payload && payload.index !== undefined) ? Number(payload.index) : -1
+            const js = "(function(){"
+                     + "var idx=" + idx + ",q=" + q + ",opt=" + opt + ";"
+                     + "var _hc=" + JSON.stringify(Kirigami.Theme.highlightColor.toString()) + ";"
+                     + "var hl=function(el){try{var _o=el.style.outline,_oo=el.style.outlineOffset;"
+                     + "el.style.outline='3px solid '+_hc;el.style.outlineOffset='2px';"
+                     + "setTimeout(function(){try{el.style.outline=_o;el.style.outlineOffset=_oo;}catch(e){}},900);}catch(e){}};"
+                     + "var target=null;"
+                     + "if(idx>=1&&Array.isArray(window.__konstelaEls)&&idx<=window.__konstelaEls.length){target=window.__konstelaEls[idx-1];}"
+                     + "if(target&&target.tagName==='SELECT'){"
+                     + "var chosen=null;"
+                     + "for(var j=0;j<target.options.length;j++){"
+                     + "var o=target.options[j],txt=(o.text||'').toLowerCase(),val=(o.value||'').toLowerCase();"
+                     + "if(txt.indexOf(opt)>=0||val.indexOf(opt)>=0){chosen=o;break;}}"
+                     + "if(!chosen)return {error:'Opção não encontrada na lista.'};"
+                     + "target.scrollIntoView({block:'center'});hl(target);"
+                     + "target.value=chosen.value;chosen.selected=true;"
+                     + "target.dispatchEvent(new Event('input',{bubbles:true}));"
+                     + "target.dispatchEvent(new Event('change',{bubbles:true}));"
+                     + "return {selected:chosen.text||chosen.value};}"
+                     + "var sels=document.querySelectorAll('select');"
+                     + "for(var i=0;i<sels.length;i++){"
+                     + "var lb=(sels[i].getAttribute('aria-label')||sels[i].name||sels[i].id||'').toLowerCase();"
+                     + "if(!q||(lb&&lb.indexOf(q)>=0)){target=sels[i];break;}}"
+                     + "if(target&&target.tagName==='SELECT'){"
+                     + "var chosen2=null;"
+                     + "for(var j2=0;j2<target.options.length;j2++){"
+                     + "var o2=target.options[j2],txt2=(o2.text||'').toLowerCase(),val2=(o2.value||'').toLowerCase();"
+                     + "if(txt2.indexOf(opt)>=0||val2.indexOf(opt)>=0){chosen2=o2;break;}}"
+                     + "if(chosen2){target.scrollIntoView({block:'center'});hl(target);target.value=chosen2.value;chosen2.selected=true;"
+                     + "target.dispatchEvent(new Event('input',{bubbles:true}));target.dispatchEvent(new Event('change',{bubbles:true}));"
+                     + "return {selected:chosen2.text||chosen2.value};}}"
+                     + "if(target&&((target.getAttribute('role')||'')==='combobox'||target.tagName==='BUTTON')){target.scrollIntoView({block:'center'});hl(target);target.click();}"
+                     + "var needle=opt||q;"
+                     + "var custom=document.querySelectorAll('[role=\"option\"],[role=\"menuitem\"],[role=\"menuitemradio\"],[role=\"checkbox\"],[role=\"radio\"],input[type=\"checkbox\"],input[type=\"radio\"],label');"
+                     + "for(var k=0;k<custom.length;k++){"
+                     + "var c=custom[k],r=c.getBoundingClientRect();if(!r||r.width<2||r.height<2)continue;"
+                     + "var lbl=(c.getAttribute('aria-label')||c.innerText||c.value||c.title||'').replace(/\\s+/g,' ').trim();"
+                     + "if(lbl&&lbl.toLowerCase().indexOf(needle)>=0){c.scrollIntoView({block:'center'});hl(c);c.click();return {selected:lbl.slice(0,60)};}}"
+                     + "return {error:'Não encontrei essa opção ou filtro na página.'};})()"
+            tab.view.runJavaScript(js, function(res) {
+                if (!res || res.error) {
+                    root.kepler.replyBrowserRequest(reqId, res || { error: "Falha ao selecionar opção." })
+                    return
+                }
+                waitForKeplerTabReady(2400, 450, () => {
+                    const safeAfter = checkKeplerTabSafe(root.currentTab)
+                    if (!safeAfter.ok) {
+                        root.kepler.replyBrowserRequest(reqId, { error: safeAfter.reason })
+                        return
+                    }
+                    extractActivePageContext((ctx) => {
+                        const out = ctx && typeof ctx === "object" ? ctx : ({})
+                        out.selected = res.selected || ""
+                        root.kepler.replyBrowserRequest(reqId, out)
+                    }, true)
+                })
+            })
+            return
+        }
+        if (kind === "list_tabs") {
+            const list = []
+            for (let i = 0; i < tabs.count; i++) {
+                const t = tabAt(i)
+                if (!t) continue
+                list.push({
+                    index: i + 1,
+                    title: t.isBlank ? "Nova aba" : (t.pageTitle || T.displayUrl(t.pageUrl)),
+                    url: t.isBlank ? "" : t.pageUrl,
+                    active: i === root.currentIndex,
+                    incognito: !!tabs.get(i).incognito
+                })
+            }
+            root.kepler.replyBrowserRequest(reqId, { tabs: list })
+            return
+        }
+        if (kind === "capture_screen") {
+            const tab = root.currentTab
+            const target = tab ? (tab.isBlank ? tab : (tab.view || tab)) : root.mainPage
+            if (!target) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Nenhuma janela aberta para capturar." })
+                return
+            }
+            const outPath = root.kepler.makeScreenCapturePath()
+            const ok = target.grabToImage((result) => {
+                if (result && result.saveToFile(outPath)) {
+                    root.kepler.replyBrowserRequest(reqId, {
+                        path: outPath,
+                        url: (tab && !tab.isBlank) ? tab.pageUrl : "",
+                        title: tab ? (tab.isBlank ? "Nova aba" : tab.pageTitle) : "Konstela"
+                    })
+                } else {
+                    root.kepler.replyBrowserRequest(reqId, { error: "Falha ao capturar a imagem da janela." })
+                }
+            })
+            if (!ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Não foi possível iniciar a captura da janela." })
+            }
+            return
+        }
+        root.kepler.replyBrowserRequest(reqId, { error: "Pedido desconhecido: " + kind })
+    }
+
+    function handleKeplerBrowserAction(act) {
+        if (!act) return
+        const kind = act.action || ""
+        if (kind === "navigate" || kind === "search" || kind === "scroll" || kind === "tab") {
+            root.setKeplerAutonomousActive(false)
+        }
+        if (kind === "copy_text") {
+            if (root.store) root.store.copyText(String(act.text || ""))
+            return
+        }
+        if (kind === "focus") {
+            root.show()
+            root.raise()
+            root.requestActivate()
+            if (act.hide_panel === true) {
+                root.keplerVisible = false
+            }
+            return
+        }
+        if (kind === "navigate") {
+            const url = String(act.url || "")
+            if (!url) return
+            const sec = checkKeplerTargetSecurity(url)
+            if (!sec.ok) {
+                root.showPassiveNotification(sec.reason, "short")
+                return
+            }
+            if (act.newTab !== false) root.openKeplerTab(url, !!act.private)
+            else root.navigate(url, false)
+            return
+        }
+        if (kind === "search") {
+            const q = String(act.query || "").trim()
+            if (!q || !root.store) return
+            const eng = String(act.engine || "").trim()
+            const targetUrl = root.store.resolveSearchUrl(q, eng)
+            const sec = checkKeplerTargetSecurity(targetUrl)
+            if (!sec.ok) {
+                root.showPassiveNotification(sec.reason, "short")
+                return
+            }
+            if (act.newTab !== false) root.openKeplerTab(targetUrl, false)
+            else root.navigate(targetUrl, false)
+            return
+        }
+        if (kind === "scroll") {
+            const dir = String(act.direction || "down")
+            if (!root.currentView || !root.currentTab || root.currentTab.isBlank) return
+            const js = dir === "top" ? "window.scrollTo({top:0,behavior:'smooth'})"
+                     : dir === "bottom" ? "window.scrollTo({top:document.body.scrollHeight,behavior:'smooth'})"
+                     : dir === "up" ? "window.scrollBy({top:-Math.round(window.innerHeight*0.75),behavior:'smooth'})"
+                     : "window.scrollBy({top:Math.round(window.innerHeight*0.75),behavior:'smooth'})"
+            root.currentView.runJavaScript(js)
+            return
+        }
+        if (kind === "tab") {
+            const op = String(act.op || "")
+            if (op === "new") root.newTab("")
+            else if (op === "close_others") {
+                root.closeKeplerResearchTabs()
+            } else if (op === "close") {
+                if (act.query) {
+                    const needle = String(act.query).toLowerCase()
+                    for (let i = tabs.count - 1; i >= 0; i--) {
+                        const t = tabAt(i)
+                        if (t && ((t.pageTitle || "").toLowerCase().indexOf(needle) >= 0 || (t.pageUrl || "").toLowerCase().indexOf(needle) >= 0)) {
+                            root.closeTab(i)
+                            break
+                        }
+                    }
+                } else {
+                    const idx = act.index !== undefined ? Number(act.index) - 1 : root.currentIndex
+                    if (idx >= 0 && idx < tabs.count) root.closeTab(idx)
+                }
+            } else if (op === "next" && tabs.count > 0) root.currentIndex = (root.currentIndex + 1) % tabs.count
+            else if (op === "prev" && tabs.count > 0) root.currentIndex = (root.currentIndex - 1 + tabs.count) % tabs.count
+            else if (op === "reload" && root.currentView) root.currentView.reload()
+            else if (op === "back" && root.currentView && root.currentView.canGoBack) root.currentView.goBack()
+            else if (op === "forward" && root.currentView && root.currentView.canGoForward) root.currentView.goForward()
+            else if (op === "stop" && root.currentView) root.currentView.stop()
+            else if (op === "bookmark" && root.currentTab && !root.currentTab.isBlank) starButton.clicked()
+            else if (op === "fullscreen") root.toggleFullScreen()
+            else if (op === "zoom_in") root.zoomIn()
+            else if (op === "zoom_out") root.zoomOut()
+            else if (op === "zoom_reset") root.zoomReset()
+            else if (op === "find") {
+                root.findVisible = true
+                findField.text = String(act.query || "")
+                if (root.currentView && findField.text !== "") root.currentView.findText(findField.text)
+            } else if (op === "switch") {
+                if (act.index !== undefined) {
+                    const idx = Number(act.index) - 1
+                    if (idx >= 0 && idx < tabs.count) root.currentIndex = idx
+                } else if (act.query) {
+                    const needle = String(act.query).toLowerCase()
+                    for (let i = 0; i < tabs.count; i++) {
+                        const t = tabAt(i)
+                        if (t && ((t.pageTitle || "").toLowerCase().indexOf(needle) >= 0 || (t.pageUrl || "").toLowerCase().indexOf(needle) >= 0)) {
+                            root.currentIndex = i
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
     // Tamanhos e tempos dos downloads (também usados pelo painel lateral)
     function formatBytes(n) {
         if (n < 0) return "?"
@@ -1461,7 +2176,55 @@ Kirigami.ApplicationWindow {
         resources: root.resources
         compactor: root.compactor
         sync: root.sync
+        kepler: root.kepler
         appInfo: root.appInfo
+    }
+    Connections {
+        target: root.kepler
+        function onBrowserActionRequested(act) { root.handleKeplerBrowserAction(act) }
+        function onBrowserRequestReceived(reqId, kind, payload) { root.handleKeplerBrowserRequest(reqId, kind, payload) }
+        function onStateChanged() {
+            if (root.kepler && !root.kepler.busy && root.keplerAutonomous) {
+                root.keplerAutonomous = false
+                const summary = root.kepler.lastAssistantSummary || "Pesquisa concluída."
+                const wasYoutube = root._keplerWasYoutubePlay
+                const autoHidden = root._keplerAutoHiddenPanel
+                root._keplerWasYoutubePlay = false
+                root._keplerAutoHiddenPanel = false
+                // Reabre o painel com os melhores resultados quando ele foi ocultado para pesquisa/comparação
+                if (autoHidden && !wasYoutube) {
+                    root.keplerVisible = true
+                    root.keplerDoneUnread = false
+                } else if (!root.keplerVisible) {
+                    root.keplerDoneUnread = true
+                }
+                root.showPassiveNotification(
+                    wasYoutube ? "Reproduzindo no YouTube" : ("Kepler concluiu: " + summary),
+                    "long",
+                    root.keplerVisible ? "" : "Ver resultados",
+                    () => {
+                        root.keplerVisible = true
+                        if (keplerLoader) keplerLoader.active = true
+                    }
+                )
+                root.kepler.notifyCompletion(
+                    wasYoutube ? "Kepler · YouTube" : "Kepler concluiu a pesquisa",
+                    summary
+                )
+            }
+        }
+    }
+    Connections {
+        target: root.store
+        function onPrefsChanged() {
+            if (root.store && !root.store.keplerEnabled) {
+                root.keplerVisible = false
+                root.keplerAutonomous = false
+                root.keplerDoneUnread = false
+                root._keplerAutoHiddenPanel = false
+                if (keplerLoader) keplerLoader.active = false
+            }
+        }
     }
     Connections {
         target: root.sync
@@ -1642,6 +2405,8 @@ Kirigami.ApplicationWindow {
     Shortcut { sequence: "F11"; onActivated: root.toggleFullScreen() }
     // Ctrl+B fica para o site (negrito em editores web, como no Chrome); favoritos em Ctrl+Shift+O.
     Shortcut { sequence: "Ctrl+Shift+O"; onActivated: root.showSidebar("bookmarks") }
+    Shortcut { sequence: "Ctrl+Shift+K"; enabled: !!(root.store && root.store.keplerEnabled); onActivated: root.toggleKepler() }
+    Shortcut { sequence: "Ctrl+Shift+M"; enabled: !!(root.store && root.store.keplerEnabled); onActivated: root.toggleKeplerVoice() }
     Shortcut { sequence: "Ctrl+H"; onActivated: root.showSidebar("history") }
     Shortcut { sequences: ["Ctrl+J", "Ctrl+Shift+Y"]; onActivated: root.showSidebar("downloads") }
     Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.showSidebar("passwords") }
@@ -2089,6 +2854,51 @@ Kirigami.ApplicationWindow {
                         onOpenRequested: root.showSidebar("downloads")   // alterna: reabrir fecha
                     }
                     NavButton {
+                        id: keplerButton
+                        visible: !!(root.store && root.store.keplerEnabled)
+                        icon.source: Qt.resolvedUrl(root.keplerAutonomous ? "../icons/kepler-active.svg" : "../icons/kepler.svg")
+                        icon.color: root.keplerAutonomous ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                        checkable: true
+                        checked: root.keplerVisible || root.keplerAutonomous
+                        tip: root.keplerAutonomous
+                             ? "Kepler operando autonomamente na página · Clique para abrir o painel (Ctrl+Shift+K)"
+                             : root.keplerDoneUnread
+                               ? "Kepler concluiu a tarefa · Clique para ver a resposta (Ctrl+Shift+K)"
+                               : "Assistente Kepler (Ctrl+Shift+K)"
+                        onClicked: root.toggleKepler()
+
+                        Rectangle {
+                            id: keplerActiveRing
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            radius: Kirigami.Units.cornerRadius
+                            visible: root.keplerAutonomous
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Kirigami.Theme.highlightColor
+                            property real ringOp: 0.9
+                            opacity: ringOp
+                            SequentialAnimation on ringOp {
+                                running: keplerActiveRing.visible
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 0.35; to: 1.0; duration: 700; easing.type: Easing.InOutSine }
+                                NumberAnimation { from: 1.0; to: 0.35; duration: 700; easing.type: Easing.InOutSine }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.topMargin: 4
+                            anchors.rightMargin: 4
+                            visible: root.keplerAutonomous || root.keplerDoneUnread
+                            color: root.keplerAutonomous ? Kirigami.Theme.highlightColor : Kirigami.Theme.positiveTextColor
+                        }
+                    }
+                    NavButton {
                         id: menuButton
                         icon.name: "application-menu"
                         down: mainMenu.visible || pressed
@@ -2223,6 +3033,14 @@ Kirigami.ApplicationWindow {
                             HintMenuItem { hint: "F11"; text: root.inFullScreen ? "Sair da tela cheia" : "Tela cheia"; icon.name: root.inFullScreen ? "view-restore" : "view-fullscreen"; onTriggered: root.toggleFullScreen() }
                             QQC2.MenuSeparator {}
                             HintMenuItem { hint: "Ctrl+Shift+O"; text: "Painel lateral"; icon.name: "sidebar-expand-left"; onTriggered: root.showSidebar("bookmarks") }
+                            HintMenuItem {
+                                hint: "Ctrl+Shift+K"
+                                text: "Assistente Kepler"
+                                icon.source: Qt.resolvedUrl("../icons/kepler.svg")
+                                visible: !!(root.store && root.store.keplerEnabled)
+                                height: visible ? implicitHeight : 0
+                                onTriggered: root.toggleKepler()
+                            }
                             HintMenuItem { hint: "F12"; text: "Ferramentas do desenvolvedor"; icon.name: "tools"; onTriggered: devPanel.toggle(root.currentTab) }
                             HintMenuItem { hint: "Ctrl+S"; text: "Salvar página como…"; icon.name: "document-save-as"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentView.triggerWebAction(WebEngineView.SavePage) }
                             HintMenuItem { hint: "Ctrl+P"; text: "Imprimir…"; icon.name: "document-print"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.printPage(root.currentTab) }
@@ -2857,6 +3675,34 @@ Kirigami.ApplicationWindow {
                             }
                         }
                     }
+
+                    // Borda envolvendo a página enquanto o Kepler opera autonomamente na tela
+                    Rectangle {
+                        id: keplerAutoBorder
+                        anchors.fill: parent
+                        z: 25
+                        visible: root.keplerAutonomous
+                        color: "transparent"
+                        radius: 2
+                        border.width: 3
+                        border.color: Kirigami.Theme.highlightColor
+                        property real pulseOpacity: 0.9
+                        opacity: pulseOpacity
+                        SequentialAnimation on pulseOpacity {
+                            running: keplerAutoBorder.visible
+                            loops: Animation.Infinite
+                            NumberAnimation { from: 0.50; to: 1.0; duration: 750; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: 1.0; to: 0.50; duration: 750; easing.type: Easing.InOutSine }
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 3
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.35)
+                        }
+                    }
                 }
 
                 DevToolsPanel {
@@ -2867,6 +3713,60 @@ Kirigami.ApplicationWindow {
                     QQC2.SplitView.minimumHeight: Kirigami.Units.gridUnit * 6
                     QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 16
                 }
+                }
+
+                // Borda arrastável para ajustar a largura do painel do Kepler
+                Rectangle {
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    visible: keplerHolder.visible
+                    color: Qt.alpha(Kirigami.Theme.textColor, keplerResize.containsMouse || keplerResize.pressed ? 0.35 : 0.15)
+                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    MouseArea {
+                        id: keplerResize
+                        anchors.fill: parent
+                        anchors.leftMargin: -4
+                        anchors.rightMargin: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        onPositionChanged: (mouse) => {
+                            if (!pressed) return
+                            const p = mapToItem(keplerHolder.parent, mouse.x, 0)
+                            const maxW = Math.max(Kirigami.Units.gridUnit * 18, keplerHolder.parent.width * 0.55)
+                            root.keplerWidth = Math.max(Kirigami.Units.gridUnit * 16, Math.min(maxW, keplerHolder.parent.width - p.x))
+                        }
+                    }
+                }
+
+                // Painel lateral direito do Kepler (opcional e carregado sob demanda)
+                Item {
+                    id: keplerHolder
+                    readonly property bool shown: !!(root.store && root.store.keplerEnabled) && root.keplerVisible && !root.inFullScreen
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: shown ? root.keplerWidth : 0
+                    visible: Layout.preferredWidth > 0
+                    clip: true
+                    Behavior on Layout.preferredWidth {
+                        enabled: !keplerResize.pressed
+                        NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                    }
+
+                    Loader {
+                        id: keplerLoader
+                        active: false
+                        anchors.fill: parent
+                        sourceComponent: Component {
+                            KeplerPanel {
+                                shown: keplerHolder.shown
+                                kepler: root.kepler
+                                store: root.store
+                                currentTab: root.currentTab
+                                onOpenUrl: (url, newTab) => root.navigate(url, newTab)
+                                onCloseRequested: root.keplerVisible = false
+                                onRequestPageContext: (cb) => root.extractActivePageContext(cb)
+                            }
+                        }
+                    }
                 }
             }
 
