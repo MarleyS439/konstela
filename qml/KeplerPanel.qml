@@ -203,7 +203,8 @@ Rectangle {
                 spacing: Kirigami.Units.smallSpacing
 
                 Kirigami.Icon {
-                    source: "dialog-messages"
+                    source: Qt.resolvedUrl(panel.kepler && panel.kepler.busy ? "../icons/kepler-active.svg" : "../icons/kepler.svg")
+                    color: panel.kepler && panel.kepler.busy ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                     implicitWidth: Kirigami.Units.iconSizes.smallMedium
                     implicitHeight: implicitWidth
                 }

@@ -237,6 +237,15 @@ Kirigami.ApplicationWindow {
     property real sidebarWidth: Kirigami.Units.gridUnit * 20
     property bool keplerVisible: false
     property real keplerWidth: Kirigami.Units.gridUnit * 22
+    property bool keplerAutonomous: false
+    property bool _keplerAutoHiddenPanel: false
+    property bool keplerDoneUnread: false
+    onKeplerVisibleChanged: {
+        if (keplerVisible) {
+            keplerDoneUnread = false
+            _keplerAutoHiddenPanel = false
+        }
+    }
     // Largura da lista de abas verticais (quando ligada em Ajustes)
     property real verticalTabsWidth: Kirigami.Units.gridUnit * 15
 
@@ -1028,10 +1037,23 @@ Kirigami.ApplicationWindow {
         sidebarVisible = true
     }
 
+    function setKeplerAutonomousActive() {
+        if (!root.store || !root.store.keplerEnabled || !root.kepler || !root.kepler.busy) return
+        if (!root.keplerAutonomous) {
+            root.keplerAutonomous = true
+            if (root.keplerVisible) {
+                root._keplerAutoHiddenPanel = true
+                root.keplerVisible = false
+            }
+        }
+    }
+
     function toggleKepler() {
         if (!root.store || !root.store.keplerEnabled) return
         keplerVisible = !keplerVisible
         if (keplerVisible) {
+            keplerDoneUnread = false
+            _keplerAutoHiddenPanel = false
             if (keplerLoader) keplerLoader.active = true
             if (root.kepler) root.kepler.ensureStarted()
         }
@@ -1235,6 +1257,11 @@ Kirigami.ApplicationWindow {
 
     function handleKeplerBrowserRequest(reqId, kind, payload) {
         if (!root.kepler) return
+        if (kind === "search_tab" || kind === "play_youtube" || kind === "inspect_page"
+                || kind === "click_element" || kind === "fill_element" || kind === "select_option"
+                || (kind === "get_page" && !!(payload && payload.waitForLoad))) {
+            root.setKeplerAutonomousActive()
+        }
         if (kind === "check_url") {
             const sec = checkKeplerTargetSecurity(payload && payload.url)
             root.kepler.replyBrowserRequest(reqId, { blocked: !sec.ok, reason: sec.reason })
@@ -1583,6 +1610,9 @@ Kirigami.ApplicationWindow {
     function handleKeplerBrowserAction(act) {
         if (!act) return
         const kind = act.action || ""
+        if (kind === "navigate" || kind === "search" || kind === "scroll" || kind === "tab") {
+            root.setKeplerAutonomousActive()
+        }
         if (kind === "copy_text") {
             if (root.store) root.store.copyText(String(act.text || ""))
             return
@@ -2105,12 +2135,22 @@ Kirigami.ApplicationWindow {
         target: root.kepler
         function onBrowserActionRequested(act) { root.handleKeplerBrowserAction(act) }
         function onBrowserRequestReceived(reqId, kind, payload) { root.handleKeplerBrowserRequest(reqId, kind, payload) }
+        function onStateChanged() {
+            if (root.kepler && !root.kepler.busy && root.keplerAutonomous) {
+                root.keplerAutonomous = false
+                if (!root.keplerVisible) root.keplerDoneUnread = true
+                root._keplerAutoHiddenPanel = false
+            }
+        }
     }
     Connections {
         target: root.store
         function onPrefsChanged() {
             if (root.store && !root.store.keplerEnabled) {
                 root.keplerVisible = false
+                root.keplerAutonomous = false
+                root.keplerDoneUnread = false
+                root._keplerAutoHiddenPanel = false
                 if (keplerLoader) keplerLoader.active = false
             }
         }
@@ -2745,11 +2785,47 @@ Kirigami.ApplicationWindow {
                     NavButton {
                         id: keplerButton
                         visible: !!(root.store && root.store.keplerEnabled)
-                        icon.name: "dialog-messages"
+                        icon.source: Qt.resolvedUrl(root.keplerAutonomous ? "../icons/kepler-active.svg" : "../icons/kepler.svg")
+                        icon.color: root.keplerAutonomous ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                         checkable: true
-                        checked: root.keplerVisible
-                        tip: "Assistente Kepler (Ctrl+Shift+K)"
+                        checked: root.keplerVisible || root.keplerAutonomous
+                        tip: root.keplerAutonomous
+                             ? "Kepler operando autonomamente na página · Clique para abrir o painel (Ctrl+Shift+K)"
+                             : root.keplerDoneUnread
+                               ? "Kepler concluiu a tarefa · Clique para ver a resposta (Ctrl+Shift+K)"
+                               : "Assistente Kepler (Ctrl+Shift+K)"
                         onClicked: root.toggleKepler()
+
+                        Rectangle {
+                            id: keplerActiveRing
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            radius: Kirigami.Units.cornerRadius
+                            visible: root.keplerAutonomous
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Kirigami.Theme.highlightColor
+                            property real ringOp: 0.9
+                            opacity: ringOp
+                            SequentialAnimation on ringOp {
+                                running: keplerActiveRing.visible
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 0.35; to: 1.0; duration: 700; easing.type: Easing.InOutSine }
+                                NumberAnimation { from: 1.0; to: 0.35; duration: 700; easing.type: Easing.InOutSine }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.topMargin: 4
+                            anchors.rightMargin: 4
+                            visible: root.keplerAutonomous || root.keplerDoneUnread
+                            color: root.keplerAutonomous ? Kirigami.Theme.highlightColor : Kirigami.Theme.positiveTextColor
+                        }
                     }
                     NavButton {
                         id: menuButton
@@ -2889,7 +2965,7 @@ Kirigami.ApplicationWindow {
                             HintMenuItem {
                                 hint: "Ctrl+Shift+K"
                                 text: "Assistente Kepler"
-                                icon.name: "dialog-messages"
+                                icon.source: Qt.resolvedUrl("../icons/kepler.svg")
                                 visible: !!(root.store && root.store.keplerEnabled)
                                 height: visible ? implicitHeight : 0
                                 onTriggered: root.toggleKepler()
@@ -3526,6 +3602,34 @@ Kirigami.ApplicationWindow {
                                     onClicked: root.closeSplit()
                                 }
                             }
+                        }
+                    }
+
+                    // Borda envolvendo a página enquanto o Kepler opera autonomamente na tela
+                    Rectangle {
+                        id: keplerAutoBorder
+                        anchors.fill: parent
+                        z: 25
+                        visible: root.keplerAutonomous
+                        color: "transparent"
+                        radius: 2
+                        border.width: 3
+                        border.color: Kirigami.Theme.highlightColor
+                        property real pulseOpacity: 0.9
+                        opacity: pulseOpacity
+                        SequentialAnimation on pulseOpacity {
+                            running: keplerAutoBorder.visible
+                            loops: Animation.Infinite
+                            NumberAnimation { from: 0.50; to: 1.0; duration: 750; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: 1.0; to: 0.50; duration: 750; easing.type: Easing.InOutSine }
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 3
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.35)
                         }
                     }
                 }
