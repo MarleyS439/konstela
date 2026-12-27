@@ -875,7 +875,7 @@ Rectangle {
                     visible: voiceStatusBox.isWaveMode
                     spacing: 3
                     Layout.alignment: Qt.AlignVCenter
-                    height: 22
+                    Layout.preferredHeight: 22
                     Repeater {
                         model: 12
                         delegate: Rectangle {
@@ -903,7 +903,7 @@ Rectangle {
                     visible: !voiceStatusBox.isWaveMode && voiceStatusBox.visible
                     spacing: 4
                     Layout.alignment: Qt.AlignVCenter
-                    height: 18
+                    Layout.preferredHeight: 18
                     Repeater {
                         model: 4
                         delegate: Item {
