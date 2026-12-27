@@ -910,14 +910,14 @@ Rectangle {
             }
         }
 
-        // Indicador de voz e processamento no estilo Google (onda ao vivo / pontos pulsantes)
+        // Indicador de voz e processamento com as cores do tema do sistema
         Rectangle {
             id: voiceStatusBox
             readonly property bool isListening: !!(panel.kepler && panel.kepler.listening)
             readonly property bool isVoiceHearing: !!(panel.kepler && panel.kepler.statusSpeaking)
             readonly property bool isSpeakingReply: !!(panel.kepler && panel.kepler.speakingReply)
             readonly property bool isWaveMode: isListening || isSpeakingReply
-            readonly property var googleColors: ["#4285F4", "#EA4335", "#FBBC05", "#34A853"]
+            readonly property color accentColor: isSpeakingReply ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.highlightColor
             visible: !!(panel.kepler && (isListening || isSpeakingReply || panel.kepler.statusLabel !== ""))
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
@@ -926,19 +926,15 @@ Rectangle {
             Layout.bottomMargin: Kirigami.Units.smallSpacing
             implicitHeight: statusRow.implicitHeight + Kirigami.Units.smallSpacing * 2
             radius: Kirigami.Units.cornerRadius * 2.5
-            color: isListening && isVoiceHearing
-                   ? Qt.alpha("#4285F4", 0.14)
-                   : isSpeakingReply
-                     ? Qt.alpha("#34A853", 0.12)
-                     : isListening
-                       ? Qt.alpha(Kirigami.Theme.highlightColor, 0.10)
-                       : Qt.alpha(Kirigami.Theme.textColor, 0.05)
+            color: (isListening && isVoiceHearing) || isSpeakingReply
+                   ? Qt.alpha(accentColor, 0.14)
+                   : isListening
+                     ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08)
+                     : Qt.alpha(Kirigami.Theme.textColor, 0.05)
             border.width: isWaveMode ? 1 : 0
-            border.color: isListening && isVoiceHearing
-                          ? Qt.alpha("#4285F4", 0.45)
-                          : isSpeakingReply
-                            ? Qt.alpha("#34A853", 0.4)
-                            : Qt.alpha(Kirigami.Theme.highlightColor, 0.3)
+            border.color: (isListening && isVoiceHearing) || isSpeakingReply
+                          ? Qt.alpha(accentColor, 0.45)
+                          : Qt.alpha(Kirigami.Theme.highlightColor, 0.28)
 
             RowLayout {
                 id: statusRow
@@ -949,7 +945,7 @@ Rectangle {
                 anchors.bottomMargin: Kirigami.Units.smallSpacing
                 spacing: Kirigami.Units.smallSpacing
 
-                // Equalizador reativo Google durante escuta/fala
+                // Equalizador reativo durante escuta/fala
                 Row {
                     visible: voiceStatusBox.isWaveMode
                     spacing: 3
@@ -966,8 +962,8 @@ Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 3
                             radius: 1.5
-                            color: voiceStatusBox.googleColors[index % 4]
-                            opacity: voiceStatusBox.isVoiceHearing ? 0.95 : 0.55
+                            color: voiceStatusBox.accentColor
+                            opacity: voiceStatusBox.isVoiceHearing ? (0.45 + 0.55 * (index / 11)) : 0.45
                             height: voiceStatusBox.isVoiceHearing
                                     ? Math.max(5, Math.min(22, 5 + amp * 2.4))
                                     : 6
@@ -976,7 +972,7 @@ Rectangle {
                     }
                 }
 
-                // 4 pontos animados ao parar de falar / transcrever / pensar
+                // Pontos animados na cor do sistema ao parar de falar / transcrever / pensar
                 Row {
                     id: dotsRow
                     visible: !voiceStatusBox.isWaveMode && voiceStatusBox.visible
@@ -995,7 +991,8 @@ Rectangle {
                                 height: 7
                                 radius: 3.5
                                 y: 5 + offset
-                                color: voiceStatusBox.googleColors[index % 4]
+                                color: Kirigami.Theme.highlightColor
+                                opacity: 0.55 + 0.15 * index
                                 SequentialAnimation on offset {
                                     running: dotsRow.visible
                                     loops: Animation.Infinite
