@@ -1,0 +1,551 @@
+// © 2026 MarleyS439. Todos os direitos reservados.
+// SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+// Painel lateral direito do assistente Kepler (carregado sob demanda quando ativado).
+Rectangle {
+    id: panel
+
+    property var kepler: null
+    property var currentTab: null
+    property bool shown: false
+    property bool includePageContext: true
+
+    signal openUrl(string url, bool newTab)
+    signal closeRequested()
+    signal requestPageContext(var callback)
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+
+    function dispatchMessage(text) {
+        const clean = (text || "").trim()
+        if (!clean || !panel.kepler) return
+        if (panel.includePageContext && panel.currentTab && !panel.currentTab.isBlank) {
+            panel.requestPageContext((ctx) => {
+                panel.kepler.sendMessage(clean, ctx || ({}))
+            })
+        } else {
+            panel.kepler.sendMessage(clean, ({}))
+        }
+    }
+
+    function sendPrompt() {
+        const txt = inputField.text.trim()
+        if (!txt) return
+        inputField.text = ""
+        dispatchMessage(txt)
+    }
+
+    function summarizeCurrentPage() {
+        if (!panel.kepler || !panel.currentTab || panel.currentTab.isBlank) return
+        panel.requestPageContext((ctx) => {
+            panel.kepler.sendMessage("Resuma esta página de forma clara e objetiva.", ctx || ({}))
+        })
+    }
+
+    function readCurrentScreen() {
+        if (!panel.kepler || !panel.currentTab) return
+        panel.kepler.sendMessage("Leia e interprete o que está na tela da aba atual agora.", ({}))
+    }
+
+    function toggleVoice() {
+        if (!panel.kepler) return
+        if (panel.includePageContext && panel.currentTab && !panel.currentTab.isBlank) {
+            panel.requestPageContext((ctx) => {
+                panel.kepler.toggleListen(ctx || ({}))
+            })
+        } else {
+            panel.kepler.toggleListen(({}))
+        }
+    }
+
+    Connections {
+        target: panel.kepler
+        function onScrollToEnd() {
+            Qt.callLater(() => {
+                if (msgList.count > 0) msgList.positionViewAtEnd()
+            })
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Cabeçalho compacto
+        QQC2.ToolBar {
+            Layout.fillWidth: true
+            Kirigami.Theme.colorSet: Kirigami.Theme.Window
+            Kirigami.Theme.inherit: false
+            topPadding: Kirigami.Units.smallSpacing
+            bottomPadding: Kirigami.Units.smallSpacing
+
+            RowLayout {
+                anchors.fill: parent
+                spacing: Kirigami.Units.smallSpacing
+
+                Kirigami.Icon {
+                    source: "dialog-messages"
+                    implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                    implicitHeight: implicitWidth
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: "Kepler"
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: !panel.kepler ? ""
+                              : !panel.kepler.running ? "Em espera (baixo consumo)"
+                              : panel.kepler.busy ? (panel.kepler.statusLabel || "Processando…")
+                              : (panel.kepler.modelName || "Pronto")
+                        opacity: 0.65
+                        font: Kirigami.Theme.smallFont
+                        elide: Text.ElideRight
+                    }
+                }
+
+                // Modo de voz / texto
+                QQC2.ToolButton {
+                    icon.name: panel.kepler && panel.kepler.mode === "texto" ? "audio-volume-muted" : "audio-volume-high"
+                    checkable: true
+                    checked: !!(panel.kepler && panel.kepler.mode !== "texto")
+                    enabled: !!(panel.kepler && panel.kepler.running)
+                    onClicked: {
+                        if (!panel.kepler) return
+                        panel.kepler.setMode(panel.kepler.mode === "texto" ? "hibrido" : "texto")
+                    }
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: panel.kepler && panel.kepler.mode !== "texto"
+                                       ? "Resposta falada ligada (clique para silenciar)"
+                                       : "Ativar resposta falada (modo híbrido)"
+                }
+
+                // Menu de economia de memória / conversa
+                QQC2.ToolButton {
+                    id: moreBtn
+                    icon.name: "application-menu"
+                    onClicked: moreMenu.visible ? moreMenu.close() : moreMenu.open()
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: "Opções do Kepler"
+
+                    QQC2.Menu {
+                        id: moreMenu
+                        y: moreBtn.height
+                        x: moreBtn.width - width
+                        QQC2.MenuItem {
+                            text: "Limpar conversa"
+                            icon.name: "edit-clear-all"
+                            onTriggered: if (panel.kepler) panel.kepler.clearConversation()
+                        }
+                        QQC2.MenuItem {
+                            text: "Descarregar modelo da memória"
+                            icon.name: "system-suspend"
+                            enabled: !!(panel.kepler && panel.kepler.running && !panel.kepler.busy)
+                            onTriggered: if (panel.kepler) panel.kepler.unloadModel()
+                        }
+                        QQC2.MenuItem {
+                            text: "Desligar motor do Kepler"
+                            icon.name: "process-stop"
+                            enabled: !!(panel.kepler && panel.kepler.running)
+                            onTriggered: if (panel.kepler) panel.kepler.stop()
+                        }
+                    }
+                }
+
+                QQC2.ToolButton {
+                    icon.name: "window-close"
+                    onClicked: panel.closeRequested()
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: "Fechar painel (Ctrl+Shift+K)"
+                }
+            }
+        }
+
+        // Ações rápidas da página atual
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: quickFlow.implicitHeight + Kirigami.Units.smallSpacing * 2
+            color: Qt.alpha(Kirigami.Theme.textColor, 0.03)
+
+            Flow {
+                id: quickFlow
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.smallSpacing
+
+                QQC2.Button {
+                    text: "Resumir página"
+                    icon.name: "document-edit"
+                    flat: false
+                    enabled: !!(panel.currentTab && !panel.currentTab.isBlank && panel.kepler && !panel.kepler.busy)
+                    onClicked: panel.summarizeCurrentPage()
+                }
+                QQC2.Button {
+                    text: "Ler tela"
+                    icon.name: "view-preview"
+                    flat: false
+                    enabled: !!(panel.currentTab && panel.kepler && !panel.kepler.busy)
+                    onClicked: panel.readCurrentScreen()
+                }
+                QQC2.Button {
+                    text: "Página atual"
+                    icon.name: "globe"
+                    checkable: true
+                    checked: panel.includePageContext
+                    onToggled: panel.includePageContext = checked
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: "Enviar contexto da aba ativa junto às perguntas"
+                }
+            }
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+
+        // Erro de conexão/instalação
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing
+            type: Kirigami.MessageType.Warning
+            visible: !!(panel.kepler && panel.kepler.errorText !== "")
+            text: panel.kepler ? panel.kepler.errorText : ""
+        }
+
+        // Lista de mensagens
+        ListView {
+            id: msgList
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            spacing: Kirigami.Units.smallSpacing
+            topMargin: Kirigami.Units.smallSpacing
+            bottomMargin: Kirigami.Units.smallSpacing
+            model: panel.kepler ? panel.kepler.messages : []
+
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar { policy: QQC2.ScrollBar.AsNeeded }
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 2
+                visible: msgList.count === 0
+                icon.name: "dialog-messages"
+                text: "Kepler pronto para ajudar"
+                explanation: "Use o texto ou o microfone para resumir páginas, ler a tela, pesquisar ou controlar abas por voz."
+            }
+
+            delegate: Item {
+                id: rowItem
+                required property var modelData
+                width: msgList.width
+                implicitHeight: rowCol.implicitHeight + Kirigami.Units.smallSpacing
+
+                ColumnLayout {
+                    id: rowCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Kirigami.Units.smallSpacing
+                    anchors.rightMargin: Kirigami.Units.smallSpacing
+                    spacing: 4
+
+                    // Mensagem do usuário
+                    Rectangle {
+                        visible: rowItem.modelData.kind === "user"
+                        Layout.alignment: Qt.AlignRight
+                        Layout.maximumWidth: rowCol.width * 0.88
+                        implicitWidth: Math.min(rowCol.width * 0.88, userText.implicitWidth + Kirigami.Units.largeSpacing * 1.5)
+                        implicitHeight: userText.implicitHeight + Kirigami.Units.smallSpacing * 2
+                        radius: Kirigami.Units.cornerRadius * 2
+                        color: Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
+                        border.width: 1
+                        border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.35)
+
+                        QQC2.Label {
+                            id: userText
+                            anchors.fill: parent
+                            anchors.margins: Kirigami.Units.smallSpacing
+                            text: rowItem.modelData.text || ""
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
+                    }
+
+                    // Resposta do assistente
+                    Rectangle {
+                        visible: rowItem.modelData.kind === "assistant"
+                        Layout.fillWidth: true
+                        implicitHeight: assistCol.implicitHeight + Kirigami.Units.smallSpacing * 2
+                        radius: Kirigami.Units.cornerRadius * 2
+                        color: Qt.alpha(Kirigami.Theme.textColor, 0.05)
+
+                        ColumnLayout {
+                            id: assistCol
+                            anchors.fill: parent
+                            anchors.margins: Kirigami.Units.smallSpacing
+                            spacing: 4
+
+                            QQC2.Label {
+                                visible: (rowItem.modelData.detail || "") !== ""
+                                Layout.fillWidth: true
+                                text: rowItem.modelData.detail || ""
+                                opacity: 0.6
+                                font: Kirigami.Theme.smallFont
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                            }
+
+                            TextEdit {
+                                Layout.fillWidth: true
+                                readOnly: true
+                                selectByMouse: true
+                                wrapMode: Text.Wrap
+                                color: Kirigami.Theme.textColor
+                                selectionColor: Kirigami.Theme.highlightColor
+                                selectedTextColor: Kirigami.Theme.highlightedTextColor
+                                text: rowItem.modelData.text || ""
+                                textFormat: TextEdit.PlainText
+                            }
+                        }
+                    }
+
+                    // Ferramenta executada
+                    Rectangle {
+                        visible: rowItem.modelData.kind === "tool"
+                        Layout.fillWidth: true
+                        implicitHeight: toolRow.implicitHeight + Kirigami.Units.smallSpacing
+                        radius: Kirigami.Units.cornerRadius
+                        color: Qt.alpha(rowItem.modelData.ok ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor, 0.08)
+
+                        RowLayout {
+                            id: toolRow
+                            anchors.fill: parent
+                            anchors.margins: Kirigami.Units.smallSpacing / 2
+                            spacing: Kirigami.Units.smallSpacing
+                            Kirigami.Icon {
+                                source: rowItem.modelData.ok ? "checkmark" : "dialog-error"
+                                implicitWidth: Kirigami.Units.iconSizes.small
+                                implicitHeight: implicitWidth
+                            }
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                text: rowItem.modelData.text + (rowItem.modelData.detail ? " · " + rowItem.modelData.detail : "")
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.85
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+                        }
+                    }
+
+                    // Cartões clicáveis de pesquisa interativa
+                    ColumnLayout {
+                        visible: rowItem.modelData.kind === "search"
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            text: "Resultados: " + (rowItem.modelData.text || "")
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.7
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                        }
+
+                        Repeater {
+                            model: rowItem.modelData.items || []
+                            delegate: QQC2.ItemDelegate {
+                                id: resItem
+                                required property var modelData
+                                Layout.fillWidth: true
+                                padding: Kirigami.Units.smallSpacing
+                                onClicked: if (resItem.modelData.url) panel.openUrl(resItem.modelData.url, true)
+                                background: Rectangle {
+                                    radius: Kirigami.Units.cornerRadius
+                                    color: resItem.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14) : Qt.alpha(Kirigami.Theme.textColor, 0.04)
+                                    border.width: 1
+                                    border.color: Qt.alpha(Kirigami.Theme.textColor, 0.12)
+                                }
+                                contentItem: ColumnLayout {
+                                    spacing: 2
+                                    QQC2.Label {
+                                        Layout.fillWidth: true
+                                        text: resItem.modelData.title || resItem.modelData.url || ""
+                                        font.weight: Font.DemiBold
+                                        color: Kirigami.Theme.linkColor
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                    }
+                                    QQC2.Label {
+                                        visible: (resItem.modelData.snippet || "") !== ""
+                                        Layout.fillWidth: true
+                                        text: resItem.modelData.snippet || ""
+                                        font: Kirigami.Theme.smallFont
+                                        opacity: 0.75
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 2
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Aviso
+                    QQC2.Label {
+                        visible: rowItem.modelData.kind === "notice"
+                        Layout.fillWidth: true
+                        text: rowItem.modelData.text || ""
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.75
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                    }
+                }
+            }
+        }
+
+        // Pedido de autorização interativa
+        Rectangle {
+            visible: !!(panel.kepler && panel.kepler.pendingAsk && panel.kepler.pendingAsk.id > 0)
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing
+            implicitHeight: askCol.implicitHeight + Kirigami.Units.smallSpacing * 2
+            radius: Kirigami.Units.cornerRadius * 2
+            color: Qt.alpha(Kirigami.Theme.neutralTextColor, 0.12)
+            border.width: 1
+            border.color: Qt.alpha(Kirigami.Theme.neutralTextColor, 0.4)
+
+            ColumnLayout {
+                id: askCol
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.smallSpacing
+                spacing: 6
+
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: panel.kepler && panel.kepler.pendingAsk ? (panel.kepler.pendingAsk.label || "") : ""
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                }
+                QQC2.Label {
+                    visible: text !== ""
+                    Layout.fillWidth: true
+                    text: panel.kepler && panel.kepler.pendingAsk ? (panel.kepler.pendingAsk.detail || "") : ""
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.8
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    QQC2.Button {
+                        text: "Negar"
+                        icon.name: "dialog-cancel"
+                        onClicked: panel.kepler.answerConfirm(panel.kepler.pendingAsk.id, false)
+                    }
+                    QQC2.Button {
+                        text: "Autorizar"
+                        icon.name: "dialog-ok-apply"
+                        highlighted: true
+                        onClicked: panel.kepler.answerConfirm(panel.kepler.pendingAsk.id, true)
+                    }
+                }
+            }
+        }
+
+        // Indicador de voz/status
+        Rectangle {
+            visible: !!(panel.kepler && (panel.kepler.listening || panel.kepler.statusLabel !== ""))
+            Layout.fillWidth: true
+            implicitHeight: statusRow.implicitHeight + Kirigami.Units.smallSpacing
+            color: panel.kepler && panel.kepler.listening
+                   ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14)
+                   : Qt.alpha(Kirigami.Theme.textColor, 0.04)
+
+            RowLayout {
+                id: statusRow
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.smallSpacing / 2
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.BusyIndicator {
+                    running: parent.visible
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: implicitWidth
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: panel.kepler && panel.kepler.listening
+                          ? "Ouvindo… clique no microfone para enviar"
+                          : (panel.kepler ? panel.kepler.statusLabel : "")
+                    font: Kirigami.Theme.smallFont
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                }
+            }
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+
+        // Barra de entrada (texto e comando de voz)
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+
+            QQC2.ScrollView {
+                Layout.fillWidth: true
+                Layout.maximumHeight: Kirigami.Units.gridUnit * 6
+                QQC2.TextArea {
+                    id: inputField
+                    placeholderText: "Pergunte ou dê um comando…"
+                    wrapMode: TextEdit.Wrap
+                    Keys.onReturnPressed: (event) => {
+                        if (event.modifiers & Qt.ShiftModifier) {
+                            event.accepted = false
+                            return
+                        }
+                        event.accepted = true
+                        panel.sendPrompt()
+                    }
+                }
+            }
+
+            QQC2.ToolButton {
+                icon.name: panel.kepler && panel.kepler.listening ? "media-playback-stop" : "audio-input-microphone"
+                checkable: true
+                checked: !!(panel.kepler && panel.kepler.listening)
+                enabled: !!(panel.kepler && panel.kepler.available)
+                onClicked: panel.toggleVoice()
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.text: panel.kepler && panel.kepler.listening
+                                   ? "Parar gravação e enviar"
+                                   : "Falar comando de voz"
+            }
+
+            QQC2.ToolButton {
+                icon.name: panel.kepler && panel.kepler.busy ? "process-stop" : "document-send"
+                enabled: !!(panel.kepler && (panel.kepler.busy || inputField.text.trim() !== ""))
+                onClicked: {
+                    if (panel.kepler && panel.kepler.busy) panel.kepler.cancel()
+                    else panel.sendPrompt()
+                }
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.text: panel.kepler && panel.kepler.busy ? "Cancelar resposta" : "Enviar (Enter)"
+            }
+        }
+    }
+}

@@ -28,6 +28,7 @@ Item {
     property var resources
     property var compactor: null
     property var sync
+    property var kepler: null
     property var appInfo: ({})
     // Janela própria das configurações (no desktop), para os diálogos abrirem nela
     readonly property var configWindow: config.configViewItem && config.configViewItem.overlay !== undefined
@@ -65,7 +66,7 @@ Item {
         modules: [
             KirigamiSettings.ConfigurationModule {
                 moduleId: "general"; text: "Geral"; icon.name: "preferences-system"
-                keywords: ["navegador padrão", "buscador", "pesquisa", "modo escuro", "aparência"]
+                keywords: ["navegador padrão", "buscador", "pesquisa", "modo escuro", "aparência", "kepler", "assistente", "voz"]
                 page: () => generalPage
             },
             KirigamiSettings.ConfigurationModule {
@@ -211,6 +212,19 @@ Item {
                     description: "Mostra as abas numa lista vertical à esquerda, no lugar da faixa de cima. A largura é ajustável arrastando a borda."
                     checked: view.store ? view.store.verticalTabs : false
                     onToggled: view.store.setVerticalTabs(checked)
+                }
+            }
+
+            FormCard.FormHeader { title: "Assistente Kepler" }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    text: "Ativar painel lateral do Kepler"
+                    description: view.kepler && !view.kepler.available
+                                 ? "Opcional. Instalação do Kepler não encontrada neste computador."
+                                 : "Opcional. Só inicia quando o painel for aberto (baixo uso de memória) para resumir páginas, ler a tela, pesquisar e operar abas por voz."
+                    enabled: !!(view.kepler && view.kepler.available) || !!(view.store && view.store.keplerEnabled)
+                    checked: view.store ? view.store.keplerEnabled : false
+                    onToggled: view.store.setKeplerEnabled(checked)
                 }
             }
         }

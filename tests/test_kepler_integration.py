@@ -1,0 +1,96 @@
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtCore import QCoreApplication
+
+import kepler_bridge
+import main
+
+
+_app = QCoreApplication.instance() or QCoreApplication([])
+
+
+def test_kepler_disabled_by_default_and_persists():
+    with tempfile.TemporaryDirectory(prefix="konstela-kepler-") as td:
+        store = main.Store(Path(td))
+        assert store.keplerEnabled is False
+        store.setKeplerEnabled(True)
+        assert store.keplerEnabled is True
+
+        reloaded = main.Store(Path(td))
+        assert reloaded.keplerEnabled is True
+        reloaded.setKeplerEnabled(False)
+        assert reloaded.keplerEnabled is False
+
+
+def test_kepler_bridge_discovery_via_env():
+    with tempfile.TemporaryDirectory(prefix="konstela-kdir-") as td:
+        kdir = Path(td)
+        (kdir / "main.py").write_text("# kepler", encoding="utf-8")
+        (kdir / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        prev = os.environ.get("KONSTELA_KEPLER_DIR")
+        os.environ["KONSTELA_KEPLER_DIR"] = str(kdir)
+        try:
+            found = kepler_bridge.find_kepler_dir()
+            assert found == kdir
+            cmd = kepler_bridge.kepler_command(kdir)
+            assert cmd[-2:] == ["--bridge", "--konstela"]
+        finally:
+            if prev is None:
+                os.environ.pop("KONSTELA_KEPLER_DIR", None)
+            else:
+                os.environ["KONSTELA_KEPLER_DIR"] = prev
+
+
+def test_kepler_client_events_and_lazy_start():
+    with tempfile.TemporaryDirectory(prefix="konstela-client-") as td:
+        store = main.Store(Path(td))
+        client = main.KeplerClient(store)
+        assert client.running is False
+
+        # Com opção desligada, ensureStarted não deve iniciar nada
+        client.ensureStarted()
+        assert client.running is False
+
+        actions = []
+        requests = []
+        client.browserActionRequested.connect(lambda a: actions.append(dict(a)))
+        client.browserRequestReceived.connect(lambda rid, k, p: requests.append((rid, k, dict(p))))
+
+        client._handle_event({"type": "state", "brain": "qwen3", "mode": "hibrido"})
+        assert client.modelName == "qwen3"
+        assert client.mode == "hibrido"
+
+        client._handle_event({"type": "user", "text": "resuma"})
+        client._handle_event({"type": "reply", "note": ""})
+        client._handle_event({"type": "text", "delta": "Resumo "})
+        client._handle_event({"type": "text", "delta": "pronto."})
+        client._handle_event({
+            "type": "search_results",
+            "query": "kde",
+            "engine": "DuckDuckGo",
+            "results": [{"title": "KDE", "snippet": "Desktop", "url": "https://kde.org"}],
+        })
+        client._flush_messages()
+        assert len(client.messages) == 3
+        assert client.messages[1]["text"] == "Resumo pronto."
+        assert client.messages[2]["kind"] == "search"
+
+        client._handle_event({"type": "browser_action", "action": "tab", "op": "new"})
+        client._handle_event({"type": "browser_request", "id": 7, "kind": "get_page"})
+        assert actions[0]["op"] == "new"
+        assert requests == [(7, "get_page", {"type": "browser_request", "id": 7, "kind": "get_page"})]
+
+
+if __name__ == "__main__":
+    test_kepler_disabled_by_default_and_persists()
+    test_kepler_bridge_discovery_via_env()
+    test_kepler_client_events_and_lazy_start()
+    print("OK")

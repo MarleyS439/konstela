@@ -18,6 +18,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -27,6 +28,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
+from kepler_bridge import find_kepler_dir, kepler_command
 from secret_store import SecretStore, read_secret_fd, ensure_store_key
 
 from PySide6.QtCore import (
@@ -382,6 +384,7 @@ class Store(QObject):
         self._settings.setdefault("adblockEnabled", True)
         self._settings.setdefault("adblockAllow", [])
         self._settings.setdefault("forceDark", False)
+        self._settings.setdefault("keplerEnabled", False)
         self._settings.setdefault("hiddenTopSites", [])
         self._settings.setdefault("clearOnExit", {"enabled": False, "history": True, "cookies": True,
                                                   "cache": True, "siteData": True})
@@ -1544,6 +1547,16 @@ class Store(QObject):
     @Slot(bool)
     def setForceDark(self, on):
         self._settings["forceDark"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    @Property(bool, notify=prefsChanged)
+    def keplerEnabled(self):
+        return self._settings.get("keplerEnabled", False) is True
+
+    @Slot(bool)
+    def setKeplerEnabled(self, on):
+        self._settings["keplerEnabled"] = bool(on)
         self._save_settings()
         self.prefsChanged.emit()
 
@@ -6545,6 +6558,401 @@ class DownloadResume(QObject):
         self.finished.emit(os.path.basename(target), target)
 
 
+class KeplerClient(QObject):
+    """Cliente sob demanda do painel lateral do Kepler (socket fora da sandbox ou QProcess local)."""
+
+    stateChanged = Signal()
+    messagesChanged = Signal()
+    statusChanged = Signal()
+    askChanged = Signal()
+    browserActionRequested = Signal("QVariantMap")
+    browserRequestReceived = Signal(int, str, "QVariantMap")
+    scrollToEnd = Signal()
+
+    MAX_MESSAGES = 80
+    FLUSH_MS = 65
+
+    def __init__(self, store: Store, parent=None):
+        super().__init__(parent)
+        self._store = store
+        self._sock_path = os.environ.get("KONSTELA_KEPLER_SOCK", "").strip()
+        self._available = bool(os.environ.get("KONSTELA_KEPLER_AVAILABLE") == "1" or find_kepler_dir() is not None)
+        self._socket = None
+        self._process = None
+        self._buffer = b""
+        self._pending_writes = []
+        self._running = False
+        self._busy = False
+        self._listening = False
+        self._mode = "texto"
+        self._model = ""
+        self._status_activity = ""
+        self._status_label = ""
+        self._levels = []
+        self._error = ""
+        self._messages = []
+        self._reply_idx = -1
+        self._pending_ask = {}
+        self._dirty = False
+        self._flush_timer = QTimer(self, singleShot=True, interval=self.FLUSH_MS)
+        self._flush_timer.timeout.connect(self._flush_messages)
+        self._store.prefsChanged.connect(self._on_prefs_changed)
+
+    def _on_prefs_changed(self):
+        if not self._store.keplerEnabled and self._running:
+            self.stop()
+            self._messages = []
+            self._reply_idx = -1
+            self._pending_ask = {}
+            self.messagesChanged.emit()
+            self.askChanged.emit()
+
+    @Property(bool, constant=True)
+    def available(self):
+        return self._available
+
+    @Property(bool, notify=stateChanged)
+    def running(self):
+        return self._running
+
+    @Property(bool, notify=stateChanged)
+    def busy(self):
+        return self._busy
+
+    @Property(bool, notify=statusChanged)
+    def listening(self):
+        return self._listening
+
+    @Property(str, notify=stateChanged)
+    def mode(self):
+        return self._mode
+
+    @Property(str, notify=stateChanged)
+    def modelName(self):
+        return self._model
+
+    @Property(str, notify=statusChanged)
+    def statusActivity(self):
+        return self._status_activity
+
+    @Property(str, notify=statusChanged)
+    def statusLabel(self):
+        return self._status_label
+
+    @Property("QVariantList", notify=statusChanged)
+    def levels(self):
+        return self._levels
+
+    @Property(str, notify=stateChanged)
+    def errorText(self):
+        return self._error
+
+    @Property("QVariantList", notify=messagesChanged)
+    def messages(self):
+        return self._messages
+
+    @Property("QVariantMap", notify=askChanged)
+    def pendingAsk(self):
+        return self._pending_ask
+
+    @Slot(result=str)
+    def makeScreenCapturePath(self):
+        """Arquivo temporário visível também fora da sandbox (SOCKET_DIR/tmp)."""
+        return str(Path(tempfile.gettempdir()) / f"konstela-kepler-{secrets.token_hex(6)}.png")
+
+    @Slot()
+    def ensureStarted(self):
+        if not self._store.keplerEnabled or self._running:
+            return
+        self._error = ""
+        self._buffer = b""
+        if self._sock_path:
+            sock = QLocalSocket(self)
+            sock.connected.connect(self._on_connected)
+            sock.readyRead.connect(self._on_ready_read)
+            sock.disconnected.connect(self._on_disconnected)
+            sock.errorOccurred.connect(self._on_socket_error)
+            self._socket = sock
+            self._running = True
+            self.stateChanged.emit()
+            sock.connectToServer(self._sock_path)
+            self._send_json({"type": "konstela_hello"})
+            return
+
+        kdir = find_kepler_dir()
+        if not kdir:
+            self._error = "Kepler não encontrado neste computador."
+            self.stateChanged.emit()
+            return
+        proc = QProcess(self)
+        proc.setWorkingDirectory(str(kdir))
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.ForwardedErrorChannel)
+        proc.readyReadStandardOutput.connect(self._on_ready_read)
+        proc.finished.connect(self._on_disconnected)
+        proc.errorOccurred.connect(self._on_proc_error)
+        cmd = kepler_command(kdir)
+        self._process = proc
+        self._running = True
+        self.stateChanged.emit()
+        proc.start(cmd[0], cmd[1:])
+        self._send_json({"type": "konstela_hello"})
+
+    def _on_connected(self):
+        self._flush_pending_writes()
+
+    def _on_socket_error(self, _err):
+        if self._socket and not self._socket.isOpen():
+            self._error = self._socket.errorString() or "Falha ao conectar ao Kepler."
+            self._on_disconnected()
+
+    def _on_proc_error(self, err):
+        if err == QProcess.ProcessError.FailedToStart:
+            self._error = "Não foi possível iniciar o Kepler."
+            self._on_disconnected()
+
+    def _on_disconnected(self):
+        self._running = False
+        self._busy = False
+        self._listening = False
+        self._status_activity = ""
+        self._status_label = ""
+        self._levels = []
+        self._pending_writes.clear()
+        if self._socket is not None:
+            self._socket.deleteLater()
+            self._socket = None
+        if self._process is not None:
+            self._process.deleteLater()
+            self._process = None
+        self.stateChanged.emit()
+        self.statusChanged.emit()
+
+    def _send_json(self, payload: dict):
+        raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        if self._socket is not None:
+            if self._socket.state() == QLocalSocket.LocalSocketState.ConnectedState:
+                self._socket.write(raw)
+                self._socket.flush()
+            else:
+                self._pending_writes.append(raw)
+        elif self._process is not None:
+            if self._process.state() != QProcess.ProcessState.NotRunning:
+                self._process.write(raw)
+            else:
+                self._pending_writes.append(raw)
+
+    def _flush_pending_writes(self):
+        if not self._pending_writes:
+            return
+        pending = list(self._pending_writes)
+        self._pending_writes.clear()
+        for raw in pending:
+            if self._socket is not None and self._socket.state() == QLocalSocket.LocalSocketState.ConnectedState:
+                self._socket.write(raw)
+            elif self._process is not None and self._process.state() == QProcess.ProcessState.Running:
+                self._process.write(raw)
+        if self._socket is not None:
+            self._socket.flush()
+
+    def _on_ready_read(self):
+        self._flush_pending_writes()
+        data = b""
+        if self._socket is not None:
+            data = bytes(self._socket.readAll())
+        elif self._process is not None:
+            data = bytes(self._process.readAllStandardOutput())
+        if not data:
+            return
+        *lines, self._buffer = (self._buffer + data).split(b"\n")
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                msg = json.loads(line.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                self._handle_event(msg)
+
+    def _append_msg(self, item: dict):
+        self._messages.append(item)
+        if len(self._messages) > self.MAX_MESSAGES:
+            cut = len(self._messages) - self.MAX_MESSAGES
+            del self._messages[:cut]
+            if self._reply_idx >= 0:
+                self._reply_idx = max(-1, self._reply_idx - cut)
+        self._dirty = True
+        if not self._flush_timer.isActive():
+            self._flush_timer.start()
+
+    def _flush_messages(self):
+        if self._dirty:
+            self._dirty = False
+            self.messagesChanged.emit()
+            self.scrollToEnd.emit()
+
+    def _handle_event(self, msg: dict):
+        kind = msg.get("type", "")
+        if kind == "error":
+            self._error = str(msg.get("message") or "Erro no Kepler.")
+            self.stateChanged.emit()
+        elif kind == "state":
+            self._model = str(msg.get("brain") or msg.get("model") or "")
+            self._mode = str(msg.get("mode") or "texto")
+            self.stateChanged.emit()
+        elif kind == "busy":
+            self._busy = bool(msg.get("value"))
+            if not self._busy:
+                self._reply_idx = -1
+            self.stateChanged.emit()
+        elif kind == "status":
+            act = str(msg.get("activity") or "")
+            self._status_activity = act
+            self._status_label = str(msg.get("label") or "")
+            self._listening = act == "listen"
+            lv = msg.get("levels")
+            self._levels = list(lv) if isinstance(lv, list) else []
+            self.statusChanged.emit()
+        elif kind == "user":
+            self._reply_idx = -1
+            self._append_msg({"kind": "user", "text": str(msg.get("text") or ""), "detail": "", "ok": True, "items": []})
+        elif kind == "reply":
+            self._append_msg({"kind": "assistant", "text": "", "detail": str(msg.get("note") or ""), "ok": True, "items": []})
+            self._reply_idx = len(self._messages) - 1
+        elif kind == "text":
+            delta = str(msg.get("delta") or "")
+            if self._reply_idx < 0 or self._reply_idx >= len(self._messages):
+                self._append_msg({"kind": "assistant", "text": delta, "detail": "", "ok": True, "items": []})
+                self._reply_idx = len(self._messages) - 1
+            else:
+                updated = dict(self._messages[self._reply_idx])
+                updated["text"] = updated.get("text", "") + delta
+                self._messages[self._reply_idx] = updated
+                self._dirty = True
+                if not self._flush_timer.isActive():
+                    self._flush_timer.start()
+        elif kind == "tool":
+            self._reply_idx = -1
+            title = str(msg.get("title") or msg.get("name") or "")
+            detail = str(msg.get("detail") or "")
+            if msg.get("error"):
+                detail = (detail + " — " if detail else "") + str(msg["error"])
+            self._append_msg({"kind": "tool", "text": title, "detail": detail, "ok": bool(msg.get("ok", True)), "items": []})
+        elif kind == "search_results":
+            results = msg.get("results") or []
+            if results:
+                self._append_msg({
+                    "kind": "search",
+                    "text": str(msg.get("query") or ""),
+                    "detail": str(msg.get("engine") or ""),
+                    "ok": True,
+                    "items": results,
+                })
+        elif kind == "notice":
+            if not msg.get("quiet"):
+                self._reply_idx = -1
+                self._append_msg({"kind": "notice", "text": str(msg.get("text") or ""), "detail": str(msg.get("style") or ""), "ok": True, "items": []})
+        elif kind == "block":
+            self._reply_idx = -1
+            self._append_msg({"kind": "assistant", "text": str(msg.get("text") or ""), "detail": "", "ok": True, "items": []})
+        elif kind == "ask":
+            self._pending_ask = {
+                "id": int(msg.get("id") or 0),
+                "label": str(msg.get("label") or "Autorização"),
+                "detail": str(msg.get("detail") or ""),
+            }
+            self.askChanged.emit()
+        elif kind == "ask_end":
+            if self._pending_ask:
+                self._pending_ask = {}
+                self.askChanged.emit()
+        elif kind == "clear":
+            self._messages = []
+            self._reply_idx = -1
+            self.messagesChanged.emit()
+        elif kind == "browser_action":
+            self.browserActionRequested.emit(msg)
+        elif kind == "browser_request":
+            req_id = int(msg.get("id") or 0)
+            req_kind = str(msg.get("kind") or "")
+            self.browserRequestReceived.emit(req_id, req_kind, msg)
+        elif kind == "exit":
+            self._on_disconnected()
+
+    @Slot(str, "QVariantMap")
+    def sendMessage(self, text: str, page_context=None):
+        clean = (text or "").strip()
+        if not clean or not self._store.keplerEnabled:
+            return
+        self.ensureStarted()
+        payload = {"type": "message", "text": clean, "quiet": False}
+        if isinstance(page_context, dict) and page_context:
+            payload["page_context"] = page_context
+        else:
+            payload["page_context"] = {"clear": True}
+        self._send_json(payload)
+
+    @Slot("QVariantMap")
+    def toggleListen(self, page_context=None):
+        if not self._store.keplerEnabled:
+            return
+        self.ensureStarted()
+        if self._listening:
+            self._send_json({"type": "skip"})
+        else:
+            payload = {"type": "listen"}
+            if isinstance(page_context, dict) and page_context:
+                payload["page_context"] = page_context
+            self._send_json(payload)
+
+    @Slot(str)
+    def setMode(self, mode: str):
+        if mode in ("texto", "voz", "hibrido") and self._running:
+            self._send_json({"type": "message", "text": f"/{mode}", "quiet": True})
+
+    @Slot()
+    def cancel(self):
+        if self._running:
+            self._send_json({"type": "cancel"})
+
+    @Slot(int, bool)
+    def answerConfirm(self, ask_id: int, allow: bool):
+        if self._pending_ask.get("id") == ask_id:
+            self._pending_ask = {}
+            self.askChanged.emit()
+        if self._running:
+            self._send_json({"type": "answer", "id": ask_id, "allow": bool(allow)})
+
+    @Slot(int, "QVariantMap")
+    def replyBrowserRequest(self, req_id: int, data: dict):
+        if self._running:
+            self._send_json({"type": "browser_response", "id": req_id, "data": data or {}})
+
+    @Slot()
+    def clearConversation(self):
+        self._messages = []
+        self._reply_idx = -1
+        self.messagesChanged.emit()
+        if self._running:
+            self._send_json({"type": "message", "text": "/limpar", "quiet": True})
+
+    @Slot()
+    def unloadModel(self):
+        if self._running:
+            self._send_json({"type": "unload"})
+
+    @Slot()
+    def stop(self):
+        if self._socket is not None:
+            self._socket.disconnectFromServer()
+            self._socket.close()
+        if self._process is not None and self._process.state() != QProcess.ProcessState.NotRunning:
+            self._process.closeWriteChannel()
+            if not self._process.waitForFinished(1500):
+                self._process.terminate()
+        self._on_disconnected()
+
+
 class Windows(QObject):
     """Cria e guarda as janelas do navegador. Todas compartilham os perfis (Profiles.qml)."""
 
@@ -7473,6 +7881,7 @@ def main():
     plasma = Plasma(store)
     resources = ResourceMonitor()
     compactor = TabCompactor(store)
+    kepler = KeplerClient(store)
     profiles.setProperty("privacy", privacy)
     profiles.setProperty("security", security)
     profiles.setProperty("plasma", plasma)
@@ -7489,7 +7898,8 @@ def main():
                        "resources": resources, "compactor": compactor,
                        "appInfo": app_info(),
                        "defaultBrowser": DefaultBrowser(), "printer": PortalPrinter(cache_dir),
-                       "sync": NextcloudSync(store, passwords, data_dir, cache_dir)},
+                       "sync": NextcloudSync(store, passwords, data_dir, cache_dir),
+                       "kepler": kepler},
                       data_dir, plasma)
 
     compactor.attach(windows)
@@ -7505,6 +7915,7 @@ def main():
     app.aboutToQuit.connect(notifier.forget_private)
     app.aboutToQuit.connect(windows.remove_tabs_file)
     app.aboutToQuit.connect(plasma.clear_launcher)
+    app.aboutToQuit.connect(kepler.stop)
     if windows.open(start_urls, bool(request.get("private"))) is None:
         sys.exit(1)
 

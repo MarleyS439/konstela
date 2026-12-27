@@ -61,6 +61,7 @@ Kirigami.ApplicationWindow {
         if (windows) windows.refreshThemeIcon()
     }
     property var plasma: null               // definido por main.py (integração com o Plasma)
+    property var kepler: null               // definido por main.py (painel opcional do Kepler)
     property var appInfo: ({})              // definido por main.py (versões e proteções ativas)
     property var resources: null            // definido por main.py (memória: ResourceMonitor)
     property var compactor: null            // definido por main.py (abas em repouso no zram)
@@ -234,6 +235,8 @@ Kirigami.ApplicationWindow {
     property bool findVisible: false
     property bool sidebarVisible: false
     property real sidebarWidth: Kirigami.Units.gridUnit * 20
+    property bool keplerVisible: false
+    property real keplerWidth: Kirigami.Units.gridUnit * 22
     // Largura da lista de abas verticais (quando ligada em Ajustes)
     property real verticalTabsWidth: Kirigami.Units.gridUnit * 15
 
@@ -1024,6 +1027,148 @@ Kirigami.ApplicationWindow {
         sidebarItem().section = section
         sidebarVisible = true
     }
+
+    function toggleKepler() {
+        if (!root.store || !root.store.keplerEnabled) return
+        keplerVisible = !keplerVisible
+        if (keplerVisible) {
+            if (keplerLoader) keplerLoader.active = true
+            if (root.kepler) root.kepler.ensureStarted()
+        }
+    }
+
+    function extractActivePageContext(callback) {
+        const tab = root.currentTab
+        if (!tab || tab.isBlank || !tab.view) {
+            callback({})
+            return
+        }
+        const js = "(function(){var s=window.getSelection?String(window.getSelection()||''):'';"
+                 + "var m=document.querySelector('article,main,[role=\"main\"]')||document.body;"
+                 + "var t=m?(m.innerText||m.textContent||''):'';"
+                 + "return {url:location.href||'',title:document.title||'',"
+                 + "selection:s.slice(0,4000),text:t.replace(/\\n{3,}/g,'\\n\\n').trim().slice(0,14000)};})()"
+        tab.view.runJavaScript(js, function(res) {
+            callback(res && typeof res === "object" ? res : { url: tab.pageUrl, title: tab.pageTitle, selection: "", text: "" })
+        })
+    }
+
+    function handleKeplerBrowserRequest(reqId, kind, payload) {
+        if (!root.kepler) return
+        if (kind === "get_page") {
+            extractActivePageContext((ctx) => root.kepler.replyBrowserRequest(reqId, ctx || ({})))
+            return
+        }
+        if (kind === "list_tabs") {
+            const list = []
+            for (let i = 0; i < tabs.count; i++) {
+                const t = tabAt(i)
+                if (!t) continue
+                list.push({
+                    index: i + 1,
+                    title: t.isBlank ? "Nova aba" : (t.pageTitle || T.displayUrl(t.pageUrl)),
+                    url: t.isBlank ? "" : t.pageUrl,
+                    active: i === root.currentIndex,
+                    incognito: !!tabs.get(i).incognito
+                })
+            }
+            root.kepler.replyBrowserRequest(reqId, { tabs: list })
+            return
+        }
+        if (kind === "capture_screen") {
+            const tab = root.currentTab
+            if (!tab) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Nenhuma aba ativa para capturar." })
+                return
+            }
+            const outPath = root.kepler.makeScreenCapturePath()
+            const target = tab.isBlank ? tab : (tab.view || tab)
+            const ok = target.grabToImage((result) => {
+                if (result && result.saveToFile(outPath)) {
+                    root.kepler.replyBrowserRequest(reqId, {
+                        path: outPath,
+                        url: tab.isBlank ? "" : tab.pageUrl,
+                        title: tab.isBlank ? "Nova aba" : tab.pageTitle
+                    })
+                } else {
+                    root.kepler.replyBrowserRequest(reqId, { error: "Falha ao capturar a imagem da aba." })
+                }
+            })
+            if (!ok) {
+                root.kepler.replyBrowserRequest(reqId, { error: "Não foi possível iniciar a captura da aba." })
+            }
+            return
+        }
+        root.kepler.replyBrowserRequest(reqId, { error: "Pedido desconhecido: " + kind })
+    }
+
+    function handleKeplerBrowserAction(act) {
+        if (!act) return
+        const kind = act.action || ""
+        if (kind === "navigate") {
+            const url = String(act.url || "")
+            if (!url) return
+            if (act.newTab !== false) root.newTab(url, false, !!act.private)
+            else root.navigate(url, false)
+            return
+        }
+        if (kind === "search") {
+            const q = String(act.query || "").trim()
+            if (!q || !root.store) return
+            const eng = String(act.engine || "").trim()
+            const targetUrl = eng ? root.store.fixUrl(eng + " " + q) : root.store.searchUrl(q, root.store.defaultEngine)
+            if (act.newTab !== false) root.newTab(targetUrl, false, false)
+            else root.navigate(targetUrl, false)
+            return
+        }
+        if (kind === "scroll") {
+            const dir = String(act.direction || "down")
+            if (!root.currentView || !root.currentTab || root.currentTab.isBlank) return
+            const js = dir === "top" ? "window.scrollTo({top:0,behavior:'smooth'})"
+                     : dir === "bottom" ? "window.scrollTo({top:document.body.scrollHeight,behavior:'smooth'})"
+                     : dir === "up" ? "window.scrollBy({top:-Math.round(window.innerHeight*0.75),behavior:'smooth'})"
+                     : "window.scrollBy({top:Math.round(window.innerHeight*0.75),behavior:'smooth'})"
+            root.currentView.runJavaScript(js)
+            return
+        }
+        if (kind === "tab") {
+            const op = String(act.op || "")
+            if (op === "new") root.newTab("")
+            else if (op === "close") {
+                const idx = act.index !== undefined ? Number(act.index) - 1 : root.currentIndex
+                if (idx >= 0 && idx < tabs.count) root.closeTab(idx)
+            } else if (op === "next" && tabs.count > 0) root.currentIndex = (root.currentIndex + 1) % tabs.count
+            else if (op === "prev" && tabs.count > 0) root.currentIndex = (root.currentIndex - 1 + tabs.count) % tabs.count
+            else if (op === "reload" && root.currentView) root.currentView.reload()
+            else if (op === "back" && root.currentView && root.currentView.canGoBack) root.currentView.goBack()
+            else if (op === "forward" && root.currentView && root.currentView.canGoForward) root.currentView.goForward()
+            else if (op === "stop" && root.currentView) root.currentView.stop()
+            else if (op === "bookmark" && root.currentTab && !root.currentTab.isBlank) starButton.clicked()
+            else if (op === "fullscreen") root.toggleFullScreen()
+            else if (op === "zoom_in") root.zoomIn()
+            else if (op === "zoom_out") root.zoomOut()
+            else if (op === "zoom_reset") root.zoomReset()
+            else if (op === "find") {
+                root.findVisible = true
+                findField.text = String(act.query || "")
+                if (root.currentView && findField.text !== "") root.currentView.findText(findField.text)
+            } else if (op === "switch") {
+                if (act.index !== undefined) {
+                    const idx = Number(act.index) - 1
+                    if (idx >= 0 && idx < tabs.count) root.currentIndex = idx
+                } else if (act.query) {
+                    const needle = String(act.query).toLowerCase()
+                    for (let i = 0; i < tabs.count; i++) {
+                        const t = tabAt(i)
+                        if (t && ((t.pageTitle || "").toLowerCase().indexOf(needle) >= 0 || (t.pageUrl || "").toLowerCase().indexOf(needle) >= 0)) {
+                            root.currentIndex = i
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
     // Tamanhos e tempos dos downloads (também usados pelo painel lateral)
     function formatBytes(n) {
         if (n < 0) return "?"
@@ -1461,7 +1606,22 @@ Kirigami.ApplicationWindow {
         resources: root.resources
         compactor: root.compactor
         sync: root.sync
+        kepler: root.kepler
         appInfo: root.appInfo
+    }
+    Connections {
+        target: root.kepler
+        function onBrowserActionRequested(act) { root.handleKeplerBrowserAction(act) }
+        function onBrowserRequestReceived(reqId, kind, payload) { root.handleKeplerBrowserRequest(reqId, kind, payload) }
+    }
+    Connections {
+        target: root.store
+        function onPrefsChanged() {
+            if (root.store && !root.store.keplerEnabled) {
+                root.keplerVisible = false
+                if (keplerLoader) keplerLoader.active = false
+            }
+        }
     }
     Connections {
         target: root.sync
@@ -1642,6 +1802,7 @@ Kirigami.ApplicationWindow {
     Shortcut { sequence: "F11"; onActivated: root.toggleFullScreen() }
     // Ctrl+B fica para o site (negrito em editores web, como no Chrome); favoritos em Ctrl+Shift+O.
     Shortcut { sequence: "Ctrl+Shift+O"; onActivated: root.showSidebar("bookmarks") }
+    Shortcut { sequence: "Ctrl+Shift+K"; enabled: !!(root.store && root.store.keplerEnabled); onActivated: root.toggleKepler() }
     Shortcut { sequence: "Ctrl+H"; onActivated: root.showSidebar("history") }
     Shortcut { sequences: ["Ctrl+J", "Ctrl+Shift+Y"]; onActivated: root.showSidebar("downloads") }
     Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.showSidebar("passwords") }
@@ -2089,6 +2250,15 @@ Kirigami.ApplicationWindow {
                         onOpenRequested: root.showSidebar("downloads")   // alterna: reabrir fecha
                     }
                     NavButton {
+                        id: keplerButton
+                        visible: !!(root.store && root.store.keplerEnabled)
+                        icon.name: "dialog-messages"
+                        checkable: true
+                        checked: root.keplerVisible
+                        tip: "Assistente Kepler (Ctrl+Shift+K)"
+                        onClicked: root.toggleKepler()
+                    }
+                    NavButton {
                         id: menuButton
                         icon.name: "application-menu"
                         down: mainMenu.visible || pressed
@@ -2223,6 +2393,14 @@ Kirigami.ApplicationWindow {
                             HintMenuItem { hint: "F11"; text: root.inFullScreen ? "Sair da tela cheia" : "Tela cheia"; icon.name: root.inFullScreen ? "view-restore" : "view-fullscreen"; onTriggered: root.toggleFullScreen() }
                             QQC2.MenuSeparator {}
                             HintMenuItem { hint: "Ctrl+Shift+O"; text: "Painel lateral"; icon.name: "sidebar-expand-left"; onTriggered: root.showSidebar("bookmarks") }
+                            HintMenuItem {
+                                hint: "Ctrl+Shift+K"
+                                text: "Assistente Kepler"
+                                icon.name: "dialog-messages"
+                                visible: !!(root.store && root.store.keplerEnabled)
+                                height: visible ? implicitHeight : 0
+                                onTriggered: root.toggleKepler()
+                            }
                             HintMenuItem { hint: "F12"; text: "Ferramentas do desenvolvedor"; icon.name: "tools"; onTriggered: devPanel.toggle(root.currentTab) }
                             HintMenuItem { hint: "Ctrl+S"; text: "Salvar página como…"; icon.name: "document-save-as"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.currentView.triggerWebAction(WebEngineView.SavePage) }
                             HintMenuItem { hint: "Ctrl+P"; text: "Imprimir…"; icon.name: "document-print"; enabled: root.currentTab && !root.currentTab.isBlank; onTriggered: root.printPage(root.currentTab) }
@@ -2867,6 +3045,59 @@ Kirigami.ApplicationWindow {
                     QQC2.SplitView.minimumHeight: Kirigami.Units.gridUnit * 6
                     QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 16
                 }
+                }
+
+                // Borda arrastável para ajustar a largura do painel do Kepler
+                Rectangle {
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    visible: keplerHolder.visible
+                    color: Qt.alpha(Kirigami.Theme.textColor, keplerResize.containsMouse || keplerResize.pressed ? 0.35 : 0.15)
+                    Behavior on color { ColorAnimation { duration: Kirigami.Units.shortDuration } }
+                    MouseArea {
+                        id: keplerResize
+                        anchors.fill: parent
+                        anchors.leftMargin: -4
+                        anchors.rightMargin: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        onPositionChanged: (mouse) => {
+                            if (!pressed) return
+                            const p = mapToItem(keplerHolder.parent, mouse.x, 0)
+                            const maxW = Math.max(Kirigami.Units.gridUnit * 18, keplerHolder.parent.width * 0.55)
+                            root.keplerWidth = Math.max(Kirigami.Units.gridUnit * 16, Math.min(maxW, keplerHolder.parent.width - p.x))
+                        }
+                    }
+                }
+
+                // Painel lateral direito do Kepler (opcional e carregado sob demanda)
+                Item {
+                    id: keplerHolder
+                    readonly property bool shown: !!(root.store && root.store.keplerEnabled) && root.keplerVisible && !root.inFullScreen
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: shown ? root.keplerWidth : 0
+                    visible: Layout.preferredWidth > 0
+                    clip: true
+                    Behavior on Layout.preferredWidth {
+                        enabled: !keplerResize.pressed
+                        NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
+                    }
+
+                    Loader {
+                        id: keplerLoader
+                        active: false
+                        anchors.fill: parent
+                        sourceComponent: Component {
+                            KeplerPanel {
+                                shown: keplerHolder.shown
+                                kepler: root.kepler
+                                currentTab: root.currentTab
+                                onOpenUrl: (url, newTab) => root.navigate(url, newTab)
+                                onCloseRequested: root.keplerVisible = false
+                                onRequestPageContext: (cb) => root.extractActivePageContext(cb)
+                            }
+                        }
+                    }
                 }
             }
 
