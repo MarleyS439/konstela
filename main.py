@@ -49,7 +49,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.40"
+APP_VERSION = "1.0.41"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -385,6 +385,7 @@ class Store(QObject):
         self._settings.setdefault("adblockAllow", [])
         self._settings.setdefault("forceDark", False)
         self._settings.setdefault("keplerEnabled", False)
+        self._settings.setdefault("keplerHideDuringResearch", True)
         self._settings.setdefault("hiddenTopSites", [])
         self._settings.setdefault("clearOnExit", {"enabled": False, "history": True, "cookies": True,
                                                   "cache": True, "siteData": True})
@@ -1579,6 +1580,16 @@ class Store(QObject):
     @Slot(bool)
     def setKeplerEnabled(self, on):
         self._settings["keplerEnabled"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    @Property(bool, notify=prefsChanged)
+    def keplerHideDuringResearch(self):
+        return self._settings.get("keplerHideDuringResearch", True) is True
+
+    @Slot(bool)
+    def setKeplerHideDuringResearch(self, on):
+        self._settings["keplerHideDuringResearch"] = bool(on)
         self._save_settings()
         self.prefsChanged.emit()
 
@@ -6722,6 +6733,7 @@ class KeplerClient(QObject):
         self._pending_delta = []
         self._pending_ask = {}
         self._preview_cache = {}
+        self._inhibit_cookies = []
         self._flush_timer = QTimer(self, singleShot=True, interval=self.FLUSH_MS)
         self._flush_timer.timeout.connect(self._flush_messages)
         self._store.prefsChanged.connect(self._on_prefs_changed)
@@ -7390,7 +7402,46 @@ class KeplerClient(QObject):
             self._send_json({"type": "unload"})
 
     @Slot()
+    @Slot(bool)
+    def setKeepScreenAwake(self, active: bool):
+        """Impede (ou libera) o desligamento da tela enquanto o Kepler executa o modo Skydive."""
+        from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            return
+        if not active:
+            cookies, self._inhibit_cookies = self._inhibit_cookies, []
+            for service, path, iface, method, cookie in cookies:
+                try:
+                    msg = QDBusMessage.createMethodCall(service, path, iface, method)
+                    msg.setArguments([cookie])
+                    bus.call(msg, QDBus.CallMode.NoBlock)
+                except Exception:
+                    pass
+            return
+        if self._inhibit_cookies:
+            return
+        targets = (
+            ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "Inhibit", "UnInhibit"),
+            ("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver", "Inhibit", "UnInhibit"),
+            ("org.freedesktop.PowerManagement.Inhibit", "/org/freedesktop/PowerManagement/Inhibit",
+             "org.freedesktop.PowerManagement.Inhibit", "Inhibit", "UnInhibit"),
+        )
+        for service, path, iface, inhibit_m, uninhibit_m in targets:
+            try:
+                msg = QDBusMessage.createMethodCall(service, path, iface, inhibit_m)
+                msg.setArguments(["Konstela", "Kepler em modo Skydive"])
+                reply = bus.call(msg, QDBus.CallMode.Block, 800)
+                if reply.type() == QDBusMessage.MessageType.ReplyMessage and reply.arguments():
+                    cookie = int(reply.arguments()[0])
+                    if cookie:
+                        self._inhibit_cookies.append((service, path, iface, uninhibit_m, cookie))
+            except Exception:
+                pass
+
     def stop(self):
+        self.setKeepScreenAwake(False)
         if self._socket is not None:
             self._socket.disconnectFromServer()
             self._socket.close()

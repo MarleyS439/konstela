@@ -238,6 +238,16 @@ Kirigami.ApplicationWindow {
     property bool keplerVisible: false
     property real keplerWidth: Kirigami.Units.gridUnit * 22
     property bool keplerAutonomous: false
+    onKeplerAutonomousChanged: {
+        if (root.kepler && root.kepler.setKeepScreenAwake) {
+            root.kepler.setKeepScreenAwake(root.keplerAutonomous)
+        }
+    }
+    Component.onDestruction: {
+        if (root.kepler && root.kepler.setKeepScreenAwake) {
+            root.kepler.setKeepScreenAwake(false)
+        }
+    }
     property bool _keplerAutoHiddenPanel: false
     property bool _keplerWasYoutubePlay: false
     property bool keplerDoneUnread: false
@@ -1045,7 +1055,8 @@ Kirigami.ApplicationWindow {
         if (!root.keplerAutonomous) {
             root.keplerAutonomous = true
             root._keplerWasYoutubePlay = !!isYoutube
-            if (root.keplerVisible) {
+            const hideDuringResearch = !root.store || root.store.keplerHideDuringResearch !== false
+            if (hideDuringResearch && root.keplerVisible) {
                 root._keplerAutoHiddenPanel = true
                 root.keplerVisible = false
             }
@@ -1095,6 +1106,27 @@ Kirigami.ApplicationWindow {
         } else {
             root.kepler.toggleListen(({}))
         }
+    }
+
+    function askKeplerAboutSelection(action, selectedText, pageUrl, pageTitle) {
+        if (!root.store || !root.store.keplerEnabled || !root.kepler) return
+        const clean = String(selectedText || "").trim()
+        if (!clean) return
+        keplerVisible = true
+        keplerDoneUnread = false
+        _keplerAutoHiddenPanel = false
+        if (keplerLoader) keplerLoader.active = true
+        root.kepler.ensureStarted()
+        const promptText = action === "explain"
+            ? "Explique o trecho selecionado de forma clara e simples."
+            : "Resuma o trecho selecionado de forma clara e objetiva."
+        root.kepler.sendMessage(promptText, {
+            url: String(pageUrl || ""),
+            title: String(pageTitle || ""),
+            selection: clean.slice(0, 6000),
+            text: "",
+            attach: true
+        })
     }
 
     property var _keplerLoadJob: null
@@ -1228,7 +1260,7 @@ Kirigami.ApplicationWindow {
         const scanEls = includeElements
             ? "var mainRoot=document.querySelector('main,article,[role=\"main\"],#search,#rso,#results,.results,.ui-search-results')||document.body;"
             + "var els=[],seenEls=new Set(),domEls=[];"
-            + "var sensRe=/(password|passwd|senha|pin|cvv|cvc|cid|card|cartao|cart[aã]o|credit|debit|cpf|cnpj|rg|ssn|passport|passaporte|email|e-mail|telefone|phone|celular|mobile|cep|postal|zip|address|endereco|endere[cç]o|rua|bairro|pix|conta|agencia|banco|otp|2fa|token|secret|segredo|nascimento|birth)/i;"
+            + "var sensRe=/\\b(?:password|passwd|senha|pin|cvv|cvc|cpf|cnpj|rg|ssn|passport|passaporte|e-?mail|telefone|phone|celular|mobile|cep|postal|zip|address|endere[cç]o|rua|bairro|pix|agencia|banco|otp|2fa|token|secret|segredo|nascimento|birth|cartao|cart[aã]o|credit|debit)\\b/i;"
             + "var riskRe=/(finalizar(\\s+a)?\\s*compra|finalizar\\s*pedido|concluir\\s*compra|confirmar\\s*compra|fechar\\s*pedido|efetuar\\s*pagamento|realizar\\s*pagamento|pagar\\s*agora|ir\\s*para\\s*o?\\s*pagamento|comprar\\s*agora|buy\\s*now|place\\s*order|pay\\s*now|checkout|pagar\\s*com\\s*pix|gerar\\s*pix|gerar\\s*boleto|transferir|excluir\\s*conta|apagar\\s*conta|deletar\\s*conta|delete\\s*account)/i;"
             + "var pushEl=function(el){"
             + "if(!el||seenEls.has(el)||els.length>=45)return;"
@@ -1240,10 +1272,11 @@ Kirigami.ApplicationWindow {
             + "var lblEl=(el.id&&document.querySelector('label[for=\"'+CSS.escape(el.id)+'\"]'))||el.closest('label');"
             + "var label=(el.getAttribute('aria-label')||el.placeholder||(lblEl?lblEl.innerText:'')||el.innerText||el.value||el.title||el.name||'').replace(/\\s+/g,' ').trim();"
             + "if(tag==='a'&&(!label||label.length<2))return;"
-            + "var isSens=(tp==='password'||tp==='file'||sensRe.test(meta)||sensRe.test(label));"
-            + "var isBlocked=riskRe.test(label);"
             + "var isCheck=(tp==='checkbox'||tp==='radio'||rl==='checkbox'||rl==='radio');"
             + "var kind=(tag==='select'||rl==='combobox'||rl==='listbox')?'select':(isCheck?'checkbox':((tag==='input'||tag==='textarea'||rl==='searchbox'||rl==='textbox')&&tp!=='submit'&&tp!=='button')?'input':(tag==='a'?'link':'button'));"
+            + "var isField=(kind==='input'||kind==='select'||kind==='checkbox');"
+            + "var isSens=(tp==='password'||tp==='file'||tp==='tel'||tp==='email'||(isField&&(sensRe.test(meta)||sensRe.test(label))));"
+            + "var isBlocked=riskRe.test(label);"
             + "var info={index:els.length+1,kind:kind,label:label.slice(0,80),sensitive:isSens,blocked:isBlocked};"
             + "if(kind==='input'&&!isSens){info.value=String(el.value||'').slice(0,60);}"
             + "if(kind==='checkbox'){info.value=(el.checked||el.getAttribute('aria-checked')==='true')?'marcado':'desmarcado';}"
@@ -1279,6 +1312,80 @@ Kirigami.ApplicationWindow {
         tab.view.runJavaScript(keplerPageJs(!!includeElements), function(res) {
             callback(res && typeof res === "object" ? res : { url: tab.pageUrl, title: tab.pageTitle, selection: "", text: "", links: [], elements: [] })
         })
+    }
+
+    function performKeplerSplit(act) {
+        if (!act) return { error: "Pedido de divisão inválido." }
+        if (act.orientation === "horizontal" || act.orientation === "vertical") {
+            root.splitOrientation = act.orientation
+        }
+        const tabLabel = (t) => !t ? "" : (t.isBlank ? "Nova aba" : (t.pageTitle || T.displayUrl(t.pageUrl)))
+        const finish = () => {
+            if (!root.splitActive) {
+                return { error: "Não consegui ativar o modo lado a lado agora." }
+            }
+            if (!root.isInSplit(root.currentTab)) {
+                const fIdx = tabItems.indexOf(root.splitFirstTab)
+                if (fIdx >= 0) root.currentIndex = fIdx
+            }
+            tabStack.layoutTabs()
+            Qt.callLater(tabStack.layoutTabs)
+            return {
+                ok: true,
+                shown: root.splitShown,
+                orientation: root.splitOrientation,
+                first: tabLabel(root.splitFirstTab),
+                second: tabLabel(root.splitSecondTab)
+            }
+        }
+        const splitWithIndex = (idx) => {
+            const target = (idx >= 0 && idx < tabs.count) ? tabAt(idx) : null
+            if (!target) return { error: "Aba não encontrada para dividir." }
+            if (root.isInSplit(target)) return finish()
+            if (target === root.currentTab && tabs.count > 1) {
+                const other = root.currentIndex + 1 < tabs.count ? root.currentIndex + 1 : root.currentIndex - 1
+                root.openSplitWith(other)
+            } else {
+                root.openSplitWith(idx)
+            }
+            return finish()
+        }
+        if (act.url) {
+            const sec = checkKeplerTargetSecurity(String(act.url))
+            if (!sec.ok) {
+                root.showPassiveNotification(sec.reason, "short")
+                return { error: sec.reason }
+            }
+            const first = root.currentTab
+            const second = root.openKeplerTab(String(act.url), false)
+            if (first && second && first !== second) {
+                root.openSplitWithTabs(first, second)
+                return finish()
+            }
+            return { error: "Não consegui abrir a nova aba para dividir." }
+        }
+        if (act.index !== undefined) {
+            const idx = Number(act.index) - 1
+            return splitWithIndex(idx)
+        }
+        if (act.query) {
+            const needle = String(act.query).toLowerCase()
+            let matchIdx = -1
+            for (let i = 0; i < tabs.count; i++) {
+                const t = tabAt(i)
+                if (!t) continue
+                const hit = (t.pageTitle || "").toLowerCase().indexOf(needle) >= 0 || (t.pageUrl || "").toLowerCase().indexOf(needle) >= 0
+                if (hit) {
+                    matchIdx = i
+                    if (i !== root.currentIndex) break
+                }
+            }
+            if (matchIdx >= 0) return splitWithIndex(matchIdx)
+            if (!root.splitActive) root.toggleSplit()
+            return finish()
+        }
+        if (!root.splitActive) root.toggleSplit()
+        return finish()
     }
 
     function handleKeplerBrowserRequest(reqId, kind, payload) {
@@ -1606,6 +1713,11 @@ Kirigami.ApplicationWindow {
             root.kepler.replyBrowserRequest(reqId, { tabs: list })
             return
         }
+        if (kind === "split_tabs") {
+            root.setKeplerAutonomousActive(false)
+            root.kepler.replyBrowserRequest(reqId, root.performKeplerSplit(payload || ({})))
+            return
+        }
         if (kind === "capture_screen") {
             const tab = root.currentTab
             const target = tab ? (tab.isBlank ? tab : (tab.view || tab)) : root.mainPage
@@ -1644,6 +1756,7 @@ Kirigami.ApplicationWindow {
             return
         }
         if (kind === "focus") {
+            if (root.visibility === Window.Minimized) root.showNormal()
             root.show()
             root.raise()
             root.requestActivate()
@@ -1693,6 +1806,29 @@ Kirigami.ApplicationWindow {
             if (op === "new") root.newTab("")
             else if (op === "close_others") {
                 root.closeKeplerResearchTabs()
+            } else if (op === "close_duplicates") {
+                const seen = {}
+                const cur = root.currentTab
+                if (cur && !cur.isBlank && cur.pageUrl) seen[cur.pageUrl] = true
+                for (let i = tabs.count - 1; i >= 0; i--) {
+                    const t = tabAt(i)
+                    if (!t || t === cur || t.isBlank || !t.pageUrl) continue
+                    if (seen[t.pageUrl]) root.closeTab(i)
+                    else seen[t.pageUrl] = true
+                }
+            } else if (op === "split") {
+                const res = root.performKeplerSplit(act)
+                if (res && res.error) root.showPassiveNotification(res.error, "short")
+            } else if (op === "split_close") {
+                root.closeSplit()
+            } else if (op === "split_swap") {
+                root.swapSplit()
+            } else if (op === "split_orientation") {
+                if (act.orientation === "horizontal" || act.orientation === "vertical") {
+                    root.splitOrientation = act.orientation
+                } else {
+                    root.toggleSplitOrientation()
+                }
             } else if (op === "close") {
                 if (act.query) {
                     const needle = String(act.query).toLowerCase()
@@ -2026,6 +2162,7 @@ Kirigami.ApplicationWindow {
                 onQrRequested: (url, title) => qrDialog.show(url, title)
                 onPrintRequested: root.printPage(pageMenu.tab)
                 onBlockElementRequested: (x, y) => pageMenu.tab.pickElement(x, y)
+                onKeplerActionRequested: (action, selectedText, pageUrl, pageTitle) => root.askKeplerAboutSelection(action, selectedText, pageUrl, pageTitle)
                 onNotify: (message) => root.showPassiveNotification(message, "short")
             }
         }
@@ -2188,15 +2325,18 @@ Kirigami.ApplicationWindow {
                 root.keplerAutonomous = false
                 const summary = root.kepler.lastAssistantSummary || "Pesquisa concluída."
                 const wasYoutube = root._keplerWasYoutubePlay
-                const autoHidden = root._keplerAutoHiddenPanel
                 root._keplerWasYoutubePlay = false
                 root._keplerAutoHiddenPanel = false
-                // Reabre o painel com os melhores resultados quando ele foi ocultado para pesquisa/comparação
-                if (autoHidden && !wasYoutube) {
+                // Ao concluir o modo Skydive (exceto reprodução no YouTube), abre sempre o painel lateral com o resultado
+                if (!wasYoutube) {
+                    if (keplerLoader) keplerLoader.active = true
                     root.keplerVisible = true
                     root.keplerDoneUnread = false
                 } else if (!root.keplerVisible) {
                     root.keplerDoneUnread = true
+                }
+                if (root.kepler && root.kepler.setKeepScreenAwake) {
+                    root.kepler.setKeepScreenAwake(false)
                 }
                 root.showPassiveNotification(
                     wasYoutube ? "Reproduzindo no YouTube" : ("Kepler concluiu: " + summary),

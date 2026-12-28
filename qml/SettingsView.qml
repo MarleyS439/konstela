@@ -226,6 +226,19 @@ Item {
                     checked: view.store ? view.store.keplerEnabled : false
                     onToggled: view.store.setKeplerEnabled(checked)
                 }
+                FormCard.FormComboBoxDelegate {
+                    visible: !!(view.store && view.store.keplerEnabled)
+                    text: "Painel lateral durante a pesquisa"
+                    description: "Escolha se o painel do Kepler deve fechar enquanto navega ou continuar aberto."
+                    model: [
+                        "Fechar durante a pesquisa e abrir ao concluir",
+                        "Manter aberto durante a pesquisa"
+                    ]
+                    currentIndex: (view.store && view.store.keplerHideDuringResearch === false) ? 1 : 0
+                    onActivated: (index) => {
+                        if (view.store) view.store.setKeplerHideDuringResearch(index === 0)
+                    }
+                }
             }
         }
     }

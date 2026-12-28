@@ -21,6 +21,7 @@ QQC2.Menu {
     signal qrRequested(string url, string title)
     signal printRequested()
     signal blockElementRequested(real x, real y)
+    signal keplerActionRequested(string action, string selectedText, string pageUrl, string pageTitle)
     signal notify(string message)
 
     readonly property var view: tab ? tab.view : null
@@ -32,6 +33,7 @@ QQC2.Menu {
     readonly property bool plainPage: !hasLink && !isImage && !isMedia && !hasSelection && !editable
     readonly property string pageUrl: view ? view.url.toString() : ""
     readonly property bool webPage: /^https?:\/\//i.test(pageUrl)
+    readonly property bool keplerEnabled: !!(store && store.keplerEnabled)
     readonly property string selectionShort: hasSelection ? T.clean(info.selectedText).slice(0, 30) + (info.selectedText.length > 30 ? "…" : "") : ""
 
     function show(browserTab, data) {
@@ -140,6 +142,14 @@ QQC2.Menu {
     Item_ { shown: menu.hasSelection; text: "Pesquisar “" + menu.selectionShort + "” com " + (menu.store ? (menu.store.engines, menu.store.engine("").name) : "")
             icon.name: "search"
             onTriggered: menu.openInNewTab(menu.store.searchUrl(menu.info.selectedText, ""), menu.tab.incognito) }
+    Item_ { shown: menu.hasSelection && menu.keplerEnabled; text: "Resumir com Kepler"
+            icon.source: Qt.resolvedUrl("../icons/kepler.svg")
+            icon.color: Kirigami.Theme.textColor
+            onTriggered: menu.keplerActionRequested("summarize", menu.info.selectedText, menu.pageUrl, menu.view ? menu.view.title : "") }
+    Item_ { shown: menu.hasSelection && menu.keplerEnabled; text: "Explicar com Kepler"
+            icon.source: Qt.resolvedUrl("../icons/kepler.svg")
+            icon.color: Kirigami.Theme.textColor
+            onTriggered: menu.keplerActionRequested("explain", menu.info.selectedText, menu.pageUrl, menu.view ? menu.view.title : "") }
     Sep_ { shown: menu.hasSelection || menu.editable }
 
     // ---- página
