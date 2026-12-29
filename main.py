@@ -32,7 +32,7 @@ from kepler_bridge import find_kepler_dir, kepler_command
 from secret_store import SecretStore, read_secret_fd, ensure_store_key
 
 from PySide6.QtCore import (
-    Property, QAbstractListModel, QByteArray, QMetaObject, QModelIndex, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
+    Property, QAbstractListModel, QByteArray, QEvent, QMetaObject, QModelIndex, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
 )
 from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
 import PySide6.QtWebChannel  # noqa: F401  (registra o qwebchannel.js nos recursos)
@@ -49,7 +49,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.43"
+APP_VERSION = "1.0.44"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -7315,6 +7315,9 @@ class KeplerClient(QObject):
             self.stateChanged.emit()
         elif kind == "status":
             act = str(msg.get("activity") or "")
+            # Evita que um status "working" atrasado de uma ferramenta reative o spinner após cancelamento
+            if act == "working" and self._cancelled_by_user and not self._busy:
+                return
             self._status_activity = act
             self._listening = act in ("listening", "listen")
             self._speaking_reply = act == "speaking"
@@ -7617,30 +7620,40 @@ class KeplerClient(QObject):
             "retry": True,
         })
 
-    @Slot()
-    def cancel(self):
+    def _stop_active_interaction(self, notice_text: str):
         self._cancelled_by_user = True
+        self._busy = False
+        self._listening = False
+        self._status_speaking = False
+        self._speaking_reply = False
+        self._status_activity = ""
+        self._status_label = ""
+        self._levels = []
         self._finalize_progress()
         self._append_msg({
             "kind": "notice",
-            "text": "Você interrompeu a pesquisa do Kepler.",
+            "text": notice_text,
             "detail": "info",
             "ok": True,
             "items": [],
         })
         if self._running:
             self._send_json({"type": "cancel"})
-        if self._listening and not self._busy:
-            self._listening = False
-            self._status_speaking = False
-            self._status_activity = ""
-            self._status_label = ""
-            self._levels = []
-            self.statusChanged.emit()
-        elif self._status_activity == "working" and not self._busy:
-            self._status_activity = ""
-            self._status_label = ""
-            self.statusChanged.emit()
+        self.stateChanged.emit()
+        self.statusChanged.emit()
+
+    @Slot()
+    def cancel(self):
+        self._stop_active_interaction("Você interrompeu a pesquisa do Kepler.")
+
+    @Slot(str)
+    def autoPauseByUser(self, reason: str = ""):
+        """Interrompe automaticamente o Kepler quando o usuário interage manualmente com a página."""
+        if not (self._busy or self._status_activity == "working"):
+            return
+        if self._cancelled_by_user:
+            return
+        self._stop_active_interaction("Você assumiu o controle — Kepler pausou.")
 
     @Slot(int, bool)
     def answerConfirm(self, ask_id: int, allow: bool):
@@ -7757,6 +7770,46 @@ class KeplerClient(QObject):
                 if not proc.waitForFinished(1500):
                     proc.terminate()
         self._on_disconnected()
+
+
+class KeplerUserActivityFilter(QObject):
+    """Detecta cliques, rolagem ou toque manual fora do painel lateral para pausar o Kepler."""
+
+    def __init__(self, kepler: KeplerClient, windows: "Windows", parent=None):
+        super().__init__(parent)
+        self._kepler = kepler
+        self._windows = windows
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype not in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.TouchBegin):
+            return False
+        if not (self._kepler._busy or self._kepler._status_activity == "working"):
+            return False
+        if self._kepler._cancelled_by_user:
+            return False
+        win = obj if obj in self._windows._windows else QGuiApplication.focusWindow()
+        if win not in self._windows._windows:
+            return False
+        # Ignora interações dentro do próprio painel lateral do Kepler (ex.: rolar chat, clicar Parar)
+        try:
+            pos = event.position() if hasattr(event, "position") else event.pos()
+            if win.property("keplerVisible"):
+                panel_w = float(win.property("keplerWidth") or 0)
+                win_w = float(win.property("width") or 0)
+                if panel_w > 0 and pos.x() >= (win_w - panel_w - 8):
+                    return False
+        except Exception:
+            pass
+        # Ignora cliques na barra de ferramentas superior (botão do Kepler, menu, etc.)
+        try:
+            pos = event.position() if hasattr(event, "position") else event.pos()
+            if pos.y() < 80:
+                return False
+        except Exception:
+            pass
+        self._kepler.autoPauseByUser("interação manual")
+        return False
 
 
 class Windows(QObject):
@@ -8709,6 +8762,8 @@ def main():
                       data_dir, plasma)
 
     compactor.attach(windows)
+    kepler_activity_filter = KeplerUserActivityFilter(kepler, windows, app)
+    app.installEventFilter(kepler_activity_filter)
 
     def received(req):
         tabs = [t["text"] for t in req.get("targets", []) if t.get("kind") == "tab"]

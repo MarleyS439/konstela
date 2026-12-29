@@ -135,7 +135,14 @@ Kirigami.ApplicationWindow {
         }
         return false
     }
-    onCurrentIndexChanged: sessionDirty = true
+    onCurrentIndexChanged: {
+        sessionDirty = true
+        if (root.kepler && (root.kepler.busy || root.keplerAutonomous)) {
+            if (Date.now() - root._lastKeplerActionMs > 1200) {
+                root.kepler.autoPauseByUser("troca de aba")
+            }
+        }
+    }
     Timer { interval: 3000; repeat: true; running: true; onTriggered: root.saveSession() }
 
     function restoreTabs(urls, current, titles, groups) {
@@ -252,6 +259,7 @@ Kirigami.ApplicationWindow {
     property bool _keplerWasYoutubePlay: false
     property bool keplerDoneUnread: false
     property var _keplerOpenedTabs: []
+    property double _lastKeplerActionMs: 0
     onKeplerVisibleChanged: {
         if (keplerVisible) {
             keplerDoneUnread = false
@@ -1064,6 +1072,7 @@ Kirigami.ApplicationWindow {
     }
 
     function openKeplerTab(url, privateTab) {
+        root._lastKeplerActionMs = Date.now()
         const t = root.newTab(url, false, !!privateTab)
         if (t) {
             const list = root._keplerOpenedTabs.slice()
@@ -1404,6 +1413,7 @@ Kirigami.ApplicationWindow {
 
     function handleKeplerBrowserRequest(reqId, kind, payload) {
         if (!root.kepler) return
+        root._lastKeplerActionMs = Date.now()
         if (kind === "search_tab" || kind === "play_youtube" || kind === "inspect_page"
                 || kind === "click_element" || kind === "fill_element" || kind === "select_option"
                 || (kind === "get_page" && !!(payload && payload.waitForLoad))) {
@@ -1761,6 +1771,7 @@ Kirigami.ApplicationWindow {
 
     function handleKeplerBrowserAction(act) {
         if (!act) return
+        root._lastKeplerActionMs = Date.now()
         const kind = act.action || ""
         if (kind === "navigate" || kind === "search" || kind === "scroll" || kind === "tab") {
             root.setKeplerAutonomousActive(false)

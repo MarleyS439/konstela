@@ -255,6 +255,48 @@ class TestSecurityHardening(unittest.TestCase):
                     base_url="https://api.groq.com/openai/v1",
                 )
 
+    def test_resolve_browser_response_unwraps_data_and_aligns_kinds(self):
+        import threading
+        import time
+
+        out = io.StringIO()
+        bridge_io = ag_mod.KonstelaBridgeIO(in_stream=io.StringIO(), out_stream=out)
+        captured_kinds = []
+
+        def fake_request(kind, timeout=12.0, **payload):
+            captured_kinds.append((kind, payload))
+            return {"url": "https://example.com", "title": "Ex", "text": "Conteúdo", "elements": []}
+
+        res_holder = {}
+
+        def waiter():
+            res_holder["r"] = bridge_io.request_browser("get_page", timeout=2.0)
+
+        t = threading.Thread(target=waiter)
+        t.start()
+        time.sleep(0.05)
+        bridge_io.resolve_browser_response({"type": "browser_response", "id": 1, "data": {"url": "https://ok.example"}})
+        t.join(timeout=2.0)
+        self.assertEqual(res_holder["r"], {"url": "https://ok.example"})
+
+        bridge_io.request_browser = fake_request
+        cancel = threading.Event()
+        tools = {fn.__name__: fn for fn in ag_mod.build_browser_tools(bridge_io, cancel_flag=cancel)}
+        tools["read_page"]()
+        tools["list_links"]()
+        tools["click_element"](index="E2")
+        tools["type_text"](index="E3", value="busca")
+        tools["select_option"](index="E4", option="Menor preço")
+        self.assertEqual([k for k, _ in captured_kinds], ["get_page", "inspect_page", "click_element", "fill_element", "select_option"])
+
+        # Após cancel_flag, nenhuma ferramenta pode reativar status=working
+        out.truncate(0)
+        out.seek(0)
+        cancel.set()
+        res = tools["read_page"]()
+        self.assertIn("interrompida", res)
+        self.assertNotIn('"activity": "working"', out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

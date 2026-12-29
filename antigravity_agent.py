@@ -410,11 +410,16 @@ class KonstelaBridgeIO:
             waiter = self._waiters.get(req_id)
         if waiter is not None:
             evt, box = waiter
-            box[0] = msg
+            data = msg.get("data")
+            box[0] = data if isinstance(data, dict) else msg
             evt.set()
 
 
-def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] = None) -> List[Callable[..., Any]]:
+def build_browser_tools(
+    io: KonstelaBridgeIO,
+    verified_urls: Optional[set[str]] = None,
+    cancel_flag: Optional[threading.Event] = None,
+) -> List[Callable[..., Any]]:
     """Cria as ferramentas seguras do Konstela para expor ao Agent do Antigravity SDK."""
     seen_urls: set[str] = verified_urls if verified_urls is not None else set()
 
@@ -424,6 +429,8 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
 
     def _run_tool(name: str, detail: str, status_msg: str, fn: Callable[[], str]) -> str:
         t0 = time.monotonic()
+        if cancel_flag and cancel_flag.is_set():
+            return "Operação interrompida pelo usuário."
         io.emit("status", activity="working", label=status_msg, levels=[])
         try:
             result = fn()
@@ -435,7 +442,8 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
             io.emit("tool", name=name, detail=detail, ok=False, seconds=round(time.monotonic() - t0, 2), error=str(exc)[:120])
             return err
         finally:
-            io.emit("status", activity="working", label="Analisando o que encontrei…", levels=[])
+            if not (cancel_flag and cancel_flag.is_set()):
+                io.emit("status", activity="working", label="Analisando o que encontrei…", levels=[])
 
     def navigate(url: str) -> str:
         """Abre uma URL HTTPS pública na aba ativa. Depois, chame read_page() ou list_links() para ler o conteúdo."""
@@ -466,10 +474,10 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
     def list_links() -> str:
         """Lista apenas links HTTPS reais e verificados da aba ativa."""
         def _do() -> str:
-            resp = io.request_browser("page_elements")
+            resp = io.request_browser("inspect_page", elements=True, waitForLoad=False, enforceSafe=False)
             _record_response_urls(resp)
-            if not resp or not resp.get("ok", True):
-                return "Erro ao listar links da página."
+            if not resp or resp.get("error"):
+                return f"Erro ao listar links da página: {(resp or {}).get('error') or 'sem resposta'}"
             links: List[str] = []
             for item in (resp.get("elements") or []) + (resp.get("links") or []):
                 if not isinstance(item, dict):
@@ -491,7 +499,7 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
     def read_page() -> str:
         """Lê o texto visível da aba ativa. Use SOMENTE quando o usuário pedir para ler, resumir ou analisar a página aberta."""
         def _do() -> str:
-            resp = io.request_browser("page_text")
+            resp = io.request_browser("get_page", elements=False, waitForLoad=False, enforceSafe=False)
             _record_response_urls(resp)
             return format_page_response(resp)
         return _run_tool("konstela.read_page", "aba ativa", "Lendo o conteúdo da aba ativa…", _do)
@@ -499,7 +507,7 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
     def inspect_page() -> str:
         """Inspeciona elementos interativos da página aberta. Use SOMENTE quando precisar clicar, preencher ou filtrar na página."""
         def _do() -> str:
-            resp = io.request_browser("page_elements")
+            resp = io.request_browser("inspect_page", elements=True, waitForLoad=False, enforceSafe=False)
             _record_response_urls(resp)
             return format_page_response(resp)
         return _run_tool("konstela.inspect", "elementos da página", "Inspecionando os elementos da página…", _do)
@@ -510,18 +518,20 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
         def _do() -> str:
             if is_blocked_action(text) or _INJECTION_LINE_RE.search(text or ""):
                 return f"Bloqueado por segurança: ação sensível ou suspeita detectada ('{text}')."
-            payload: Dict[str, Any] = {}
+            payload: Dict[str, Any] = {"byElement": True}
             if (index or "").strip():
-                payload["index"] = str(index).strip().lstrip("eE")
+                idx_str = str(index).strip().lstrip("eE")
+                if idx_str.isdigit():
+                    payload["index"] = int(idx_str)
             if (text or "").strip():
-                payload["text"] = str(text).strip()
-            if not payload:
+                payload["query"] = str(text).strip()
+            if "index" not in payload and "query" not in payload:
                 return "Erro: informe index (ex: 'E1') ou text."
-            resp = io.request_browser("click", **payload)
-            if not resp or not resp.get("ok", True):
+            resp = io.request_browser("click_element", **payload)
+            if not resp or resp.get("error"):
                 return f"Erro ao clicar: {(resp or {}).get('error') or 'falha sem resposta'}"
             _record_response_urls(resp)
-            return f"Clique executado em {label}."
+            return f"Clique executado em {resp.get('clicked') or label}."
         return _run_tool("konstela.click", label[:80], f"Clicando em '{label[:40]}'…", _do)
 
     def type_text(index: str, value: str, submit: bool = False) -> str:
@@ -532,10 +542,10 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
             if _INJECTION_LINE_RE.search(value or ""):
                 return "Bloqueado por segurança: texto suspeito detectado."
             idx = str(index or "").strip().lstrip("eE")
-            if not idx:
+            if not idx or not idx.isdigit():
                 return "Erro: informe o índice do campo (ex: 'E2')."
-            resp = io.request_browser("type", index=idx, text=str(value), submit=bool(submit))
-            if not resp or not resp.get("ok", True):
+            resp = io.request_browser("fill_element", index=int(idx), value=str(value), submit=bool(submit))
+            if not resp or resp.get("error"):
                 return f"Erro ao digitar: {(resp or {}).get('error') or 'falha sem resposta'}"
             return f"Texto digitado no campo E{idx}" + (" e enviado." if submit else ".")
         return _run_tool("konstela.type", f"E{str(index).lstrip('eE')}", f"Preenchendo campo E{str(index).lstrip('eE')}…", _do)
@@ -544,10 +554,10 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
         """Seleciona uma opção em um campo <select> da página."""
         def _do() -> str:
             idx = str(index or "").strip().lstrip("eE")
-            if not idx or not (option or "").strip():
+            if not idx or not idx.isdigit() or not (option or "").strip():
                 return "Erro: informe index e option."
-            resp = io.request_browser("select", index=idx, option=str(option).strip())
-            if not resp or not resp.get("ok", True):
+            resp = io.request_browser("select_option", index=int(idx), option=str(option).strip())
+            if not resp or resp.get("error"):
                 return f"Erro ao selecionar: {(resp or {}).get('error') or 'falha sem resposta'}"
             return f"Opção '{option}' selecionada em E{idx}."
         return _run_tool("konstela.select", f"E{str(index).lstrip('eE')}: {option[:40]}", f"Selecionando '{option[:30]}'…", _do)
@@ -668,6 +678,16 @@ class _LocalAuthProxy:
                     self._send_json_error(413, "Payload too large")
                     return
                 body = self.rfile.read(length)
+                # Em modelos reasoning do Groq (openai/gpt-oss-*), reduz gasto de tokens/TPM para
+                # evitar throttling de 15-35s após chamadas de ferramentas.
+                if suffix == "/chat/completions" and "api.groq.com" in parent._target_base:
+                    try:
+                        parsed_body = json.loads(body.decode("utf-8"))
+                        if isinstance(parsed_body, dict) and str(parsed_body.get("model") or "").startswith("openai/gpt-oss"):
+                            parsed_body.setdefault("reasoning_effort", "low")
+                            body = json.dumps(parsed_body).encode("utf-8")
+                    except (ValueError, UnicodeDecodeError):
+                        pass
                 url = parent._target_base + suffix
                 req = urllib.request.Request(
                     url,
@@ -681,12 +701,27 @@ class _LocalAuthProxy:
                 )
                 try:
                     with urllib.request.urlopen(req, timeout=35) as resp:
-                        data = resp.read(_MAX_PROXY_BODY_BYTES)
+                        ct = resp.headers.get("Content-Type", "application/json")
                         self.send_response(resp.status)
-                        self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
-                        self.send_header("Content-Length", str(len(data)))
-                        self.end_headers()
-                        self.wfile.write(data)
+                        self.send_header("Content-Type", ct)
+                        if "text/event-stream" in ct.lower():
+                            self.send_header("Cache-Control", "no-cache")
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            sent = 0
+                            while sent < _MAX_PROXY_BODY_BYTES:
+                                chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(4096)
+                                if not chunk:
+                                    break
+                                sent += len(chunk)
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                            self.close_connection = True
+                        else:
+                            data = resp.read(_MAX_PROXY_BODY_BYTES)
+                            self.send_header("Content-Length", str(len(data)))
+                            self.end_headers()
+                            self.wfile.write(data)
                 except urllib.error.HTTPError as exc:
                     data = exc.read(1024 * 1024)
                     self.send_response(exc.code)
@@ -790,9 +825,9 @@ class AntigravityKonstelaServer:
         self._load_voice_info()
         self._load_cloud_brains()
         self.verified_urls: set[str] = set()
-        self.tools = build_browser_tools(self.io, self.verified_urls)
         self._busy_lock = threading.Lock()
         self._cancel_flag = threading.Event()
+        self.tools = build_browser_tools(self.io, self.verified_urls, self._cancel_flag)
         self._turn_queue: "asyncio.Queue[Dict[str, Any]]" = None  # type: ignore[assignment]
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._active_task: Optional[asyncio.Task[Any]] = None
@@ -1300,10 +1335,15 @@ class AntigravityKonstelaServer:
                 except StopAsyncIteration:
                     break
                 except asyncio.TimeoutError:
-                    if not reply_started:
+                    if not reply_started and not self._cancel_flag.is_set():
+                        hint = (
+                            "Tente novamente ou troque para outro modelo (Gemini/Groq)."
+                            if self.brain == "local"
+                            else "Tente novamente em instantes ou troque para outro modelo."
+                        )
                         self.io.emit(
                             "notice",
-                            text=f"O modelo ({self.model}) demorou demais para responder após a etapa anterior. Tente novamente ou troque para uma API externa (Gemini/Groq).",
+                            text=f"O modelo ({self.model}) demorou demais para responder agora. {hint}",
                             style="warn",
                         )
                     break
@@ -1346,6 +1386,7 @@ class AntigravityKonstelaServer:
                 style="info",
             )
         finally:
+            self._cancel_flag.set()
             self.io.emit("status", activity="", label="", levels=[])
             self.io.emit("busy", value=False)
 
