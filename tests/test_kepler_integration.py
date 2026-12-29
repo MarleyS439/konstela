@@ -36,7 +36,9 @@ def test_kepler_bridge_discovery_via_env():
         (kdir / "main.py").write_text("# kepler", encoding="utf-8")
         (kdir / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         prev = os.environ.get("KONSTELA_KEPLER_DIR")
+        prev_ag = os.environ.get("KONSTELA_ANTIGRAVITY")
         os.environ["KONSTELA_KEPLER_DIR"] = str(kdir)
+        os.environ["KONSTELA_ANTIGRAVITY"] = "0"
         try:
             found = kepler_bridge.find_kepler_dir()
             assert found == kdir
@@ -47,6 +49,10 @@ def test_kepler_bridge_discovery_via_env():
                 os.environ.pop("KONSTELA_KEPLER_DIR", None)
             else:
                 os.environ["KONSTELA_KEPLER_DIR"] = prev
+            if prev_ag is None:
+                os.environ.pop("KONSTELA_ANTIGRAVITY", None)
+            else:
+                os.environ["KONSTELA_ANTIGRAVITY"] = prev_ag
 
 
 def test_kepler_client_events_and_lazy_start():
@@ -106,7 +112,9 @@ def test_kepler_client_events_and_lazy_start():
         client.setMode("hibrido")
         client.setModel("qwen2.5:3b")
         assert sent[0]["text"] == "/hybrid"
-        assert sent[1]["text"] == "/model qwen2.5:3b"
+        assert sent[1] == {"type": "switch_brain", "provider": "local", "model": "qwen2.5:3b"}
+        client.setBrainModel("gemini", "gemini-2.5-flash")
+        assert sent[2] == {"type": "switch_brain", "provider": "gemini", "model": "gemini-2.5-flash"}
 
         previews = []
         client.linkPreview.connect(lambda u, t, d, f: previews.append((u, t, d, f)))

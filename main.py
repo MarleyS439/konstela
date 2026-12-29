@@ -49,7 +49,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.41"
+APP_VERSION = "1.0.42"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -386,6 +386,9 @@ class Store(QObject):
         self._settings.setdefault("forceDark", False)
         self._settings.setdefault("keplerEnabled", False)
         self._settings.setdefault("keplerHideDuringResearch", True)
+        self._settings.setdefault("keplerEngine", "kepler")
+        self._settings.setdefault("keplerInteractiveResearch", False)
+        self._settings.setdefault("keplerWakeWord", False)
         self._settings.setdefault("hiddenTopSites", [])
         self._settings.setdefault("clearOnExit", {"enabled": False, "history": True, "cookies": True,
                                                   "cache": True, "siteData": True})
@@ -1590,6 +1593,48 @@ class Store(QObject):
     @Slot(bool)
     def setKeplerHideDuringResearch(self, on):
         self._settings["keplerHideDuringResearch"] = bool(on)
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    @Property(str, notify=prefsChanged)
+    def keplerEngine(self):
+        val = str(self._settings.get("keplerEngine") or "kepler").strip().lower()
+        return val if val in ("kepler", "antigravity") else "kepler"
+
+    @Slot(str)
+    def setKeplerEngine(self, engine):
+        val = str(engine or "kepler").strip().lower()
+        if val not in ("kepler", "antigravity"):
+            val = "kepler"
+        if self._settings.get("keplerEngine") == val:
+            return
+        self._settings["keplerEngine"] = val
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    @Property(bool, notify=prefsChanged)
+    def keplerInteractiveResearch(self):
+        return self._settings.get("keplerInteractiveResearch", False) is True
+
+    @Slot(bool)
+    def setKeplerInteractiveResearch(self, on):
+        val = bool(on)
+        if self._settings.get("keplerInteractiveResearch", False) is val:
+            return
+        self._settings["keplerInteractiveResearch"] = val
+        self._save_settings()
+        self.prefsChanged.emit()
+
+    @Property(bool, notify=prefsChanged)
+    def keplerWakeWord(self):
+        return self._settings.get("keplerWakeWord", False) is True
+
+    @Slot(bool)
+    def setKeplerWakeWord(self, on):
+        val = bool(on)
+        if self._settings.get("keplerWakeWord", False) is val:
+            return
+        self._settings["keplerWakeWord"] = val
         self._save_settings()
         self.prefsChanged.emit()
 
@@ -6691,6 +6736,9 @@ class KeplerClient(QObject):
     detailsChanged = Signal()
     messagesChanged = Signal()
     statusChanged = Signal()
+    progressChanged = Signal()
+    availabilityChanged = Signal()
+    wakeDetected = Signal()
     askChanged = Signal()
     browserActionRequested = Signal("QVariantMap")
     browserRequestReceived = Signal(int, str, "QVariantMap")
@@ -6704,7 +6752,13 @@ class KeplerClient(QObject):
         super().__init__(parent)
         self._store = store
         self._sock_path = os.environ.get("KONSTELA_KEPLER_SOCK", "").strip()
-        self._available = bool(os.environ.get("KONSTELA_KEPLER_AVAILABLE") == "1" or find_kepler_dir() is not None)
+        self._available = bool(
+            os.environ.get("KONSTELA_KEPLER_AVAILABLE") == "1"
+            or find_kepler_dir() is not None
+        )
+        self._active_engine = self._store.keplerEngine
+        self._active_interactive = self._store.keplerInteractiveResearch
+        self._active_wake = self._store.keplerWakeWord
         self._socket = None
         self._process = None
         self._buffer = b""
@@ -6727,6 +6781,9 @@ class KeplerClient(QObject):
         self._status_activity = ""
         self._status_label = ""
         self._levels = []
+        self._progress_steps = []
+        self._progress_has_action = False
+        self._cancelled_by_user = False
         self._error = ""
         self._msg_model = KeplerMessagesModel(max_rows=self.MAX_MESSAGES, parent=self)
         self._reply_idx = -1
@@ -6762,6 +6819,78 @@ class KeplerClient(QObject):
             self._pending_ask = {}
             self.messagesChanged.emit()
             self.askChanged.emit()
+            self._active_engine = self._store.keplerEngine
+            return
+        new_engine = self._store.keplerEngine
+        if new_engine != self._active_engine:
+            self._active_engine = new_engine
+            if self._running:
+                self.stop()
+                self._models = []
+                self._brains = []
+                self._error = ""
+                self.detailsChanged.emit()
+                self._append_msg({
+                    "kind": "notice",
+                    "text": f"Motor alterado para {'Antigravity SDK' if new_engine == 'antigravity' else 'Kepler padrão'}. Reiniciando…",
+                    "detail": "info",
+                    "ok": True,
+                    "items": [],
+                })
+                if self._store.keplerEnabled:
+                    # Pequena folga para o supervisor (kepler_bridge.py) encerrar o processo anterior
+                    # antes de abrir a nova conexão no mesmo socket Unix.
+                    def _restart():
+                        if self._store.keplerEnabled and not self._running and self._active_engine == new_engine:
+                            self.ensureStarted()
+                    QTimer.singleShot(200, _restart)
+
+        new_interactive = self._store.keplerInteractiveResearch
+        if new_interactive != self._active_interactive:
+            self._active_interactive = new_interactive
+            if self._running:
+                self._send_json({"type": "research_mode", "interactive": new_interactive})
+        new_wake = self._store.keplerWakeWord
+        if new_wake != self._active_wake:
+            self._active_wake = new_wake
+            if not new_wake:
+                self._remove_wake_notices()
+            if self._running:
+                self._send_json({"type": "wakeword", "enabled": new_wake})
+            elif new_wake and self._store.keplerEnabled:
+                self.ensureStarted()
+
+    def _remove_wake_notices(self):
+        rows = self._msg_model._rows
+        kept = [r for r in rows if not (r.get("kind") == "notice" and str(r.get("text") or "").startswith("Escuta ativa"))]
+        if len(kept) != len(rows):
+            self._msg_model.beginResetModel()
+            self._msg_model._rows = kept
+            self._msg_model.endResetModel()
+            self._msg_model.countChanged.emit()
+            self.messagesChanged.emit()
+
+    @Property(bool, notify=availabilityChanged)
+    def keplerInstalled(self):
+        return self._available
+
+    @Property(str, constant=True)
+    def installCommand(self):
+        return "curl -fsSL https://raw.githubusercontent.com/MarleyS439/kepler/master/install.sh | bash"
+
+    @Slot()
+    def refreshAvailability(self):
+        self._available = bool(
+            os.environ.get("KONSTELA_KEPLER_AVAILABLE") == "1"
+            or find_kepler_dir() is not None
+        )
+        self.availabilityChanged.emit()
+        self.stateChanged.emit()
+
+    @Property(bool, notify=availabilityChanged)
+    def antigravityAvailable(self):
+        from kepler_bridge import find_antigravity_dir
+        return find_antigravity_dir() is not None
 
     @Property(bool, constant=True)
     def available(self):
@@ -6882,6 +7011,95 @@ class KeplerClient(QObject):
     def levels(self):
         return self._levels
 
+    @Property(str, notify=statusChanged)
+    def statusActivity(self):
+        return self._status_activity
+
+    @Property("QVariantList", notify=statusChanged)
+    def audioLevels(self):
+        return list(self._levels)
+
+    @Property("QVariantList", notify=progressChanged)
+    def progressSteps(self):
+        return list(self._progress_steps)
+
+    @Property(bool, notify=progressChanged)
+    def progressHasAction(self):
+        return bool(self._progress_has_action)
+
+    @Property(bool, notify=progressChanged)
+    def progressCancelled(self):
+        return bool(self._cancelled_by_user)
+
+    @Slot()
+    def dismissProgress(self):
+        if self._progress_steps or self._progress_has_action or self._cancelled_by_user:
+            self._progress_steps = []
+            self._progress_has_action = False
+            self._cancelled_by_user = False
+            self.progressChanged.emit()
+
+    def _reset_progress(self):
+        if self._progress_steps or self._progress_has_action or self._cancelled_by_user:
+            self._progress_steps = []
+            self._progress_has_action = False
+            self._cancelled_by_user = False
+            self.progressChanged.emit()
+
+    def _set_active_step(self, label: str, detail: str = ""):
+        clean = (label or "").strip()
+        if not clean:
+            return
+        steps = list(self._progress_steps)
+        if steps and steps[-1].get("state") == "active":
+            if steps[-1].get("label") == clean and steps[-1].get("detail") == detail:
+                return
+            steps[-1] = {"label": clean, "detail": detail, "state": "active"}
+        else:
+            steps.append({"label": clean, "detail": detail, "state": "active"})
+        # Mantém enxuto para não poluir o painel em fluxos longos
+        self._progress_steps = steps[-12:]
+        self.progressChanged.emit()
+
+    def _finish_active_step(self, ok: bool = True, label: str = "", detail: str = ""):
+        steps = list(self._progress_steps)
+        state = "done" if ok else "error"
+        clean_label = (label or "").strip()
+        clean_detail = (detail or "").strip()
+        if steps and steps[-1].get("state") == "active":
+            prev_label = steps[-1].get("label") or ""
+            steps[-1] = {
+                "label": clean_label or prev_label,
+                "detail": clean_detail or steps[-1].get("detail") or "",
+                "state": state,
+            }
+        elif clean_label:
+            steps.append({"label": clean_label, "detail": clean_detail, "state": state})
+        else:
+            return
+        self._progress_steps = steps[-12:]
+        self.progressChanged.emit()
+
+    def _finalize_progress(self):
+        if not self._progress_steps:
+            return
+        changed = False
+        steps = []
+        for s in self._progress_steps:
+            if s.get("state") == "active":
+                if self._cancelled_by_user:
+                    steps.append({**s, "label": "Interrompido por você", "state": "error"})
+                else:
+                    steps.append({**s, "state": "done"})
+                changed = True
+            else:
+                steps.append(s)
+        if changed:
+            self._progress_steps = steps
+            self.progressChanged.emit()
+        elif self._cancelled_by_user:
+            self.progressChanged.emit()
+
     @Property(str, notify=stateChanged)
     def errorText(self):
         return self._error
@@ -6920,6 +7138,9 @@ class KeplerClient(QObject):
             self.stateChanged.emit()
             sock.connectToServer(self._sock_path)
             self._send_json(self._hello_payload())
+            self._send_json({"type": "research_mode", "interactive": self._store.keplerInteractiveResearch})
+            if self._store.keplerWakeWord:
+                self._send_json({"type": "wakeword", "enabled": True})
             self._send_json({"type": "details"})
             return
 
@@ -6940,6 +7161,9 @@ class KeplerClient(QObject):
         self.stateChanged.emit()
         proc.start(cmd[0], cmd[1:])
         self._send_json(self._hello_payload())
+        self._send_json({"type": "research_mode", "interactive": self._store.keplerInteractiveResearch})
+        if self._store.keplerWakeWord:
+            self._send_json({"type": "wakeword", "enabled": True})
         self._send_json({"type": "details"})
 
     def _on_connected(self):
@@ -7078,10 +7302,14 @@ class KeplerClient(QObject):
             self.detailsChanged.emit()
             self.stateChanged.emit()
         elif kind == "busy":
+            was_busy = self._busy
             self._busy = bool(msg.get("value"))
+            if self._busy and not was_busy:
+                self._cancelled_by_user = False
             if not self._busy:
                 self._flush_messages()
                 self._reply_idx = -1
+                self._finalize_progress()
             self.stateChanged.emit()
         elif kind == "status":
             act = str(msg.get("activity") or "")
@@ -7095,14 +7323,21 @@ class KeplerClient(QObject):
                     label = "Ouvindo…" if self._status_speaking else "Pode falar…"
                 elif self._speaking_reply:
                     label = "Falando…"
+                elif self._active_wake and not self._busy:
+                    label = "Escuta ativa · 'Kepler'"
             self._status_label = label
             lv = msg.get("levels")
             self._levels = list(lv) if (isinstance(lv, list) and act) else []
+            if act == "working" and label:
+                self._set_active_step(label)
             self.statusChanged.emit()
         elif kind == "user":
             self._reply_idx = -1
+            self._reset_progress()
             self._append_msg({"kind": "user", "text": str(msg.get("text") or ""), "detail": "", "ok": True, "items": []})
         elif kind == "reply":
+            self._finish_active_step(ok=True)
+            self._set_active_step("Escrevendo resposta…")
             self._reply_idx = self._append_msg({"kind": "assistant", "text": "", "detail": str(msg.get("note") or ""), "ok": True, "items": []})
         elif kind == "text":
             delta = str(msg.get("delta") or "")
@@ -7116,9 +7351,23 @@ class KeplerClient(QObject):
             detail = str(msg.get("detail") or "")
             if msg.get("error"):
                 detail = (detail + " — " if detail else "") + str(msg["error"])
+            ok_tool = bool(msg.get("ok", True))
+            self._progress_has_action = True
+            self._finish_active_step(ok=ok_tool, label=title or "Ação do navegador", detail=detail)
             img = str(msg.get("image") or "")
             items = [{"image": img}] if img else []
-            self._append_msg({"kind": "tool", "text": title, "detail": detail, "ok": bool(msg.get("ok", True)), "items": items})
+            self._append_msg({"kind": "tool", "text": title, "detail": detail, "ok": ok_tool, "items": items})
+        elif kind == "wake_state":
+            active = bool(msg.get("active"))
+            word = str(msg.get("word") or "Kepler")
+            self._remove_wake_notices()
+            if active:
+                self._status_label = f"Escuta ativa · '{word}'" if not self._busy and not self._listening and not self._speaking_reply else self._status_label
+            elif self._status_label.startswith("Escuta ativa"):
+                self._status_label = ""
+            self.statusChanged.emit()
+        elif kind == "wake_detected":
+            self.wakeDetected.emit()
         elif kind == "search_results":
             results = msg.get("results") or []
             if results:
@@ -7221,6 +7470,7 @@ class KeplerClient(QObject):
             self._pending_delta.clear()
             self._msg_model.clear()
             self._reply_idx = -1
+            self._reset_progress()
             self.messagesChanged.emit()
         elif kind == "browser_action":
             self.browserActionRequested.emit(msg)
@@ -7235,6 +7485,15 @@ class KeplerClient(QObject):
     def sendMessage(self, text: str, page_context=None):
         clean = (text or "").strip()
         if not clean or not self._store.keplerEnabled:
+            return
+        if clean.startswith("/"):
+            self._append_msg({
+                "kind": "notice",
+                "text": "Comandos com '/' não ficam disponíveis no Konstela. Use o seletor de modelos e os controles do painel.",
+                "detail": "info",
+                "ok": True,
+                "items": [],
+            })
             return
         self.ensureStarted()
         payload = {"type": "message", "text": clean, "quiet": False}
@@ -7300,7 +7559,10 @@ class KeplerClient(QObject):
         self.ensureStarted()
         self._mode = mode
         self.stateChanged.emit()
-        self._send_json({"type": "message", "text": cmd, "quiet": True})
+        if self._store.keplerEngine == "antigravity":
+            self._send_json({"type": "set_mode", "mode": mode})
+        else:
+            self._send_json({"type": "message", "text": cmd, "quiet": True})
 
     @Slot()
     def requestDetails(self):
@@ -7315,20 +7577,23 @@ class KeplerClient(QObject):
         if not clean or not self._store.keplerEnabled:
             return
         self.ensureStarted()
-        if self._brain != "local":
-            self._send_json({"type": "message", "text": "/brain local", "quiet": True})
-        self._send_json({"type": "message", "text": f"/model {clean}", "quiet": True})
+        self._brain = "local"
+        self._model = clean
+        self.stateChanged.emit()
+        self._send_json({"type": "switch_brain", "provider": "local", "model": clean})
 
     @Slot(str, str)
     def setBrainModel(self, provider: str, model_name: str = ""):
-        prov = (provider or "").strip()
+        prov = (provider or "").strip().lower()
         if not prov or not self._store.keplerEnabled:
             return
         self.ensureStarted()
         mod = (model_name or "").strip()
+        self._brain = prov
         if mod:
-            self._send_json({"type": "brain_model", "provider": prov, "model": mod})
-        self._send_json({"type": "message", "text": f"/brain {prov}" + (f" {mod}" if mod else ""), "quiet": True})
+            self._model = mod
+        self.stateChanged.emit()
+        self._send_json({"type": "switch_brain", "provider": prov, "model": mod})
 
     @Slot(str, str)
     def switchFallbackModel(self, provider: str, model_name: str = ""):
@@ -7352,6 +7617,15 @@ class KeplerClient(QObject):
 
     @Slot()
     def cancel(self):
+        self._cancelled_by_user = True
+        self._finalize_progress()
+        self._append_msg({
+            "kind": "notice",
+            "text": "Você interrompeu a pesquisa do Kepler.",
+            "detail": "info",
+            "ok": True,
+            "items": [],
+        })
         if self._running:
             self._send_json({"type": "cancel"})
         if self._listening and not self._busy:
@@ -7360,6 +7634,10 @@ class KeplerClient(QObject):
             self._status_activity = ""
             self._status_label = ""
             self._levels = []
+            self.statusChanged.emit()
+        elif self._status_activity == "working" and not self._busy:
+            self._status_activity = ""
+            self._status_label = ""
             self.statusChanged.emit()
 
     @Slot(int, bool)
@@ -7442,13 +7720,34 @@ class KeplerClient(QObject):
 
     def stop(self):
         self.setKeepScreenAwake(False)
-        if self._socket is not None:
-            self._socket.disconnectFromServer()
-            self._socket.close()
-        if self._process is not None and self._process.state() != QProcess.ProcessState.NotRunning:
-            self._process.closeWriteChannel()
-            if not self._process.waitForFinished(1500):
-                self._process.terminate()
+        sock = self._socket
+        self._socket = None
+        if sock is not None:
+            try:
+                sock.disconnected.disconnect(self._on_disconnected)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                sock.readyRead.disconnect(self._on_ready_read)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                sock.errorOccurred.disconnect(self._on_socket_error)
+            except (RuntimeError, TypeError):
+                pass
+            sock.disconnectFromServer()
+            sock.close()
+        proc = self._process
+        self._process = None
+        if proc is not None:
+            try:
+                proc.finished.disconnect(self._on_disconnected)
+            except (RuntimeError, TypeError):
+                pass
+            if proc.state() != QProcess.ProcessState.NotRunning:
+                proc.closeWriteChannel()
+                if not proc.waitForFinished(1500):
+                    proc.terminate()
         self._on_disconnected()
 
 

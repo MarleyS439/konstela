@@ -66,47 +66,44 @@ Item {
         modules: [
             KirigamiSettings.ConfigurationModule {
                 moduleId: "general"; text: "Geral"; icon.name: "preferences-system"
-                keywords: ["navegador padrão", "buscador", "pesquisa", "modo escuro", "aparência", "kepler", "assistente", "voz"]
+                keywords: ["navegador padrão", "buscador", "pesquisa", "janelas", "fechar", "confirmar"]
                 page: () => generalPage
             },
             KirigamiSettings.ConfigurationModule {
+                moduleId: "appearance"; text: "Aparência e abas"; icon.name: "preferences-desktop-theme"
+                keywords: ["modo escuro", "aparência", "tema", "onda", "áudio", "abas", "verticais", "lateral"]
+                page: () => appearancePage
+            },
+            KirigamiSettings.ConfigurationModule {
+                moduleId: "kepler"; text: "Assistente Kepler"; icon.name: "dialog-messages"
+                keywords: ["kepler", "assistente", "ia", "antigravity", "motor", "voz", "microfone", "pesquisa"]
+                page: () => keplerPage
+            },
+            KirigamiSettings.ConfigurationModule {
                 moduleId: "sync"; text: "Conta e sincronização"; icon.name: "folder-cloud"
+                keywords: ["nextcloud", "sincronização", "backup", "conta", "nuvem"]
                 visible: !!view.sync
                 page: () => syncPage
             },
             KirigamiSettings.ConfigurationModule {
-                moduleId: "privacy"; text: "Privacidade"; icon.name: "view-private"
-                keywords: ["bloqueador", "anúncios", "apagar", "dados", "cookies", "histórico"]
+                moduleId: "privacy"; text: "Privacidade e bloqueio"; icon.name: "view-private"
+                keywords: ["bloqueador", "anúncios", "rastreadores", "listas", "dns", "regras", "apagar", "dados", "cookies", "histórico"]
                 page: () => privacyPage
             },
             KirigamiSettings.ConfigurationModule {
-                moduleId: "passwords"; text: "Senhas"; icon.name: "dialog-password"
-                keywords: ["senha mestra", "kwallet", "bloquear"]
-                page: () => passwordsPage
-            },
-            KirigamiSettings.ConfigurationModule {
-                moduleId: "permissions"; text: "Permissões dos sites"; icon.name: "security-medium"
-                keywords: ["câmera", "microfone", "localização", "notificações", "tela"]
-                page: () => permissionsPage
-            },
-            KirigamiSettings.ConfigurationModule {
-                moduleId: "security"; text: "Segurança"; icon.name: "security-high"
-                keywords: ["isolamento", "sandbox", "landlock", "registro", "motor"]
+                moduleId: "security"; text: "Segurança e senhas"; icon.name: "security-high"
+                keywords: ["senha mestra", "senhas", "kwallet", "bloquear", "permissões", "câmera", "microfone", "localização", "notificações", "isolamento", "sandbox", "bubblewrap", "landlock", "registro", "motor"]
                 page: () => securityPage
             },
             KirigamiSettings.ConfigurationModule {
                 moduleId: "performance"; text: "Desempenho"; icon.name: "speedometer"
-                keywords: ["memória", "ram", "abas", "repouso", "congelar", "descartar", "recursos"]
+                keywords: ["memória", "ram", "abas", "repouso", "congelar", "descartar", "vídeo", "gpu", "recursos"]
                 page: () => performancePage
             },
             KirigamiSettings.ConfigurationModule {
-                moduleId: "plasma"; text: "Integração com o Plasma"; icon.name: "plasma"
-                keywords: ["kde connect", "downloads", "barra de tarefas", "atividades", "krunner", "dolphin"]
+                moduleId: "plasma"; text: "Sistema e extensões"; icon.name: "plasma"
+                keywords: ["plasma", "kde connect", "downloads", "barra de tarefas", "atividades", "krunner", "dolphin", "extensões", "complementos"]
                 page: () => plasmaPage
-            },
-            KirigamiSettings.ConfigurationModule {
-                moduleId: "extensions"; text: "Extensões"; icon.name: "plugins"
-                page: () => extensionsPage
             },
             KirigamiSettings.ConfigurationModule {
                 moduleId: "about"; text: "Sobre o Konstela"; icon.name: "help-about"
@@ -168,6 +165,22 @@ Item {
                 }
             }
 
+            FormCard.FormHeader { title: "Janelas" }
+            FormCard.FormCard {
+                FormCard.FormSwitchDelegate {
+                    text: "Confirmar antes de fechar várias abas"
+                    description: "Pergunta antes de fechar uma janela com mais de uma aba aberta"
+                    checked: view.store ? view.store.confirmCloseTabs : true
+                    onToggled: view.store.setConfirmCloseTabs(checked)
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Aparência e abas
+    Component {
+        id: appearancePage
+        FormCard.FormCardPage {
             FormCard.FormHeader { title: "Aparência" }
             FormCard.FormCard {
                 FormCard.FormSwitchDelegate {
@@ -195,16 +208,6 @@ Item {
                 }
             }
 
-            FormCard.FormHeader { title: "Janelas" }
-            FormCard.FormCard {
-                FormCard.FormSwitchDelegate {
-                    text: "Confirmar antes de fechar várias abas"
-                    description: "Pergunta antes de fechar uma janela com mais de uma aba aberta"
-                    checked: view.store ? view.store.confirmCloseTabs : true
-                    onToggled: view.store.setConfirmCloseTabs(checked)
-                }
-            }
-
             FormCard.FormHeader { title: "Abas" }
             FormCard.FormCard {
                 FormCard.FormSwitchDelegate {
@@ -214,18 +217,86 @@ Item {
                     onToggled: view.store.setVerticalTabs(checked)
                 }
             }
+        }
+    }
 
-            FormCard.FormHeader { title: "Assistente Kepler" }
+    // ---------------------------------------------------------------- Assistente Kepler
+    Component {
+        id: keplerPage
+        FormCard.FormCardPage {
+            FormCard.FormHeader { title: "Módulo Kepler" }
             FormCard.FormCard {
+                FormCard.FormTextDelegate {
+                    visible: !(view.kepler && view.kepler.keplerInstalled)
+                    icon.name: "download"
+                    text: "Módulo Kepler não instalado"
+                    description: "O Kepler é um módulo opcional e separado do navegador. Baixe e configure o Kepler primeiro para ativar o assistente de voz e navegação no Konstela."
+                }
+                FormCard.FormDelegateSeparator { visible: !(view.kepler && view.kepler.keplerInstalled) }
+                FormCard.FormButtonDelegate {
+                    visible: !(view.kepler && view.kepler.keplerInstalled)
+                    text: "Baixar Kepler (GitHub)…"
+                    icon.name: "internet-web-browser"
+                    onClicked: {
+                        view.close()
+                        view.window.navigate("https://github.com/MarleyS439/kepler", true)
+                    }
+                }
+                FormCard.FormDelegateSeparator { visible: !(view.kepler && view.kepler.keplerInstalled) }
+                FormCard.FormButtonDelegate {
+                    visible: !(view.kepler && view.kepler.keplerInstalled)
+                    text: "Copiar comando de instalação"
+                    description: view.kepler ? view.kepler.installCommand : ""
+                    icon.name: "edit-copy"
+                    onClicked: if (view.store && view.kepler) view.store.copyText(view.kepler.installCommand)
+                }
+                FormCard.FormDelegateSeparator { visible: !(view.kepler && view.kepler.keplerInstalled) }
+                FormCard.FormButtonDelegate {
+                    visible: !(view.kepler && view.kepler.keplerInstalled)
+                    text: "Verificar instalação novamente"
+                    icon.name: "view-refresh"
+                    onClicked: if (view.kepler) view.kepler.refreshAvailability()
+                }
                 FormCard.FormSwitchDelegate {
-                    text: "Ativar painel lateral do Kepler"
-                    description: view.kepler && !view.kepler.available
-                                 ? "Opcional. Instalação do Kepler não encontrada neste computador."
-                                 : "Opcional. Só inicia quando o painel for aberto (baixo uso de memória) para resumir páginas, ler a tela, pesquisar e operar abas por voz."
-                    enabled: !!(view.kepler && view.kepler.available) || !!(view.store && view.store.keplerEnabled)
+                    visible: !!(view.kepler && view.kepler.keplerInstalled) || !!(view.store && view.store.keplerEnabled)
+                    text: "Ativar assistente Kepler"
+                    description: "Módulo opcional. Só inicia quando o painel for aberto ou com a escuta por palavra ativa."
                     checked: view.store ? view.store.keplerEnabled : false
                     onToggled: view.store.setKeplerEnabled(checked)
                 }
+                FormCard.FormDelegateSeparator { visible: !!(view.store && view.store.keplerEnabled) }
+                FormCard.FormComboBoxDelegate {
+                    visible: !!(view.store && view.store.keplerEnabled)
+                    text: "Motor do assistente"
+                    description: "Escolha entre o motor padrão do Kepler ou o Antigravity SDK (ambos com voz, microfone e APIs configuradas no KWallet)."
+                    model: [
+                        "Kepler padrão",
+                        "Antigravity SDK"
+                    ]
+                    enabled: (view.store && view.store.keplerEngine === "antigravity")
+                             || !!(view.kepler && view.kepler.antigravityAvailable)
+                    currentIndex: (view.store && view.store.keplerEngine === "antigravity") ? 1 : 0
+                    onActivated: (index) => {
+                        if (view.store) view.store.setKeplerEngine(index === 1 ? "antigravity" : "kepler")
+                    }
+                }
+                FormCard.FormDelegateSeparator { visible: !!(view.store && view.store.keplerEnabled) }
+                FormCard.FormSwitchDelegate {
+                    visible: !!(view.store && view.store.keplerEnabled)
+                    text: "Pesquisa interativa (manipular abas)"
+                    description: "Ligado: abre e navega entre abas autonomamente. Desligado: pesquisa direta sem manipular abas, exceto música/vídeo ou pedido explícito."
+                    checked: view.store ? view.store.keplerInteractiveResearch : false
+                    onToggled: if (view.store) view.store.setKeplerInteractiveResearch(checked)
+                }
+                FormCard.FormDelegateSeparator { visible: !!(view.store && view.store.keplerEnabled) }
+                FormCard.FormSwitchDelegate {
+                    visible: !!(view.store && view.store.keplerEnabled)
+                    text: "Escuta por palavra ('Kepler') — openWakeWord"
+                    description: "Mantém o painel recolhido e exibe a Aura de voz no estilo KDE Plasma; diga 'Kepler' para falar."
+                    checked: view.store ? view.store.keplerWakeWord : false
+                    onToggled: if (view.store) view.store.setKeplerWakeWord(checked)
+                }
+                FormCard.FormDelegateSeparator { visible: !!(view.store && view.store.keplerEnabled) }
                 FormCard.FormComboBoxDelegate {
                     visible: !!(view.store && view.store.keplerEnabled)
                     text: "Painel lateral durante a pesquisa"
@@ -243,7 +314,7 @@ Item {
         }
     }
 
-    // ---------------------------------------------------------------- Privacidade
+    // ---------------------------------------------------------------- Conta e sincronização
     Component {
         id: syncPage
         FormCard.FormCardPage {
@@ -741,11 +812,11 @@ Item {
         }
     }
 
-    // ---------------------------------------------------------------- Senhas
+    // ---------------------------------------------------------------- Segurança e senhas
     Component {
-        id: passwordsPage
+        id: securityPage
         FormCard.FormCardPage {
-            FormCard.FormHeader { title: "Senha mestra" }
+            FormCard.FormHeader { title: "Senha mestra e senhas" }
             FormCard.FormCard {
                 FormCard.FormTextDelegate {
                     icon.name: !view.passwords ? "" : view.passwords.state === "setup" ? "dialog-warning"
@@ -778,13 +849,7 @@ Item {
                     onClicked: view.showInSidebar("passwords")
                 }
             }
-        }
-    }
 
-    // ---------------------------------------------------------------- Permissões
-    Component {
-        id: permissionsPage
-        FormCard.FormCardPage {
             FormCard.FormHeader { title: "Permissões dos sites" }
             FormCard.FormCard {
                 FormCard.FormTextDelegate {
@@ -808,13 +873,7 @@ Item {
                     onClicked: view.permissions.revokeAllMedia()
                 }
             }
-        }
-    }
 
-    // ---------------------------------------------------------------- Segurança
-    Component {
-        id: securityPage
-        FormCard.FormCardPage {
             FormCard.FormHeader { title: "Isolamento" }
             FormCard.FormCard {
                 FormCard.FormSwitchDelegate {
@@ -1118,14 +1177,7 @@ Item {
                     onClicked: view.plasma.refreshDevices()
                 }
             }
-            Component.onCompleted: if (view.plasma) view.plasma.refreshDevices()
-        }
-    }
 
-    // ---------------------------------------------------------------- Extensões
-    Component {
-        id: extensionsPage
-        FormCard.FormCardPage {
             FormCard.FormHeader { title: "Extensões" }
             FormCard.FormCard {
                 FormCard.FormTextDelegate {
@@ -1142,6 +1194,7 @@ Item {
                     onClicked: view.showInSidebar("extensions")
                 }
             }
+            Component.onCompleted: if (view.plasma) view.plasma.refreshDevices()
         }
     }
 

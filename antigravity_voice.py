@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+# © 2026 MarleyS439. Todos os direitos reservados.
+# SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
+"""Helper leve de microfone (STT) e voz (TTS) para o motor Antigravity SDK no Konstela.
+
+Reaproveita o `.venv` e os módulos de áudio já instalados do Kepler (`faster-whisper`,
+`piper-tts`, `sounddevice`), evitando duplicar modelos ou bibliotecas pesadas.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List
+
+
+def _emit(event_type: str, **payload: Any) -> None:
+    print(json.dumps({"type": event_type, **payload}, ensure_ascii=False), flush=True)
+
+
+def _setup_kepler_path(kepler_dir: Path) -> None:
+    src = kepler_dir / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    if str(kepler_dir) not in sys.path:
+        sys.path.insert(0, str(kepler_dir))
+
+
+def cmd_info(kepler_dir: Path) -> int:
+    _setup_kepler_path(kepler_dir)
+    try:
+        from config import config
+        voices = list(getattr(config, "PIPER_VOICES", ()) or ())
+        whisper_models = list(getattr(config, "WHISPER_MODELS", ("tiny", "base", "small", "medium", "groq")) or ())
+        _emit(
+            "info",
+            voice=str(getattr(config, "PIPER_VOICE", "") or ""),
+            voice_speed=float(getattr(config, "VOICE_SPEED", 1.0) or 1.0),
+            voices=[str(v) for v in voices],
+            whisper=str(getattr(config, "WHISPER_MODEL", "base") or "base"),
+            whisper_models=[str(m) for m in whisper_models],
+        )
+        return 0
+    except Exception as exc:
+        _emit("error", message=str(exc))
+        return 1
+
+
+def cmd_listen(kepler_dir: Path, whisper_model: str = "") -> int:
+    _setup_kepler_path(kepler_dir)
+    try:
+        import numpy as np
+        import sounddevice as sd
+        from audio import microphone
+        from audio.tts import play_tone
+        from config import config
+
+        if whisper_model and whisper_model in getattr(config, "WHISPER_MODELS", ()):
+            try:
+                config.set_whisper_model(whisper_model)
+            except Exception:
+                pass
+
+        frames: List[np.ndarray] = []
+
+        def callback(indata: np.ndarray, _frames: int, _t: Any, _status: Any) -> None:
+            frames.append(indata.copy())
+
+        _emit("status", activity="listening", label="Pode falar…", levels=[0] * 12, speaking=False)
+        play_tone("start")
+
+        sr = int(getattr(config, "SAMPLE_RATE", 16000) or 16000)
+        stream = sd.InputStream(samplerate=sr, channels=1, dtype="int16", blocksize=1024, callback=callback)
+        stream.start()
+
+        has_spoken = False
+        silence_start = None
+        started = time.monotonic()
+        speech_start_idx = 0
+        max_seconds = 25.0
+        silence_limit = 1.4
+
+        try:
+            time.sleep(0.25)
+            calib = [microphone.rms(f) for f in frames[-6:]]
+            noise_floor = float(np.percentile(calib, 25)) if calib else 250.0
+            threshold = max(220.0, noise_floor * 1.5)
+
+            while time.monotonic() - started < max_seconds:
+                time.sleep(0.06)
+                if not frames:
+                    continue
+                energy = microphone.rms(frames[-1])
+                level = min(7, int((energy / max(threshold, 1.0)) * 3.0))
+                speaking = energy >= threshold
+                if speaking:
+                    if not has_spoken:
+                        has_spoken = True
+                        speech_start_idx = max(0, len(frames) - 4)
+                    silence_start = None
+                elif has_spoken:
+                    if silence_start is None:
+                        silence_start = time.monotonic()
+                    elif time.monotonic() - silence_start >= silence_limit:
+                        break
+                levels = [level] * 12
+                _emit(
+                    "status",
+                    activity="listening",
+                    label="Ouvindo…" if has_spoken else "Pode falar…",
+                    levels=levels,
+                    speaking=speaking,
+                )
+        finally:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+
+        if not has_spoken or not frames:
+            _emit("transcript", text="")
+            return 0
+
+        play_tone("stop")
+        _emit("status", activity="working", label="Transcrevendo sua fala…", levels=[], speaking=False)
+        raw = np.concatenate(frames[speech_start_idx:], axis=0).astype(np.float32).flatten() / 32768.0
+        text = str(microphone.transcribe(raw) or "").strip()
+        _emit("transcript", text=text)
+        return 0
+    except Exception as exc:
+        _emit("error", message=f"Falha no microfone: {exc}")
+        return 1
+
+
+def cmd_speak(kepler_dir: Path, voice: str = "", speed: float = -1.0) -> int:
+    _setup_kepler_path(kepler_dir)
+    text = sys.stdin.read().strip()
+    if not text:
+        return 0
+    try:
+        from audio import tts
+        from config import config
+
+        if voice:
+            try:
+                config.set_piper_voice(voice)
+            except Exception:
+                pass
+        if speed and speed > 0:
+            try:
+                config.set_voice_speed(float(speed))
+            except Exception:
+                pass
+
+        _emit("status", activity="speaking", label="Falando…", levels=[], speaking=True)
+        session = tts.SpeechSession()
+        session.feed(text)
+        session.finish()
+        session.wait(timeout=90)
+        return 0
+    except Exception as exc:
+        _emit("error", message=f"Falha na voz: {exc}")
+        return 1
+
+
+def cmd_brains(kepler_dir: Path) -> int:
+    _setup_kepler_path(kepler_dir)
+    try:
+        from core import cloud
+
+        brains = []
+        for info in cloud.PROVIDERS.values():
+            configured = bool(cloud.key(info.name))
+            models = list(cloud.models(info.name)) if configured else []
+            default_model = cloud.model(info.name)
+            if configured and default_model and default_model not in models:
+                models.insert(0, default_model)
+            brains.append({
+                "name": info.name,
+                "label": info.label,
+                "company": info.company,
+                "free": info.free,
+                "env": info.env,
+                "model": default_model,
+                "configured": configured,
+                "models": models,
+                "models_loading": False,
+                "paused": cloud.paused(info.name) or "",
+            })
+        _emit("brains", brains=brains)
+        return 0
+    except Exception as exc:
+        _emit("error", message=str(exc))
+        return 1
+
+
+def cmd_brain_key(kepler_dir: Path, provider: str) -> int:
+    _setup_kepler_path(kepler_dir)
+    try:
+        from core import cloud
+
+        info = cloud.provider(provider)
+        if not info:
+            _emit("error", message=f"Provedor desconhecido: {provider}")
+            return 1
+        key = cloud.key(info.name)
+        base_urls = {
+            "groq": "https://api.groq.com/openai/v1",
+            "openai": "https://api.openai.com/v1",
+        }
+        _emit(
+            "brain_key",
+            provider=info.name,
+            key=key,
+            model=cloud.model(info.name),
+            base_url=base_urls.get(info.name, ""),
+        )
+        return 0
+    except Exception as exc:
+        _emit("error", message=str(exc))
+        return 1
+
+
+def _wake_lock_path() -> Path:
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if runtime and os.path.isdir(runtime):
+        return Path(runtime) / "kepler-wake.lock"
+    return Path(f"/tmp/kepler-wake-{os.getuid()}.lock")
+
+
+def _try_acquire_wake_lock(owner: str = "konstela"):
+    """Adquire trava exclusiva não-bloqueante para evitar disputa entre Kepler desktop e Konstela."""
+    import fcntl
+
+    path = _wake_lock_path()
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            holder = os.pread(fd, 128, 0).decode("utf-8", errors="ignore").strip()
+        except OSError:
+            holder = "outra instância"
+        os.close(fd)
+        return None, (holder or "outra instância")
+    try:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"{owner}:{os.getpid()}\n".encode("utf-8"), 0)
+    except OSError:
+        pass
+    return fd, ""
+
+
+def cmd_wake(kepler_dir: Path) -> int:
+    """Escuta contínua leve por 'Kepler' via openWakeWord ONNX com trava exclusiva compartilhada."""
+    _setup_kepler_path(kepler_dir)
+    lock_fd, holder = _try_acquire_wake_lock("konstela")
+    if lock_fd is None:
+        _emit("wake_busy", owner=holder)
+        return 0
+    try:
+        import queue as _q
+        from types import SimpleNamespace
+
+        import numpy as np
+        import sounddevice as sd
+
+        # Evita importar scipy/scikit-learn (>100 MB) usados apenas para treinar verificadores
+        sys.modules.setdefault("openwakeword.custom_verifier_model", SimpleNamespace(train_custom_verifier=None))
+        from openwakeword.model import Model
+        from config import config
+
+        word, model_path = config.wake_word()
+        path_str = str(model_path)
+        if not os.path.exists(path_str):
+            _emit("error", message=f"Modelo openWakeWord não encontrado: {path_str}")
+            return 1
+        oww = Model(wakeword_model_paths=[path_str])
+        threshold = 0.68
+        chunk = 1280
+        sr = int(getattr(config, "SAMPLE_RATE", 16000) or 16000)
+        _emit("wake_ready", word=str(word))
+
+        audio_q: "_q.Queue[np.ndarray]" = _q.Queue(maxsize=32)
+
+        def callback(indata: np.ndarray, _frames: int, _t: Any, _status: Any) -> None:
+            try:
+                audio_q.put_nowait(indata.copy().flatten())
+            except _q.Full:
+                pass
+
+        with sd.InputStream(samplerate=sr, channels=1, dtype="int16", blocksize=chunk, callback=callback):
+            cooldown_until = 0.0
+            while True:
+                data = audio_q.get()
+                now = time.monotonic()
+                if now < cooldown_until:
+                    continue
+                pred = oww.predict(data)
+                score = max(float(v) for v in pred.values()) if pred else 0.0
+                if score >= threshold:
+                    cooldown_until = now + 2.5
+                    _emit("wake_detected", word=str(word), score=round(score, 3))
+                    oww.reset()
+    except Exception as exc:
+        _emit("error", message=f"Falha no openWakeWord: {exc}")
+        return 1
+    finally:
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Helper de voz/STT/wake/APIs para o Antigravity SDK no Konstela")
+    parser.add_argument("--kepler-dir", required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--info", action="store_true")
+    group.add_argument("--listen", action="store_true")
+    group.add_argument("--speak", action="store_true")
+    group.add_argument("--wake", action="store_true")
+    group.add_argument("--brains", action="store_true")
+    group.add_argument("--brain-key", metavar="PROVIDER")
+    parser.add_argument("--whisper", default="")
+    parser.add_argument("--voice", default="")
+    parser.add_argument("--speed", type=float, default=-1.0)
+    args = parser.parse_args()
+
+    kdir = Path(args.kepler_dir)
+    if args.info:
+        return cmd_info(kdir)
+    if args.listen:
+        return cmd_listen(kdir, whisper_model=args.whisper)
+    if args.wake:
+        return cmd_wake(kdir)
+    if args.brains:
+        return cmd_brains(kdir)
+    if args.brain_key:
+        return cmd_brain_key(kdir, args.brain_key)
+    return cmd_speak(kdir, voice=args.voice, speed=args.speed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -273,10 +273,11 @@ Rectangle {
                         id: modelBtn
                         Layout.fillWidth: true
                         Layout.maximumWidth: Kirigami.Units.gridUnit * 14
-                        padding: 0
-                        leftPadding: 0
-                        rightPadding: 2
-                        implicitHeight: Math.max(16, modelLbl.implicitHeight)
+                        leftPadding: 4
+                        rightPadding: 6
+                        topPadding: 3
+                        bottomPadding: 3
+                        implicitHeight: Math.max(26, modelLbl.implicitHeight + 8)
                         flat: true
                         enabled: !!(panel.kepler && panel.kepler.available && !panel.kepler.busy)
                         onClicked: {
@@ -284,10 +285,11 @@ Rectangle {
                             modelMenu.visible ? modelMenu.close() : modelMenu.open()
                         }
                         contentItem: RowLayout {
-                            spacing: 3
+                            spacing: 4
                             QQC2.Label {
                                 id: modelLbl
                                 Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
                                 text: !panel.kepler ? ""
                                       : panel.kepler.busy ? (panel.kepler.statusLabel || "Processando…")
                                       : (panel.kepler.modelName || "Escolher modelo")
@@ -297,10 +299,11 @@ Rectangle {
                                 textFormat: Text.PlainText
                             }
                             Kirigami.Icon {
+                                Layout.alignment: Qt.AlignVCenter
                                 source: "arrow-down"
                                 color: panel.mutedText
-                                implicitWidth: 10
-                                implicitHeight: 10
+                                implicitWidth: 12
+                                implicitHeight: 12
                             }
                         }
                         QQC2.ToolTip.visible: hovered
@@ -390,6 +393,7 @@ Rectangle {
                         id: modeMenu
                         y: voiceModeBtn.height
                         x: voiceModeBtn.width - width
+
                         QQC2.MenuItem {
                             text: "Só texto (silencioso)"
                             icon.name: "audio-volume-muted"
@@ -411,7 +415,19 @@ Rectangle {
                             checked: !!(panel.kepler && panel.kepler.mode === "voz")
                             onTriggered: if (panel.kepler) panel.kepler.setMode("voz")
                         }
-                        QQC2.MenuSeparator { visible: !!(panel.kepler && ((panel.kepler.voices || []).length > 0 || (panel.kepler.whisperModels || []).length > 0)) }
+
+                        QQC2.MenuSeparator {}
+
+                        QQC2.MenuItem {
+                            text: "Escuta por palavra (“Kepler”)"
+                            icon.name: "waveform"
+                            checkable: true
+                            checked: !!(panel.store && panel.store.keplerWakeWord)
+                            onTriggered: if (panel.store) panel.store.setKeplerWakeWord(checked)
+                        }
+
+                        QQC2.MenuSeparator {}
+
                         QQC2.Menu {
                             id: voiceSubMenu
                             title: "Voz do Kepler"
@@ -420,10 +436,11 @@ Rectangle {
                                 model: panel.kepler ? (panel.kepler.voices || []) : []
                                 delegate: QQC2.MenuItem {
                                     required property var modelData
+                                    readonly property string voiceId: typeof modelData === "string" ? modelData : (modelData.id || "")
                                     checkable: true
-                                    checked: !!(panel.kepler && panel.kepler.voice === modelData.id)
-                                    text: modelData.label || modelData.id
-                                    onTriggered: if (panel.kepler) panel.kepler.setVoiceSettings(modelData.id, -1, "")
+                                    checked: !!(panel.kepler && panel.kepler.voice === voiceId)
+                                    text: typeof modelData === "string" ? modelData : (modelData.label || modelData.id || "")
+                                    onTriggered: if (panel.kepler && voiceId) panel.kepler.setVoiceSettings(voiceId, -1, "")
                                 }
                                 onObjectAdded: (idx, obj) => voiceSubMenu.insertItem(idx, obj)
                                 onObjectRemoved: (idx, obj) => voiceSubMenu.removeItem(obj)
@@ -452,16 +469,18 @@ Rectangle {
                         }
                         QQC2.Menu {
                             id: whisperSubMenu
-                            title: "Ouvido (Whisper)"
+                            title: "Reconhecimento de fala (Whisper)"
                             enabled: !!(panel.kepler && (panel.kepler.whisperModels || []).length > 0)
                             Instantiator {
                                 model: panel.kepler ? (panel.kepler.whisperModels || []) : []
                                 delegate: QQC2.MenuItem {
                                     required property var modelData
+                                    readonly property string wName: typeof modelData === "string" ? modelData : (modelData.name || "")
+                                    readonly property string wText: typeof modelData === "string" ? "" : (modelData.text || "")
                                     checkable: true
-                                    checked: !!(panel.kepler && panel.kepler.whisperModel === modelData.name)
-                                    text: modelData.name + (modelData.text ? " · " + modelData.text : "")
-                                    onTriggered: if (panel.kepler) panel.kepler.setVoiceSettings("", -1, modelData.name)
+                                    checked: !!(panel.kepler && panel.kepler.whisperModel === wName)
+                                    text: wName + (wText ? " · " + wText : "")
+                                    onTriggered: if (panel.kepler && wName) panel.kepler.setVoiceSettings("", -1, wName)
                                 }
                                 onObjectAdded: (idx, obj) => whisperSubMenu.insertItem(idx, obj)
                                 onObjectRemoved: (idx, obj) => whisperSubMenu.removeItem(obj)
@@ -470,7 +489,7 @@ Rectangle {
                     }
                 }
 
-                // Menu de economia de memória / conversa
+                // Menu de navegação, conversa e motor
                 QQC2.ToolButton {
                     id: moreBtn
                     icon.name: "application-menu"
@@ -482,11 +501,27 @@ Rectangle {
                         id: moreMenu
                         y: moreBtn.height
                         x: moreBtn.width - width
+
+                        QQC2.MenuItem {
+                            text: "Pesquisa interativa (abrir abas)"
+                            icon.name: "tab-new"
+                            checkable: true
+                            checked: !!(panel.store && panel.store.keplerInteractiveResearch)
+                            onTriggered: if (panel.store) panel.store.setKeplerInteractiveResearch(checked)
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.text: "Ligado: abre e navega em abas. Desligado: pesquisa direta sem manipular abas (exceto música/vídeo)."
+                        }
+
+                        QQC2.MenuSeparator {}
+
                         QQC2.MenuItem {
                             text: "Limpar conversa"
                             icon.name: "edit-clear-all"
                             onTriggered: if (panel.kepler) panel.kepler.clearConversation()
                         }
+
+                        QQC2.MenuSeparator {}
+
                         QQC2.MenuItem {
                             text: "Descarregar modelo da memória"
                             icon.name: "system-suspend"
@@ -638,13 +673,125 @@ Rectangle {
                 onPressedChanged: if (!pressed) msgList.followBottom = msgList.isNearBottom()
             }
 
-            Kirigami.PlaceholderMessage {
-                anchors.centerIn: parent
-                width: parent.width - Kirigami.Units.gridUnit * 2
+            Item {
+                anchors.fill: parent
                 visible: msgList.count === 0
-                icon.name: "dialog-messages"
-                text: "Kepler"
-                explanation: "Pergunte por texto ou voz, ou selecione um trecho em qualquer página e use o botão direito para resumir ou explicar."
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 19)
+                    spacing: Kirigami.Units.largeSpacing
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Kirigami.Icon {
+                            Layout.alignment: Qt.AlignHCenter
+                            source: "dialog-messages"
+                            implicitWidth: 32
+                            implicitHeight: 32
+                            opacity: 0.72
+                        }
+                        QQC2.Label {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: "Kepler"
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize + 2
+                            font.weight: Font.DemiBold
+                        }
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            color: panel.mutedText
+                            font: Kirigami.Theme.smallFont
+                            text: "Escolha um atalho abaixo, digite uma pergunta ou fale com o assistente."
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Repeater {
+                            model: [
+                                {
+                                    icon: "document-edit",
+                                    title: "Resumir esta página",
+                                    prompt: "Resuma os pontos principais desta página de forma clara e objetiva."
+                                },
+                                {
+                                    icon: "link",
+                                    title: "Listar links desta página",
+                                    prompt: "Liste os principais links disponíveis nesta página."
+                                },
+                                {
+                                    icon: "edit-find",
+                                    title: "Pesquisar notícias de tecnologia",
+                                    prompt: "Pesquise na web as principais notícias de tecnologia de hoje."
+                                },
+                                {
+                                    icon: "help-contextual",
+                                    title: "Explicar o que está aberto",
+                                    prompt: "Explique de forma simples o conteúdo desta aba."
+                                }
+                            ]
+                            delegate: Rectangle {
+                                id: starterCard
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: starterRow.implicitHeight + Kirigami.Units.smallSpacing * 2.2
+                                radius: Kirigami.Units.cornerRadius
+                                color: starterMouse.containsMouse
+                                       ? Kirigami.Theme.hoverColor
+                                       : panel.subtleFill
+                                border.width: 1
+                                border.color: starterMouse.containsMouse
+                                              ? Qt.alpha(Kirigami.Theme.highlightColor, 0.55)
+                                              : panel.lineColor
+
+                                RowLayout {
+                                    id: starterRow
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Kirigami.Units.smallSpacing * 1.4
+                                    anchors.rightMargin: Kirigami.Units.smallSpacing * 1.4
+                                    spacing: Kirigami.Units.smallSpacing
+
+                                    Kirigami.Icon {
+                                        source: starterCard.modelData.icon
+                                        implicitWidth: 16
+                                        implicitHeight: 16
+                                        color: starterMouse.containsMouse
+                                               ? Kirigami.Theme.highlightColor
+                                               : panel.mutedText
+                                    }
+                                    QQC2.Label {
+                                        Layout.fillWidth: true
+                                        text: starterCard.modelData.title
+                                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                    }
+                                    Kirigami.Icon {
+                                        source: "arrow-right"
+                                        implicitWidth: 12
+                                        implicitHeight: 12
+                                        opacity: starterMouse.containsMouse ? 0.9 : 0.35
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: starterMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !!(panel.kepler && panel.kepler.available)
+                                    onClicked: panel.dispatchMessage(starterCard.modelData.prompt)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             delegate: Item {
@@ -1262,14 +1409,23 @@ Rectangle {
             ]
         }
 
-        // Prévia discreta de link sob o mouse (barra de status acoplada)
+        // Fluxo visual de etapas (linha vertical conectando checks da primeira à última etapa)
         Rectangle {
-            visible: panel.hoveredPreviewUrl !== ""
+            id: progressFlowCard
+            property bool expanded: true
+            readonly property var steps: panel.kepler && panel.kepler.progressSteps ? panel.kepler.progressSteps : []
+            readonly property bool hasAction: !!(panel.kepler && panel.kepler.progressHasAction)
+            readonly property int doneCount: steps.filter(s => s.state === "done").length
+            readonly property bool isWorking: !!(panel.kepler && (panel.kepler.busy || panel.kepler.statusActivity === "working"))
+            readonly property bool wasCancelled: !!(panel.kepler && panel.kepler.progressCancelled)
+            readonly property bool allDone: steps.length > 0 && !isWorking && steps.every(s => s.state === "done" || s.state === "error")
+            // Só mostra as etapas depois que o assistente realmente começou a agir (não antes de nada)
+            visible: hasAction && steps.length > 0
             Layout.fillWidth: true
-            implicitHeight: previewRow.implicitHeight + Kirigami.Units.smallSpacing * 1.4
-            Kirigami.Theme.colorSet: Kirigami.Theme.Window
+            implicitHeight: flowCol.implicitHeight + Kirigami.Units.smallSpacing * 1.5
+            Kirigami.Theme.colorSet: Kirigami.Theme.View
             Kirigami.Theme.inherit: false
-            color: Kirigami.Theme.backgroundColor
+            color: panel.subtleFill
 
             Rectangle {
                 anchors.top: parent.top
@@ -1279,50 +1435,189 @@ Rectangle {
                 color: panel.lineColor
             }
 
-            RowLayout {
-                id: previewRow
-                anchors.fill: parent
+            ColumnLayout {
+                id: flowCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.leftMargin: Kirigami.Units.largeSpacing
-                anchors.rightMargin: Kirigami.Units.largeSpacing
-                anchors.topMargin: 5
-                anchors.bottomMargin: 5
-                spacing: Kirigami.Units.smallSpacing
+                anchors.rightMargin: Kirigami.Units.smallSpacing
+                anchors.topMargin: 6
+                spacing: 4
 
-                Image {
-                    visible: !!(panel.previewCard && panel.previewCard.favicon)
-                    source: panel.previewCard && panel.previewCard.favicon ? panel.previewCard.favicon : ""
-                    Layout.preferredWidth: 16
-                    Layout.preferredHeight: 16
-                    fillMode: Image.PreserveAspectFit
-                }
-                Kirigami.Icon {
-                    visible: !(panel.previewCard && panel.previewCard.favicon)
-                    source: "globe"
-                    implicitWidth: 14
-                    implicitHeight: 14
-                    opacity: 0.7
-                }
-                ColumnLayout {
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 0
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        text: panel.previewCard && panel.previewCard.title
-                              ? panel.previewCard.title : panel.hoveredPreviewUrl
-                        font.weight: Font.DemiBold
-                        font.pointSize: Kirigami.Theme.smallFont.pointSize
-                        elide: Text.ElideRight
-                        textFormat: Text.PlainText
+                    spacing: Kirigami.Units.smallSpacing
+
+                    Kirigami.Icon {
+                        source: progressFlowCard.wasCancelled
+                                ? "process-stop"
+                                : (progressFlowCard.allDone ? "emblem-checked" : "process-working")
+                        implicitWidth: 14
+                        implicitHeight: 14
+                        color: progressFlowCard.wasCancelled
+                               ? Kirigami.Theme.neutralTextColor
+                               : (progressFlowCard.allDone ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.highlightColor)
                     }
                     QQC2.Label {
-                        visible: !!(panel.previewCard && panel.previewCard.description)
                         Layout.fillWidth: true
-                        text: panel.previewCard ? (panel.previewCard.description || "") : ""
-                        font: Kirigami.Theme.smallFont
-                        color: panel.mutedText
-                        maximumLineCount: 1
-                        elide: Text.ElideRight
-                        textFormat: Text.PlainText
+                        text: progressFlowCard.wasCancelled
+                              ? ("Interrompido por você · " + progressFlowCard.doneCount + "/" + progressFlowCard.steps.length + " etapas")
+                              : progressFlowCard.allDone
+                                ? ("Concluído · " + progressFlowCard.doneCount + "/" + progressFlowCard.steps.length + " etapas")
+                                : ("Progresso · " + progressFlowCard.doneCount + "/" + progressFlowCard.steps.length + " etapas")
+                        font.weight: Font.DemiBold
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        color: progressFlowCard.wasCancelled
+                               ? Kirigami.Theme.neutralTextColor
+                               : (progressFlowCard.allDone ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.textColor)
+                    }
+                    QQC2.ToolButton {
+                        icon.name: progressFlowCard.expanded ? "go-down" : "go-up"
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        onClicked: progressFlowCard.expanded = !progressFlowCard.expanded
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.text: progressFlowCard.expanded ? "Recolher etapas" : "Expandir etapas"
+                    }
+                    QQC2.ToolButton {
+                        visible: progressFlowCard.isWorking
+                        icon.name: "process-stop"
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        onClicked: if (panel.kepler) panel.kepler.cancel()
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.text: "Parar"
+                    }
+                    QQC2.ToolButton {
+                        visible: progressFlowCard.allDone
+                        icon.name: "window-close"
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        onClicked: if (panel.kepler) panel.kepler.dismissProgress()
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.text: "Ocultar progresso"
+                    }
+                }
+
+                Column {
+                    visible: progressFlowCard.expanded
+                    Layout.fillWidth: true
+                    spacing: 0
+
+                    Repeater {
+                        model: progressFlowCard.steps
+                        delegate: Item {
+                            id: stepItem
+                            required property var modelData
+                            required property int index
+                            readonly property bool isFirst: index === 0
+                            readonly property bool isLast: index === progressFlowCard.steps.length - 1
+                            readonly property string st: modelData.state || "pending"
+                            readonly property color nodeColor: st === "done"
+                                                               ? Kirigami.Theme.positiveTextColor
+                                                               : st === "error"
+                                                                 ? Kirigami.Theme.negativeTextColor
+                                                                 : st === "active"
+                                                                   ? Kirigami.Theme.highlightColor
+                                                                   : panel.mutedText
+                            width: parent ? parent.width : 0
+                            height: Math.max(24, stepTextCol.implicitHeight + 6)
+
+                            // Linha superior conectando à etapa anterior (mais fina e centralizada)
+                            Rectangle {
+                                visible: !stepItem.isFirst
+                                x: 7.5
+                                y: 0
+                                width: 1
+                                height: stepCircle.y
+                                color: stepItem.st === "pending"
+                                       ? Qt.alpha(panel.mutedText, 0.35)
+                                       : Qt.alpha(stepItem.nodeColor, 0.7)
+                            }
+                            // Linha inferior conectando à próxima etapa (mais fina e centralizada)
+                            Rectangle {
+                                visible: !stepItem.isLast
+                                x: 7.5
+                                y: stepCircle.y + stepCircle.height
+                                width: 1
+                                height: Math.max(0, stepItem.height - (stepCircle.y + stepCircle.height))
+                                color: stepItem.st === "done"
+                                       ? Qt.alpha(Kirigami.Theme.positiveTextColor, 0.7)
+                                       : Qt.alpha(panel.mutedText, 0.35)
+                            }
+                            // Círculo de check / estado
+                            Rectangle {
+                                id: stepCircle
+                                x: 1
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 14
+                                height: 14
+                                radius: 7
+                                color: stepItem.st === "done" || stepItem.st === "error"
+                                       ? stepItem.nodeColor
+                                       : (stepItem.st === "active" ? Qt.alpha(stepItem.nodeColor, 0.22) : "transparent")
+                                border.width: stepItem.st === "done" || stepItem.st === "error" ? 0 : 1.2
+                                border.color: stepItem.nodeColor
+
+                                Rectangle {
+                                    visible: stepItem.st === "active"
+                                    anchors.centerIn: parent
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    color: Kirigami.Theme.highlightColor
+                                    SequentialAnimation on opacity {
+                                        running: stepItem.st === "active"
+                                        loops: Animation.Infinite
+                                        NumberAnimation { from: 1.0; to: 0.3; duration: 550; easing.type: Easing.InOutSine }
+                                        NumberAnimation { from: 0.3; to: 1.0; duration: 550; easing.type: Easing.InOutSine }
+                                    }
+                                }
+                                Text {
+                                    visible: stepItem.st === "done" || stepItem.st === "error"
+                                    anchors.fill: parent
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    renderType: Text.NativeRendering
+                                    text: stepItem.st === "done" ? "✓" : "✕"
+                                    color: "white"
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    lineHeight: 1.0
+                                }
+                            }
+
+                            Column {
+                                id: stepTextCol
+                                anchors.left: stepCircle.right
+                                anchors.leftMargin: Kirigami.Units.smallSpacing
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 0
+
+                                QQC2.Label {
+                                    width: parent.width
+                                    text: stepItem.modelData.label || ""
+                                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                    font.weight: stepItem.st === "active" ? Font.DemiBold : Font.Normal
+                                    color: stepItem.st === "error"
+                                           ? Kirigami.Theme.negativeTextColor
+                                           : (stepItem.st === "pending" ? panel.mutedText : Kirigami.Theme.textColor)
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                }
+                                QQC2.Label {
+                                    visible: !!(stepItem.modelData.detail)
+                                    width: parent.width
+                                    text: stepItem.modelData.detail || ""
+                                    font.pointSize: Math.max(7, Kirigami.Theme.smallFont.pointSize - 1)
+                                    color: panel.mutedText
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1362,12 +1657,21 @@ Rectangle {
                 anchors.rightMargin: Kirigami.Units.smallSpacing
                 spacing: Kirigami.Units.smallSpacing
 
+                readonly property bool isWorking: !!(panel.kepler && (panel.kepler.busy || panel.kepler.statusActivity === "working"))
                 // Indicador nativo do Plasma quando processando/transcrevendo
                 QQC2.BusyIndicator {
-                    visible: !voiceStatusBox.isWaveMode && voiceStatusBox.visible
+                    visible: !voiceStatusBox.isWaveMode && statusRow.isWorking
                     running: visible
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
+                }
+                // Ícone discreto de microfone quando apenas aguardando a palavra de ativação
+                Kirigami.Icon {
+                    visible: !voiceStatusBox.isWaveMode && !statusRow.isWorking && voiceStatusBox.visible
+                    source: "audio-input-microphone"
+                    implicitWidth: 14
+                    implicitHeight: 14
+                    color: panel.mutedText
                 }
 
                 // Medidor compacto de nível de áudio (estilo applet de som do Plasma)
@@ -1458,12 +1762,18 @@ Rectangle {
             RowLayout {
                 id: composerRow
                 anchors.fill: parent
-                anchors.margins: Kirigami.Units.smallSpacing
+                anchors.leftMargin: Kirigami.Units.smallSpacing + 2
+                anchors.rightMargin: Kirigami.Units.smallSpacing + 2
+                anchors.topMargin: Kirigami.Units.smallSpacing
+                anchors.bottomMargin: Kirigami.Units.smallSpacing
                 spacing: Kirigami.Units.smallSpacing
 
                 Rectangle {
+                    id: inputBox
                     Layout.fillWidth: true
-                    implicitHeight: Math.min(Kirigami.Units.gridUnit * 6, Math.max(inputScroll.implicitHeight, Kirigami.Units.gridUnit * 1.9))
+                    Layout.alignment: Qt.AlignBottom
+                    readonly property int minInputHeight: Math.max(micBtn.implicitHeight, 34)
+                    implicitHeight: Math.min(Kirigami.Units.gridUnit * 6, Math.max(inputScroll.implicitHeight + 2, minInputHeight))
                     radius: Kirigami.Units.cornerRadius
                     color: Kirigami.Theme.backgroundColor
                     Kirigami.Theme.colorSet: Kirigami.Theme.View
@@ -1478,10 +1788,14 @@ Rectangle {
                         anchors.margins: 1
                         QQC2.TextArea {
                             id: inputField
-                            placeholderText: "Pergunte ou dê um comando…"
+                            placeholderText: "Pergunte ou peça uma pesquisa…"
                             wrapMode: TextEdit.Wrap
+                            verticalAlignment: inputField.lineCount <= 1 ? TextEdit.AlignVCenter : TextEdit.AlignTop
                             background: null
-                            padding: Kirigami.Units.smallSpacing
+                            leftPadding: Kirigami.Units.smallSpacing + 4
+                            rightPadding: Kirigami.Units.smallSpacing + 4
+                            topPadding: 6
+                            bottomPadding: 6
                             Keys.onReturnPressed: (event) => {
                                 if (event.modifiers & Qt.ShiftModifier) {
                                     event.accepted = false
@@ -1495,7 +1809,10 @@ Rectangle {
                 }
 
                 QQC2.ToolButton {
+                    id: micBtn
                     Layout.alignment: Qt.AlignBottom
+                    Layout.preferredWidth: inputBox.minInputHeight
+                    Layout.preferredHeight: inputBox.minInputHeight
                     icon.name: panel.kepler && panel.kepler.speakingReply
                                ? "media-playback-stop"
                                : "audio-input-microphone"
@@ -1513,8 +1830,11 @@ Rectangle {
                 }
 
                 QQC2.ToolButton {
-                    readonly property bool showCancelBusy: !!(panel.kepler && panel.kepler.busy && !panel.kepler.listening && !panel.kepler.speakingReply)
+                    id: sendBtn
+                    readonly property bool showCancelBusy: !!(panel.kepler && (panel.kepler.busy || panel.kepler.statusActivity === "working") && !panel.kepler.listening && !panel.kepler.speakingReply)
                     Layout.alignment: Qt.AlignBottom
+                    Layout.preferredWidth: inputBox.minInputHeight
+                    Layout.preferredHeight: inputBox.minInputHeight
                     icon.name: showCancelBusy ? "process-stop" : "document-send"
                     highlighted: !showCancelBusy && inputField.text.trim() !== ""
                     enabled: !!(panel.kepler && (showCancelBusy || inputField.text.trim() !== ""))
@@ -1524,6 +1844,73 @@ Rectangle {
                     }
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.text: showCancelBusy ? "Cancelar resposta" : "Enviar (Enter)"
+                }
+            }
+        }
+    }
+
+    // Prévia flutuante de link sob o mouse (não empurra nem faz a conversa pular)
+    Rectangle {
+        visible: panel.hoveredPreviewUrl !== ""
+        z: 20
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: Kirigami.Units.smallSpacing
+        anchors.rightMargin: Kirigami.Units.smallSpacing
+        anchors.bottomMargin: Kirigami.Units.gridUnit * 3.4
+        implicitHeight: previewRow.implicitHeight + Kirigami.Units.smallSpacing * 1.6
+        radius: Kirigami.Units.cornerRadius
+        Kirigami.Theme.colorSet: Kirigami.Theme.View
+        Kirigami.Theme.inherit: false
+        color: Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: panel.lineColor
+
+        RowLayout {
+            id: previewRow
+            anchors.fill: parent
+            anchors.leftMargin: Kirigami.Units.smallSpacing * 1.4
+            anchors.rightMargin: Kirigami.Units.smallSpacing * 1.4
+            anchors.topMargin: 5
+            anchors.bottomMargin: 5
+            spacing: Kirigami.Units.smallSpacing
+
+            Image {
+                visible: !!(panel.previewCard && panel.previewCard.favicon)
+                source: panel.previewCard && panel.previewCard.favicon ? panel.previewCard.favicon : ""
+                Layout.preferredWidth: 16
+                Layout.preferredHeight: 16
+                fillMode: Image.PreserveAspectFit
+            }
+            Kirigami.Icon {
+                visible: !(panel.previewCard && panel.previewCard.favicon)
+                source: "globe"
+                implicitWidth: 14
+                implicitHeight: 14
+                opacity: 0.7
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: panel.previewCard && panel.previewCard.title
+                          ? panel.previewCard.title : panel.hoveredPreviewUrl
+                    font.weight: Font.DemiBold
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                }
+                QQC2.Label {
+                    visible: !!(panel.previewCard && panel.previewCard.description)
+                    Layout.fillWidth: true
+                    text: panel.previewCard ? (panel.previewCard.description || "") : ""
+                    font: Kirigami.Theme.smallFont
+                    color: panel.mutedText
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
                 }
             }
         }

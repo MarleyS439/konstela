@@ -2323,7 +2323,10 @@ Kirigami.ApplicationWindow {
         function onStateChanged() {
             if (root.kepler && !root.kepler.busy && root.keplerAutonomous) {
                 root.keplerAutonomous = false
-                const summary = root.kepler.lastAssistantSummary || "Pesquisa concluída."
+                const wasCancelled = !!(root.kepler.progressCancelled)
+                const summary = wasCancelled
+                    ? "Você interrompeu o Kepler."
+                    : (root.kepler.lastAssistantSummary || "Pesquisa concluída.")
                 const wasYoutube = root._keplerWasYoutubePlay
                 root._keplerWasYoutubePlay = false
                 root._keplerAutoHiddenPanel = false
@@ -2339,18 +2342,22 @@ Kirigami.ApplicationWindow {
                     root.kepler.setKeepScreenAwake(false)
                 }
                 root.showPassiveNotification(
-                    wasYoutube ? "Reproduzindo no YouTube" : ("Kepler concluiu: " + summary),
+                    wasCancelled ? "Você interrompeu o Kepler."
+                    : wasYoutube ? "Reproduzindo no YouTube"
+                    : ("Kepler concluiu: " + summary),
                     "long",
-                    root.keplerVisible ? "" : "Ver resultados",
+                    root.keplerVisible ? "" : (wasCancelled ? "Abrir painel" : "Ver resultados"),
                     () => {
                         root.keplerVisible = true
                         if (keplerLoader) keplerLoader.active = true
                     }
                 )
-                root.kepler.notifyCompletion(
-                    wasYoutube ? "Kepler · YouTube" : "Kepler concluiu a pesquisa",
-                    summary
-                )
+                if (!wasCancelled) {
+                    root.kepler.notifyCompletion(
+                        wasYoutube ? "Kepler · YouTube" : "Kepler concluiu a pesquisa",
+                        summary
+                    )
+                }
             }
         }
     }
@@ -2995,57 +3002,108 @@ Kirigami.ApplicationWindow {
                     }
                     NavButton {
                         id: keplerButton
+                        readonly property bool isListening: !!(root.kepler && root.kepler.listening)
+                        readonly property bool isSpeaking: !!(root.kepler && root.kepler.speakingReply)
+                        readonly property bool isVoiceWave: isListening || isSpeaking
+                        readonly property bool isWorking: !!(root.kepler && (root.kepler.busy || root.kepler.statusActivity === "working"))
+                        readonly property bool wakeOn: !!(root.store && root.store.keplerWakeWord)
+                        readonly property color waveColor: isSpeaking
+                                                           ? Kirigami.Theme.positiveTextColor
+                                                           : Kirigami.Theme.highlightColor
+                        readonly property var rawLevels: root.kepler && root.kepler.audioLevels ? root.kepler.audioLevels : []
                         visible: !!(root.store && root.store.keplerEnabled)
                         checkable: true
-                        checked: root.keplerVisible || root.keplerAutonomous
+                        checked: root.keplerVisible || root.keplerAutonomous || isVoiceWave
                         contentItem: Item {
                             implicitWidth: Kirigami.Units.iconSizes.smallMedium
                             implicitHeight: Kirigami.Units.iconSizes.smallMedium
+
+                            // Ícone do Kepler (quando não está no modo ondas de voz)
                             Kirigami.Icon {
                                 anchors.centerIn: parent
+                                visible: !keplerButton.isVoiceWave
                                 width: Kirigami.Units.iconSizes.smallMedium
                                 height: Kirigami.Units.iconSizes.smallMedium
-                                source: Qt.resolvedUrl(root.keplerAutonomous ? "../icons/kepler-active.svg" : "../icons/kepler.svg")
-                                color: root.keplerAutonomous ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                                source: Qt.resolvedUrl(root.keplerAutonomous || keplerButton.isWorking
+                                                       ? "../icons/kepler-active.svg"
+                                                       : "../icons/kepler.svg")
+                                color: (root.keplerAutonomous || keplerButton.isWorking)
+                                       ? Kirigami.Theme.highlightColor
+                                       : Kirigami.Theme.textColor
                                 isMask: true
                             }
-                        }
-                        tip: root.keplerAutonomous
-                             ? "Kepler operando autonomamente na página · Clique para abrir o painel (Ctrl+Shift+K)"
-                             : root.keplerDoneUnread
-                               ? "Kepler concluiu a tarefa · Clique para ver a resposta (Ctrl+Shift+K)"
-                               : "Assistente Kepler (Ctrl+Shift+K)"
-                        onClicked: root.toggleKepler()
 
-                        Rectangle {
-                            id: keplerActiveRing
-                            anchors.fill: parent
-                            anchors.margins: 2
-                            radius: Kirigami.Units.cornerRadius
-                            visible: root.keplerAutonomous
-                            color: "transparent"
-                            border.width: 2
-                            border.color: Kirigami.Theme.highlightColor
-                            property real ringOp: 0.9
-                            opacity: ringOp
-                            SequentialAnimation on ringOp {
-                                running: keplerActiveRing.visible
-                                loops: Animation.Infinite
-                                NumberAnimation { from: 0.35; to: 1.0; duration: 700; easing.type: Easing.InOutSine }
-                                NumberAnimation { from: 1.0; to: 0.35; duration: 700; easing.type: Easing.InOutSine }
+                            // Ondas sonoras animadas (reagem à fala ou ao microfone)
+                            Row {
+                                anchors.centerIn: parent
+                                visible: keplerButton.isVoiceWave
+                                spacing: 2
+                                height: 16
+
+                                Repeater {
+                                    model: 4
+                                    delegate: Rectangle {
+                                        id: waveBar
+                                        required property int index
+                                        readonly property real lvl: {
+                                            const arr = keplerButton.rawLevels
+                                            if (arr && arr.length > 0) {
+                                                const pos = Math.min(arr.length - 1, Math.floor(index * arr.length / 4))
+                                                return Math.max(0.18, Math.min(1.0, Number(arr[pos] || 0) / 7.0))
+                                            }
+                                            return 0.45 + (index % 2) * 0.25
+                                        }
+                                        property real fallbackFactor: 1.0
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 2.5
+                                        radius: 1.25
+                                        height: Math.max(4, Math.min(16, (4 + lvl * 12) * fallbackFactor))
+                                        color: keplerButton.waveColor
+                                        Behavior on height { NumberAnimation { duration: 90; easing.type: Easing.OutQuad } }
+                                        SequentialAnimation on fallbackFactor {
+                                            running: keplerButton.isVoiceWave && (!keplerButton.rawLevels || keplerButton.rawLevels.length === 0)
+                                            loops: Animation.Infinite
+                                            NumberAnimation { from: 0.4; to: 1.0; duration: 280 + waveBar.index * 95; easing.type: Easing.InOutSine }
+                                            NumberAnimation { from: 1.0; to: 0.4; duration: 280 + waveBar.index * 95; easing.type: Easing.InOutSine }
+                                        }
+                                    }
+                                }
                             }
                         }
+                        tip: keplerButton.isSpeaking
+                             ? "Kepler falando · Clique abre painel · Botão direito fala/para (Ctrl+Shift+M)"
+                             : keplerButton.isListening
+                               ? "Ouvindo você… · Clique abre painel · Botão direito envia (Ctrl+Shift+M)"
+                               : root.keplerAutonomous
+                                 ? "Kepler operando na página · Clique para abrir o painel (Ctrl+Shift+K)"
+                                 : root.keplerDoneUnread
+                                   ? "Kepler concluiu a tarefa · Clique para ver a resposta (Ctrl+Shift+K)"
+                                   : keplerButton.wakeOn
+                                     ? "Kepler ativo (diga 'Kepler') · Clique abre painel · Botão direito fala"
+                                     : "Assistente Kepler · Clique abre painel · Botão direito fala (Ctrl+Shift+K)"
+                        onClicked: root.toggleKepler()
 
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.RightButton | Qt.MiddleButton
+                            onClicked: root.toggleKeplerVoice()
+                        }
+
+                        // Indicador sutil de estado (trabalhando / concluído / escuta ativa)
                         Rectangle {
-                            width: 7
-                            height: 7
-                            radius: 3.5
+                            width: 6
+                            height: 6
+                            radius: 3
                             anchors.top: parent.top
                             anchors.right: parent.right
                             anchors.topMargin: 4
                             anchors.rightMargin: 4
-                            visible: root.keplerAutonomous || root.keplerDoneUnread
-                            color: root.keplerAutonomous ? Kirigami.Theme.highlightColor : Kirigami.Theme.positiveTextColor
+                            visible: !keplerButton.isVoiceWave && (root.keplerAutonomous || keplerButton.isWorking || root.keplerDoneUnread || keplerButton.wakeOn)
+                            color: (root.keplerAutonomous || keplerButton.isWorking)
+                                   ? Kirigami.Theme.highlightColor
+                                   : root.keplerDoneUnread
+                                     ? Kirigami.Theme.positiveTextColor
+                                     : Kirigami.Theme.focusColor
                         }
                     }
                     NavButton {
