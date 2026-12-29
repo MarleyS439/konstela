@@ -49,7 +49,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.42"
+APP_VERSION = "1.0.43"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -6985,7 +6985,6 @@ class KeplerClient(QObject):
             )
         except Exception:
             pass
-        return self._voice_name
 
     @Property(float, notify=stateChanged)
     def voiceSpeed(self):
@@ -7010,10 +7009,6 @@ class KeplerClient(QObject):
     @Property("QVariantList", notify=statusChanged)
     def levels(self):
         return self._levels
-
-    @Property(str, notify=statusChanged)
-    def statusActivity(self):
-        return self._status_activity
 
     @Property("QVariantList", notify=statusChanged)
     def audioLevels(self):
@@ -7118,8 +7113,15 @@ class KeplerClient(QObject):
 
     @Slot(result=str)
     def makeScreenCapturePath(self):
-        """Arquivo temporário visível também fora da sandbox (SOCKET_DIR/tmp)."""
-        return str(Path(tempfile.gettempdir()) / f"konstela-kepler-{secrets.token_hex(6)}.png")
+        """Arquivo temporário privado (0700) visível também fora da sandbox (SOCKET_DIR/tmp)."""
+        base = Path(tempfile.gettempdir())
+        cap_dir = base / "konstela-kepler-cap"
+        cap_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            os.chmod(cap_dir, 0o700)
+        except OSError:
+            pass
+        return str(cap_dir / f"cap-{secrets.token_hex(8)}.png")
 
     @Slot()
     def ensureStarted(self):
@@ -7656,7 +7658,13 @@ class KeplerClient(QObject):
     @Slot(str)
     def requestLinkPreview(self, url: str):
         clean = (url or "").strip()
-        if not clean.startswith(("http://", "https://")):
+        if not clean.startswith("https://") or any(c in clean for c in ("\r", "\n", "\x00")):
+            return
+        parsed = urllib.parse.urlparse(clean)
+        host = (parsed.hostname or "").lower()
+        if not host or parsed.username or parsed.password or host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+            return
+        if any(lbl.startswith("xn--") for lbl in host.split(".")):
             return
         cached = self._preview_cache.get(clean)
         if cached is not None:

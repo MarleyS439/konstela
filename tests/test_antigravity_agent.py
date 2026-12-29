@@ -180,5 +180,81 @@ class TestBridgeAndTools(unittest.TestCase):
         self.assertIn("Tente novamente", generic)
 
 
+class TestSecurityHardening(unittest.TestCase):
+    def test_validate_nav_url_blocks_ipv4_mapped_and_metadata(self):
+        for bad in (
+            "https://[::ffff:127.0.0.1]/",
+            "https://[::ffff:192.168.0.1]/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[::1]/",
+            "https://example.com/\nfoo",
+        ):
+            self.assertIsNone(ag_mod.validate_nav_url(bad, resolve_dns=False), msg=f"Deveria bloquear: {bad}")
+
+    def test_local_auth_proxy_rejects_bad_target_token_host_path_and_size(self):
+        import urllib.error
+        import urllib.request
+
+        with self.assertRaises(ValueError):
+            ag_mod._LocalAuthProxy("http://api.groq.com/openai/v1", "sk-test")
+        with self.assertRaises(ValueError):
+            ag_mod._LocalAuthProxy("https://evil.example.com/v1", "sk-test")
+
+        proxy = ag_mod._LocalAuthProxy("https://api.groq.com/openai/v1", "sk-secret")
+        try:
+            port = proxy._server.server_address[1]
+            cases = [
+                (f"http://127.0.0.1:{port}/wrongtoken/v1/chat/completions", {}, 403),
+                (f"{proxy.base_url}/../admin", {}, 400),
+                (f"{proxy.base_url}/files", {}, 404),
+                (f"{proxy.base_url}/chat/completions", {"Host": "evil.example.com"}, 403),
+            ]
+            for url, extra_headers, expected_code in cases:
+                req = urllib.request.Request(
+                    url,
+                    data=b"{}",
+                    method="POST",
+                    headers={"Content-Type": "application/json", **extra_headers},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=3)
+                try:
+                    self.assertEqual(ctx.exception.code, expected_code, msg=f"Falhou para {url}")
+                finally:
+                    ctx.exception.close()
+            # Reject oversized Content-Length header
+            import http.client
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            try:
+                conn.putrequest("POST", f"{proxy._prefix}/chat/completions")
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Length", str(ag_mod._MAX_PROXY_BODY_BYTES + 1))
+                conn.endheaders()
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 413)
+            finally:
+                conn.close()
+        finally:
+            proxy.close()
+
+    def test_sanitize_untrusted_text_strips_ansi(self):
+        cleaned = ag_mod.sanitize_untrusted_text("Produto \x1b[31mbarato\x1b[0m")
+        self.assertEqual(cleaned, "Produto barato")
+
+    def test_build_agent_config_requires_loopback_proxy_for_groq(self):
+        fake_mod = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {"google": fake_mod, "google.antigravity": fake_mod}):
+            with self.assertRaises(RuntimeError):
+                ag_mod.build_agent_config(
+                    brain="groq",
+                    model="openai/gpt-oss-20b",
+                    ollama_host="http://localhost:11434",
+                    tools=[],
+                    api_key="sk-should-not-pass-via-env",
+                    base_url="https://api.groq.com/openai/v1",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
