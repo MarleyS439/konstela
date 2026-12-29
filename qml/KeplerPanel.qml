@@ -48,13 +48,24 @@ Rectangle {
         }
     }
 
+    function isSafeChatUrl(rawUrl) {
+        const u = String(rawUrl || "").trim()
+        if (!/^https:\/\//i.test(u) || /[\x00-\x1f\x7f]/.test(u)) return false
+        const m = /^https:\/\/([^\/?#]+)/i.exec(u)
+        if (!m || m[1].indexOf("@") >= 0) return false
+        const host = m[1].split(":")[0].toLowerCase().replace(/^\[|\]$/g, "")
+        if (!host || host === "localhost" || host.endsWith(".local")) return false
+        if (host.split(".").some(lbl => lbl.startsWith("xn--"))) return false
+        return true
+    }
+
     function requestHoverPreview(url) {
         const clean = String(url || "").trim()
         if (clean === panel.hoveredPreviewUrl) return
         panel.previewCard = null
         panel.hoveredPreviewUrl = clean
         previewDebounce.stop()
-        if (clean.startsWith("http://") || clean.startsWith("https://")) {
+        if (panel.isSafeChatUrl(clean)) {
             previewDebounce.start()
         }
     }
@@ -119,19 +130,27 @@ Rectangle {
             return "\x00B" + idx + "\x00"
         })
 
-        // 2. Links Markdown [texto](https://...)
+        // 2. Links Markdown [texto](https://...) — bloqueia http:// e punycode (xn--)
         txt = txt.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, function(_, label, url) {
             const idx = tokens.length
-            tokens.push('<a style="color:' + linkC + ';text-decoration:none;" href="' + escapeHtml(url) + '">' + escapeHtml(label) + '</a>')
+            if (panel.isSafeChatUrl(url)) {
+                tokens.push('<a style="color:' + linkC + ';text-decoration:none;" href="' + escapeHtml(url) + '">' + escapeHtml(label) + '</a>')
+            } else {
+                tokens.push('<span>' + escapeHtml(label) + ' [link bloqueado]</span>')
+            }
             return "\x00L" + idx + "\x00"
         })
 
-        // 3. URLs soltas
+        // 3. URLs soltas — apenas HTTPS seguro vira link clicável
         txt = txt.replace(/https?:\/\/[^\s<>"')]+/gi, function(url) {
             const clean = url.replace(/[.,;:!?]+$/, "")
             const tail = url.slice(clean.length)
             const idx = tokens.length
-            tokens.push('<a style="color:' + linkC + ';text-decoration:none;" href="' + escapeHtml(clean) + '">' + escapeHtml(clean) + '</a>')
+            if (panel.isSafeChatUrl(clean)) {
+                tokens.push('<a style="color:' + linkC + ';text-decoration:none;" href="' + escapeHtml(clean) + '">' + escapeHtml(clean) + '</a>')
+            } else {
+                tokens.push('<span>[link bloqueado por segurança]</span>')
+            }
             return "\x00L" + idx + "\x00" + tail
         })
 
@@ -161,12 +180,12 @@ Rectangle {
         QQC2.MenuItem {
             text: "Abrir em nova aba"
             icon.name: "tab-new"
-            onTriggered: panel.openUrl(linkMenu.targetUrl, true)
+            onTriggered: if (panel.isSafeChatUrl(linkMenu.targetUrl)) panel.openUrl(linkMenu.targetUrl, true)
         }
         QQC2.MenuItem {
             text: "Abrir nesta aba"
             icon.name: "globe"
-            onTriggered: panel.openUrl(linkMenu.targetUrl, false)
+            onTriggered: if (panel.isSafeChatUrl(linkMenu.targetUrl)) panel.openUrl(linkMenu.targetUrl, false)
         }
         QQC2.MenuItem {
             text: "Copiar endereço do link"
@@ -947,7 +966,7 @@ Rectangle {
                                 text: panel.formatAssistantRichText(rowItem.msgText)
                                 textFormat: TextEdit.RichText
                                 onHoveredLinkChanged: panel.requestHoverPreview(hoveredLink)
-                                onLinkActivated: (link) => panel.openUrl(link, true)
+                                onLinkActivated: (link) => { if (panel.isSafeChatUrl(link)) panel.openUrl(link, true) }
                                 MouseArea {
                                     anchors.fill: parent
                                     acceptedButtons: Qt.RightButton

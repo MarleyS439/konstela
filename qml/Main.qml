@@ -1218,12 +1218,26 @@ Kirigami.ApplicationWindow {
     function checkKeplerTargetSecurity(rawUrl) {
         const u = String(rawUrl || "").trim()
         if (!u) return { ok: false, reason: "Endereço vazio." }
+        if (/[\x00-\x1f\x7f]/.test(u)) {
+            return { ok: false, reason: "Endereço inválido bloqueado (caracteres de controle)." }
+        }
         if (!/^https:\/\//i.test(u)) {
             return { ok: false, reason: "Navegação automática bloqueada: o Kepler só entra em sites HTTPS confiáveis." }
         }
         const parts = T.urlParts(u)
         if (parts.userinfo && parts.userinfo !== "") {
             return { ok: false, reason: "Endereço suspeito bloqueado (userinfo disfarçado na URL)." }
+        }
+        const host = String(parts.host || "").toLowerCase().replace(/^\[|\]$/g, "")
+        if (!host || host === "localhost" || host === "localhost.localdomain" || host.endsWith(".local")) {
+            return { ok: false, reason: "Acesso automático a endereço local bloqueado por segurança." }
+        }
+        if (host.split(".").some(lbl => lbl.startsWith("xn--"))) {
+            return { ok: false, reason: "Endereço suspeito bloqueado (domínio punycode/IDN)." }
+        }
+        if (/^(?:127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|::1$|fe80:|fc|fd)/i.test(host)
+                || /^::ffff:(?:127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/i.test(host)) {
+            return { ok: false, reason: "Acesso automático a rede privada ou loopback bloqueado por segurança." }
         }
         if (root.adblock && root.adblock.isHostBlocked(u)) {
             return { ok: false, reason: "Site bloqueado pelos filtros de proteção do Konstela." }

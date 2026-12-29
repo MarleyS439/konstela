@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -88,20 +90,25 @@ _STREAM_IDLE_TIMEOUT = 10.0
 _FIRST_TOKEN_TIMEOUT = 35.0
 
 
+def _is_non_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    addr = getattr(ip, "ipv4_mapped", None) or ip
+    return (
+        not addr.is_global
+        or addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
 def _is_blocked_host(hostname: str) -> bool:
     host = (hostname or "").strip().lower().strip("[]")
     if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        return (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        )
+        return _is_non_public_ip(ipaddress.ip_address(host))
     except ValueError:
         pass
     try:
@@ -109,10 +116,9 @@ def _is_blocked_host(hostname: str) -> bool:
     except OSError:
         return False
     for info in infos:
-        addr = info[4][0]
+        addr = info[4][0].split("%")[0]
         try:
-            ip = ipaddress.ip_address(addr)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            if _is_non_public_ip(ipaddress.ip_address(addr)):
                 return True
         except ValueError:
             continue
@@ -123,6 +129,8 @@ def validate_nav_url(raw: str, *, resolve_dns: bool = True) -> Optional[str]:
     """Valida URL HTTPS segura para navegação (bloqueia HTTP, file://, userinfo, punycode e rede local)."""
     text = (raw or "").strip()
     if not text:
+        return None
+    if any(ch in text for ch in ("\r", "\n", "\t", "\x00")):
         return None
     if "://" not in text and "." in text and " " not in text:
         text = "https://" + text
@@ -136,8 +144,7 @@ def validate_nav_url(raw: str, *, resolve_dns: bool = True) -> Optional[str]:
     if any(label.startswith("xn--") for label in host.split(".")):
         return None
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        if _is_non_public_ip(ipaddress.ip_address(host.split("%")[0])):
             return None
     except ValueError:
         if resolve_dns and _is_blocked_host(host):
@@ -145,11 +152,14 @@ def validate_nav_url(raw: str, *, resolve_dns: bool = True) -> Optional[str]:
     return text
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
 def sanitize_untrusted_text(raw: str) -> str:
-    """Remove caracteres invisíveis e neutraliza linhas com tentativa de prompt injection."""
+    """Remove caracteres invisíveis, sequências ANSI e neutraliza linhas com tentativa de prompt injection."""
     if not raw:
         return ""
-    cleaned = _INVISIBLE_CHARS_RE.sub("", raw)
+    cleaned = _ANSI_ESCAPE_RE.sub("", _INVISIBLE_CHARS_RE.sub("", raw))
     safe_lines: List[str] = []
     for line in cleaned.splitlines():
         if _INJECTION_LINE_RE.search(line):
@@ -585,27 +595,80 @@ def build_browser_tools(io: KonstelaBridgeIO, verified_urls: Optional[set[str]] 
     ]
 
 
+_ALLOWED_PROXY_BASES = frozenset({
+    "https://api.groq.com/openai/v1",
+    "https://api.openai.com/v1",
+})
+_ALLOWED_PROXY_PATHS = frozenset({
+    "/chat/completions",
+    "/responses",
+    "/models",
+    "/embeddings",
+})
+_MAX_PROXY_BODY_BYTES = 8 * 1024 * 1024
+
+
 class _LocalAuthProxy:
     """Proxy efêmero só em 127.0.0.1 para injetar Authorization Bearer em APIs OpenAI-compatíveis (Groq/OpenAI).
 
     O LocalOpenAIAgentConfig do SDK usa GemmaEndpoint sem campo de api_key; a chave fica
     exclusivamente em memória e o socket é fechado ao trocar de modelo ou encerrar o agente.
+    Protegido por token aleatório no prefixo da URL, validação de Host (loopback),
+    lista branca de endpoints e destinos HTTPS e limite de corpo.
     """
 
     def __init__(self, target_base_url: str, api_key: str) -> None:
-        self._target_base = target_base_url.rstrip("/")
+        normalized = (target_base_url or "").strip().rstrip("/")
+        if normalized not in _ALLOWED_PROXY_BASES:
+            raise ValueError(f"Destino de proxy não permitido: {target_base_url}")
+        self._target_base = normalized
         self._api_key = api_key
+        self._token = secrets.token_urlsafe(24)
+        self._prefix = f"/{self._token}/v1"
         parent = self
 
         class _Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args: Any) -> None:
                 pass
 
+            def _send_json_error(self, code: int, message: str) -> None:
+                msg = json.dumps({"error": {"message": message}}).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
+
             def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length") or 0)
+                port = parent._server.server_address[1]
+                host_hdr = (self.headers.get("Host") or "").strip().lower()
+                if host_hdr not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+                    self._send_json_error(403, "Forbidden host")
+                    return
+                if "?" in self.path or "#" in self.path or "\\" in self.path or ".." in self.path or "%2e" in self.path.lower() or "%2f" in self.path.lower():
+                    self._send_json_error(400, "Invalid path")
+                    return
+                if not self.path.startswith(parent._prefix + "/"):
+                    self._send_json_error(403, "Unauthorized")
+                    return
+                tok_part = self.path[1:].split("/", 1)[0]
+                if not hmac.compare_digest(tok_part, parent._token):
+                    self._send_json_error(403, "Unauthorized")
+                    return
+                suffix = self.path[len(parent._prefix):]
+                if suffix not in _ALLOWED_PROXY_PATHS:
+                    self._send_json_error(404, "Endpoint not allowed")
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    self._send_json_error(400, "Invalid Content-Length")
+                    return
+                if length < 0 or length > _MAX_PROXY_BODY_BYTES:
+                    self._send_json_error(413, "Payload too large")
+                    return
                 body = self.rfile.read(length)
-                suffix = self.path.removeprefix("/v1")
-                url = parent._target_base + (suffix if suffix.startswith("/") else "/" + suffix)
+                url = parent._target_base + suffix
                 req = urllib.request.Request(
                     url,
                     data=body,
@@ -618,30 +681,24 @@ class _LocalAuthProxy:
                 )
                 try:
                     with urllib.request.urlopen(req, timeout=35) as resp:
+                        data = resp.read(_MAX_PROXY_BODY_BYTES)
                         self.send_response(resp.status)
                         self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                        self.send_header("Content-Length", str(len(data)))
                         self.end_headers()
-                        while True:
-                            chunk = resp.read(4096)
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                            self.wfile.flush()
+                        self.wfile.write(data)
                 except urllib.error.HTTPError as exc:
-                    data = exc.read()
+                    data = exc.read(1024 * 1024)
                     self.send_response(exc.code)
                     self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
-                except Exception as exc:
-                    msg = json.dumps({"error": {"message": str(exc)}}).encode("utf-8")
-                    self.send_response(502)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(msg)
+                except Exception:
+                    self._send_json_error(502, "Upstream request failed")
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self.base_url = f"http://127.0.0.1:{self._server.server_address[1]}/v1"
+        self.base_url = f"http://127.0.0.1:{self._server.server_address[1]}{self._prefix}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True, name="ag-auth-proxy")
         self._thread.start()
 
@@ -681,20 +738,18 @@ def build_agent_config(
             tools=tools,
         )
     if brain in ("groq", "openai"):
-        resolved_key = (api_key or os.environ.get("GROQ_API_KEY" if brain == "groq" else "OPENAI_API_KEY", "")).strip()
-        if not resolved_key:
-            raise RuntimeError(f"Chave do provedor '{brain}' não encontrada no KWallet.")
-        resolved_url = (base_url or ("https://api.groq.com/openai/v1" if brain == "groq" else "https://api.openai.com/v1")).rstrip("/")
+        # Nunca passa API key via env; exige proxy efêmero em loopback para injetar Authorization Bearer
+        if not base_url or not urllib.parse.urlparse(base_url).hostname in ("127.0.0.1", "localhost"):
+            raise RuntimeError(f"Provedor '{brain}' requer proxy local efêmero autenticado.")
         return LocalOpenAIAgentConfig(
             model=model,
-            base_url=resolved_url,
-            env={"OPENAI_API_KEY": resolved_key},
+            base_url=base_url.rstrip("/"),
             system_instructions=_SYSTEM_INSTRUCTIONS,
             capabilities=caps,
             tools=tools,
         ).lightweight()
     if brain == "claude":
-        raise RuntimeError("O Antigravity SDK não aceita Anthropic diretamente via OpenAI-compatible. Selecione o motor 'Kepler padrão' para Claude.")
+        raise RuntimeError("Este motor não aceita Anthropic diretamente. Selecione o motor 'Kepler padrão' para Claude.")
     return LocalOpenAIAgentConfig(
         model=model,
         base_url=ollama_base_url(ollama_host),
