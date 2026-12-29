@@ -1,6 +1,7 @@
 # Python
 __pycache__/
 *.py[cod]
+.venv-antigravity/
 
 # Local-only files
 integracoes/

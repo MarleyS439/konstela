@@ -56,8 +56,49 @@ def _candidate_dirs() -> List[Path]:
     return dirs
 
 
+def _read_configured_engine() -> str:
+    """Lê o motor escolhido em settings.json do Konstela ('kepler' ou 'antigravity')."""
+    settings_path = _data_home() / "konstela" / "settings.json"
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        val = str(data.get("keplerEngine") or "").strip().lower()
+        if val in ("kepler", "antigravity"):
+            return val
+    except (OSError, ValueError, TypeError):
+        pass
+    return "kepler"
+
+
+def antigravity_enabled() -> bool:
+    """Indica se o motor Antigravity SDK está ativo (via env ou settings.json)."""
+    raw = os.environ.get("KONSTELA_ANTIGRAVITY", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return _read_configured_engine() == "antigravity"
+
+
+def find_antigravity_dir() -> Optional[Path]:
+    """Encontra o diretório do agente Antigravity SDK local ao repositório do Konstela."""
+    here = Path(__file__).resolve().parent
+    agent = here / "antigravity_agent.py"
+    venv_py = here / ".venv-antigravity" / "bin" / "python"
+    if agent.is_file() and venv_py.is_file():
+        return here
+    return None
+
+
+def antigravity_command(repo_dir: Path) -> List[str]:
+    """Comando para iniciar o agente Antigravity SDK no protocolo JSON do Konstela."""
+    py = repo_dir / ".venv-antigravity" / "bin" / "python"
+    return [str(py), str(repo_dir / "antigravity_agent.py")]
+
+
 def find_kepler_dir() -> Optional[Path]:
-    """Encontra o diretório de instalação do Kepler, ou None se não existir."""
+    """Encontra o diretório de instalação do Kepler (ou do agente Antigravity em modo de teste)."""
+    if antigravity_enabled():
+        return find_antigravity_dir()
     seen = set()
     for d in _candidate_dirs():
         try:
@@ -73,7 +114,9 @@ def find_kepler_dir() -> Optional[Path]:
 
 
 def kepler_command(kepler_dir: Path) -> List[str]:
-    """Comando para iniciar o motor JSON do Kepler no modo embutido."""
+    """Comando para iniciar o motor JSON do Kepler (ou Antigravity SDK em modo de teste)."""
+    if antigravity_enabled():
+        return antigravity_command(kepler_dir)
     run_sh = kepler_dir / "run.sh"
     if run_sh.is_file():
         return ["/bin/bash", str(run_sh), "--bridge", "--konstela"]
