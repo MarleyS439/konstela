@@ -3574,6 +3574,26 @@ Kirigami.ApplicationWindow {
                     QQC2.SplitView.fillHeight: true
                     clip: true
 
+                    // Pausa automaticamente o Kepler quando o usuário clica/rola na página manualmente.
+                    // Só fica ativo enquanto o Kepler está trabalhando; ao detectar o evento, pausa e repassa o gesto.
+                    MouseArea {
+                        id: keplerUserInterruptArea
+                        anchors.fill: parent
+                        z: 999
+                        visible: !!(root.kepler && (root.kepler.busy || root.kepler.statusActivity === "working" || root.keplerAutonomous))
+                        acceptedButtons: Qt.AllButtons
+                        hoverEnabled: false
+                        propagateComposedEvents: true
+                        onPressed: (mouse) => {
+                            if (root.kepler) root.kepler.autoPauseByUser("clique manual")
+                            mouse.accepted = false
+                        }
+                        onWheel: (wheel) => {
+                            if (root.kepler) root.kepler.autoPauseByUser("rolagem manual")
+                            wheel.accepted = false
+                        }
+                    }
+
                     readonly property real handleSize: 6
                     function layoutTabs() {
                         const list = root.tabItems

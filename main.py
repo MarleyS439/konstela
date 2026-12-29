@@ -32,7 +32,7 @@ from kepler_bridge import find_kepler_dir, kepler_command
 from secret_store import SecretStore, read_secret_fd, ensure_store_key
 
 from PySide6.QtCore import (
-    Property, QAbstractListModel, QByteArray, QEvent, QMetaObject, QModelIndex, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
+    Property, QAbstractListModel, QByteArray, QMetaObject, QModelIndex, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
 )
 from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
 import PySide6.QtWebChannel  # noqa: F401  (registra o qwebchannel.js nos recursos)
@@ -49,7 +49,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineQuick import QtWebEngineQuick
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-APP_VERSION = "1.0.44"
+APP_VERSION = "1.0.45"
 APP_ID = "konstela"                 # também é o nome do .desktop e do ícone
 APP_NAME = "Konstela"
 HISTORY_LIMIT = 2000
@@ -7772,46 +7772,6 @@ class KeplerClient(QObject):
         self._on_disconnected()
 
 
-class KeplerUserActivityFilter(QObject):
-    """Detecta cliques, rolagem ou toque manual fora do painel lateral para pausar o Kepler."""
-
-    def __init__(self, kepler: KeplerClient, windows: "Windows", parent=None):
-        super().__init__(parent)
-        self._kepler = kepler
-        self._windows = windows
-
-    def eventFilter(self, obj, event):
-        etype = event.type()
-        if etype not in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.TouchBegin):
-            return False
-        if not (self._kepler._busy or self._kepler._status_activity == "working"):
-            return False
-        if self._kepler._cancelled_by_user:
-            return False
-        win = obj if obj in self._windows._windows else QGuiApplication.focusWindow()
-        if win not in self._windows._windows:
-            return False
-        # Ignora interações dentro do próprio painel lateral do Kepler (ex.: rolar chat, clicar Parar)
-        try:
-            pos = event.position() if hasattr(event, "position") else event.pos()
-            if win.property("keplerVisible"):
-                panel_w = float(win.property("keplerWidth") or 0)
-                win_w = float(win.property("width") or 0)
-                if panel_w > 0 and pos.x() >= (win_w - panel_w - 8):
-                    return False
-        except Exception:
-            pass
-        # Ignora cliques na barra de ferramentas superior (botão do Kepler, menu, etc.)
-        try:
-            pos = event.position() if hasattr(event, "position") else event.pos()
-            if pos.y() < 80:
-                return False
-        except Exception:
-            pass
-        self._kepler.autoPauseByUser("interação manual")
-        return False
-
-
 class Windows(QObject):
     """Cria e guarda as janelas do navegador. Todas compartilham os perfis (Profiles.qml)."""
 
@@ -8762,8 +8722,6 @@ def main():
                       data_dir, plasma)
 
     compactor.attach(windows)
-    kepler_activity_filter = KeplerUserActivityFilter(kepler, windows, app)
-    app.installEventFilter(kepler_activity_filter)
 
     def received(req):
         tabs = [t["text"] for t in req.get("targets", []) if t.get("kind") == "tab"]
