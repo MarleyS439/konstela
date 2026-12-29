@@ -297,6 +297,15 @@ class TestSecurityHardening(unittest.TestCase):
         self.assertIn("interrompida", res)
         self.assertNotIn('"activity": "working"', out.getvalue())
 
+    def test_local_and_cloud_timeouts_are_calibrated(self):
+        local_first, local_idle = ag_mod.turn_timeouts("local")
+        cloud_first, cloud_idle = ag_mod.turn_timeouts("gemini")
+        groq_first, groq_idle = ag_mod.turn_timeouts("groq")
+        self.assertGreater(local_first, cloud_first)
+        self.assertGreater(local_idle, cloud_idle)
+        self.assertGreaterEqual(local_first, 90.0)
+        self.assertEqual((cloud_first, cloud_idle), (groq_first, groq_idle))
+
 
 if __name__ == "__main__":
     unittest.main()
