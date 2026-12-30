@@ -532,18 +532,6 @@ class Store(QObject):
         if emit_history:
             self.historyChanged.emit()
 
-    @Slot(str, str, str)
-    def toggleBookmark(self, url, title, icon):
-        if not url or url == "about:blank":
-            return
-        if QUrl(url).scheme().lower() in ("javascript", "vbscript", "data"):   # defesa em profundidade
-            return
-        if self.isBookmarked(url):
-            self._bookmarks = [b for b in self._bookmarks if b["url"] != url]
-        else:
-            self._bookmarks = self._bookmarks + [{"url": url, "title": title or url, "icon": self.durable_icon(icon)}]
-        self._emit_bookmarks(emit_history=True)       # mais visitados excluem os fixados
-
     @Slot(str, str, str, str)
     def addBookmarkToFolder(self, url, title, icon, folder_id):
         if not url or url == "about:blank":
@@ -611,17 +599,6 @@ class Store(QObject):
             return
         self._bookmarks = [b for b in self._bookmarks if b["url"] != url]
         self._emit_bookmarks(emit_history=True)
-
-    @Slot("QStringList")
-    def setBookmarkOrder(self, urls):
-        """Nova ordem dos favoritos (arrastar na página inicial); os que faltarem na lista
-        ficam no fim, na ordem de antes."""
-        pos = {u: i for i, u in enumerate(urls)}
-        new = sorted(self._bookmarks, key=lambda b: (pos.get(b["url"], len(pos)), 0))
-        if [b["url"] for b in new] == [b["url"] for b in self._bookmarks]:
-            return
-        self._bookmarks = new
-        self._emit_bookmarks()
 
     @Slot("QStringList", str)
     def setBookmarkOrderInFolder(self, urls, folder_id):
@@ -3775,9 +3752,6 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
         parts = host.split(".")
         return [".".join(parts[i:]) for i in range(len(parts) - 1)]
 
-    def _hit(self, host, table):
-        return any(h in table for h in self._suffixes(host))
-
     # Casamento de curinga SEM backtracking: cada pedaço entre "*" vira uma regex sem
     # quantificadores, procurada da esquerda para a direita (custo linear no tamanho do caminho).
     # Uma regex única com ".*" alternados explodia com caminhos longos (ReDoS: qualquer página
@@ -3817,27 +3791,6 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
                 return False
             pos = m.end()
         return True
-
-    def _path_hit(self, host, path, third_party):
-        path = path[:self.PATH_MAX]
-        for table in ((self._paths, self._paths3p) if third_party else (self._paths,)):
-            for h in self._suffixes(host):
-                if h in table:
-                    for parts in self._path_patterns(h, table):
-                        if self._wild_match(parts, path):
-                            return True
-        return False
-
-    def _user_path_hit(self, host, path, third_party):
-        u = self._user
-        if not u["paths"] and not u["paths3p"]:
-            return False
-        path = path[:self.PATH_MAX]
-        for table in ((u["paths"], u["paths3p"]) if third_party else (u["paths"],)):
-            for h in self._suffixes(host):
-                if h in table and any(self._wild_match(p, path) for p in self._path_patterns(h, table, self._user_re)):
-                    return True
-        return False
 
     def _path_hit_suffixes(self, suffixes, path, third_party):
         path = path[:self.PATH_MAX]
@@ -4322,12 +4275,6 @@ class Security(QObject):
     @Slot(str, result=bool)
     def isOverridden(self, host):
         return host in self._overridden
-
-    @Slot(str, result="QVariantMap")
-    def safeFileName(self, name):
-        """Nome de arquivo baixado → só o nome, sem caminho. {name, traversal, changed}.
-        traversal = o site tentou gravar fora da pasta de Downloads (../, caminho absoluto)."""
-        return safe_download_name(name)
 
     @Slot(str, str, str, result="QVariantMap")
     def vetDownload(self, directory, name, expected):

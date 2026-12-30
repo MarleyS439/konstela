@@ -1,7 +1,7 @@
 # © 2026 MarleyS439. Todos os direitos reservados.
 # SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 """Servidor local (só 127.0.0.1) com páginas para a bateria de estresse."""
-import sys, time, os
+import sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 

@@ -67,33 +67,6 @@ Kirigami.ApplicationWindow {
     property var compactor: null            // definido por main.py (abas em repouso no zram)
     property bool offerRestore: false       // definido por main.py (só a primeira janela)
 
-    // ---- sessão: abas normais abertas, para restaurar na próxima vez
-    function sessionUrls() {
-        const out = []
-        for (let i = 0; i < tabs.count; i++) {
-            const t = tabAt(i)
-            if (t && !tabs.get(i).incognito && !t.isBlank) out.push(t.pageUrl)
-        }
-        return out
-    }
-    function sessionTitles() {
-        const out = []
-        for (let i = 0; i < tabs.count; i++) {
-            const t = tabAt(i)
-            if (t && !tabs.get(i).incognito && !t.isBlank) out.push(t.pageTitle)
-        }
-        return out
-    }
-    function sessionGroups() {
-        const out = []
-        for (let i = 0; i < tabs.count; i++) {
-            const t = tabAt(i)
-            if (t && !tabs.get(i).incognito && !t.isBlank)
-                out.push(t.tabGroupId === "" ? null : { id: t.tabGroupId, name: t.tabGroupName,
-                                                        color: t.tabGroupColor, collapsed: t.tabGroupCollapsed })
-        }
-        return out
-    }
     // Abas normais abertas, para o KRunner encontrar e pular direto para elas (anônimas nunca entram)
     function sessionTabs() {
         const out = []
@@ -364,7 +337,6 @@ Kirigami.ApplicationWindow {
     readonly property bool selectionHasGroup: selectedTabs.some(t => t && t.tabGroupId !== "")
     readonly property var tabGroupColors: ["#3daee9", "#2ec27e", "#e5a50a", "#ff7800", "#e01b24", "#9141ac", "#1a9fd4", "#e66100"]
 
-    function isTabSelected(item) { return selectedTabs.indexOf(item) >= 0 }
     function clearTabSelection() {
         selectedTabs = []
         selectionAnchorTab = null
@@ -2134,7 +2106,6 @@ Kirigami.ApplicationWindow {
         d.parent = dialogHost()
         d.ask(mode)
     }
-    function openClearDialog() { clearItem().open() }
 
     QrDialog { id: qrDialog }
 

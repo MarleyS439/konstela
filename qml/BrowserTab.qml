@@ -821,9 +821,6 @@ Item {
         if (startLoader.item) startLoader.item.focusSearch()
         else startFocusPending = true
     }
-    function resetStartPage() {
-        if (startLoader.item) startLoader.item.reset()
-    }
     // Ícone do motor para persistir em favoritos. NUNCA o provedor image://favicon: além de
     // transitório, renderizá-lo toca o WebContents vivo da aba e pode derrubar o app ao fechá-la
     // (SIGSEGV em WebContentsAdapter::icon). Vazio vira o globo de reserva; o updateIcon preenche
