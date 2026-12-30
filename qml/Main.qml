@@ -797,6 +797,7 @@ Kirigami.ApplicationWindow {
     function closeTab(index) {
         const item = tabAt(index)
         clearSplitIfRemoved(item)
+        if (devPanel.tab === item) devPanel.close()
         if (screenShareDialog.ownerTab === item) screenShareDialog.close()
         // Pedidos de permissão da aba que fecha: descartados sem resposta (o Chromium os
         // cancela com a página). deny() aqui gravaria um bloqueio permanente do site.

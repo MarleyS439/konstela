@@ -292,12 +292,14 @@ def app_info():
 
 
 def write_private(path, text):
-    """Grava só para o dono (0600), de forma atômica e sem seguir link simbólico."""
+    """Grava só para o dono (0600), de forma atômica (com fsync) e sem seguir link simbólico."""
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
     os.chmod(tmp, 0o600)
     tmp.replace(path)
 
@@ -4355,8 +4357,12 @@ class Security(QObject):
         self._cache.clear()
         self.overriddenChanged.emit()
 
+    MAX_CACHE = 256
+
     @Slot(str, object)
     def _finish(self, key, info):
+        if len(self._cache) >= self.MAX_CACHE and key not in self._cache:
+            self._cache.pop(next(iter(self._cache)))
         self._cache[key] = info
         self.certificateReady.emit(key, info)
 
@@ -4920,11 +4926,7 @@ class SecurityLog(QObject):
             self._events = []
 
     def _save(self):
-        tmp = self._file.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(self._events[-self.MAX:], f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self._file)
+        write_private(self._file, json.dumps(self._events[-self.MAX:], ensure_ascii=False, indent=1))
 
     @Slot("QVariantMap", bool, result=str)
     def report(self, event, private):
@@ -6261,6 +6263,8 @@ class DownloadResume(QObject):
         if not folder:
             return False
         src = os.path.join(folder, name + ".download")
+        if os.path.islink(src):
+            return False
         if not os.path.isfile(src) and received > 0:
             return False
         eid = secrets.token_hex(8)
@@ -6277,11 +6281,13 @@ class DownloadResume(QObject):
                 try:
                     os.link(src, dst)        # instantâneo e sobrevive ao unlink do Qt no fechamento
                 except OSError:
-                    shutil.copyfile(src, dst)
+                    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with open(src, "rb") as rf, os.fdopen(fd, "wb") as wf:
+                        shutil.copyfileobj(rf, wf)
                     os.chmod(dst, 0o600)
             else:
-                with open(dst, "wb"):
-                    pass
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                os.close(fd)
                 os.chmod(dst, 0o600)
         except OSError:
             try:
@@ -6770,6 +6776,7 @@ class KeplerClient(QObject):
     scrollToEnd = Signal()
 
     MAX_MESSAGES = 80
+    MAX_LINE_BYTES = 4 * 1024 * 1024
     FLUSH_MS = 65
 
     def __init__(self, store: Store, parent=None):
@@ -7276,6 +7283,9 @@ class KeplerClient(QObject):
         elif self._process is not None:
             data = bytes(self._process.readAllStandardOutput())
         if not data:
+            return
+        if len(self._buffer) + len(data) > self.MAX_LINE_BYTES:
+            self._buffer = b""
             return
         *lines, self._buffer = (self._buffer + data).split(b"\n")
         for line in lines:
@@ -8736,6 +8746,7 @@ def main():
     cleaner = DataCleaner(store, profile, passwords, permissions, data_dir)
     app.commitDataRequest.connect(lambda _manager: windows.sessionEnding())
     app.aboutToQuit.connect(store.flush)            # gravações adiadas do histórico
+    app.aboutToQuit.connect(passwords.lock)         # limpa chave e entradas da memória ao sair
     app.aboutToQuit.connect(cleaner.on_quit)
     privacy.setupProfile(incognito)
     plasma = Plasma(store)

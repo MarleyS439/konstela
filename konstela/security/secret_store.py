@@ -157,6 +157,9 @@ class SecretStore:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(_MAGIC + nonce + ct)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
         os.replace(tmp, self._path)
 
     def is_empty(self):

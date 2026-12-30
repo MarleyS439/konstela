@@ -103,7 +103,16 @@ Item {
             WebEngineScript.ApplicationWorld, r => tab.hasUnsavedInput = r === true)
     }
     onOriginChanged: if (permissions) permissions.hold(tabId, origin, incognito)
-    Component.onDestruction: if (permissions) permissions.release(tabId)
+    Component.onDestruction: {
+        if (certError) {
+            const err = certError
+            certError = null
+            try { err.rejectCertificate() } catch (e) {}
+        }
+        heldGrants = []
+        try { web.stop() } catch (e) {}
+        if (permissions) permissions.release(tabId)
+    }
 
     // ---- captura (câmera, microfone, tela) liberada para o site desta aba
     readonly property var captureState: permissions && origin ? (permissions.live, permissions.liveFor(origin, incognito)) : ({})
@@ -228,8 +237,11 @@ Item {
     signal elementBlocked(string rule)
     function pickElement(x, y) {
         if (!tab.adblock || isBlank) return
-        const z = web.zoomFactor || 1
-        web.runJavaScript(tab.adblock.pickerScript() + "(" + (x / z) + "," + (y / z) + ")", WebEngineScript.ApplicationWorld)
+        const z = Number(web.zoomFactor) || 1
+        const nx = Number(x) / z
+        const ny = Number(y) / z
+        if (!isFinite(nx) || !isFinite(ny)) return
+        web.runJavaScript(tab.adblock.pickerScript() + "(" + nx + "," + ny + ")", WebEngineScript.ApplicationWorld)
     }
 
     // Imprimir: gera o PDF da página e entrega ao portal de impressão do Plasma
@@ -375,13 +387,17 @@ Item {
             + "if(t){t.play();return true}return null})()", r => refreshMedia())
     }
     function mediaSeek(seconds) {
+        const delta = Number(seconds)
+        if (!isFinite(delta)) return
         web.runJavaScript("(function(){const m=[...document.querySelectorAll('video,audio')];"
-            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=Math.max(0,p.currentTime+(" + seconds + "))})()",
+            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=Math.max(0,p.currentTime+(" + delta + "))})()",
             r => refreshMedia())
     }
     function mediaSeekTo(seconds) {
+        const target = Number(seconds)
+        if (!isFinite(target) || target < 0) return
         web.runJavaScript("(function(){const m=[...document.querySelectorAll('video,audio')];"
-            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=" + Number(seconds) + "})()",
+            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=" + target + "})()",
             r => refreshMedia())
     }
     function mediaPause() {
@@ -603,7 +619,11 @@ Item {
         settings.dnsPrefetchEnabled: !tab.incognito             // anônima: sem resolver links à toa
         settings.webRTCPublicInterfacesOnly: tab.incognito      // anônima: WebRTC não expõe o IP local
         settings.javascriptCanOpenWindows: false        // pop-ups só com clique do usuário
+        settings.javascriptCanAccessClipboard: false    // páginas não leem a área de transferência sem permissão
+        settings.allowWindowActivationFromJavaScript: false
+        settings.allowRunningInsecureContent: false     // sem conteúdo misto ativo (HTTP em página HTTPS)
         settings.localContentCanAccessFileUrls: false   // um .html baixado não lê outros arquivos seus
+        settings.localContentCanAccessRemoteUrls: false // um .html baixado não exfiltra dados para a rede
         settings.errorPageEnabled: false                // usamos a nossa tela de erro (ProblemPage)
         settings.forceDarkMode: tab.store.forceDark
 
