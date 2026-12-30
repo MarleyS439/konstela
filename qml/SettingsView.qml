@@ -685,8 +685,30 @@ Item {
     Component {
         id: privacyPage
         FormCard.FormCardPage {
-            FormCard.FormHeader { title: "Bloqueador de anúncios e rastreadores" }
+            id: privPage
+            property int subTab: 0
+
+            header: Kirigami.NavigationTabBar {
+                position: QQC2.ToolBar.Header
+                actions: [
+                    Kirigami.Action {
+                        text: "Essencial"
+                        icon.name: "view-private"
+                        checked: privPage.subTab === 0
+                        onTriggered: privPage.subTab = 0
+                    },
+                    Kirigami.Action {
+                        text: "Listas e regras"
+                        icon.name: "view-filter"
+                        checked: privPage.subTab === 1
+                        onTriggered: privPage.subTab = 1
+                    }
+                ]
+            }
+
+            FormCard.FormHeader { title: "Bloqueador de anúncios e rastreadores"; visible: privPage.subTab === 0 }
             FormCard.FormCard {
+                visible: privPage.subTab === 0
                 FormCard.FormSwitchDelegate {
                     text: "Bloquear anúncios e rastreadores"
                     checked: view.store ? view.store.adblockEnabled : false
@@ -706,8 +728,9 @@ Item {
                 }
             }
 
-            FormCard.FormHeader { title: "Listas" }
+            FormCard.FormHeader { title: "Listas"; visible: privPage.subTab === 1 }
             FormCard.FormCard {
+                visible: privPage.subTab === 1
                 Repeater {
                     model: view.store ? view.store.adblockCatalog : []
                     delegate: FormCard.FormSwitchDelegate {
@@ -724,8 +747,9 @@ Item {
                 }
             }
 
-            FormCard.FormHeader { title: "DNS seguro" }
+            FormCard.FormHeader { title: "DNS seguro"; visible: privPage.subTab === 0 }
             FormCard.FormCard {
+                visible: privPage.subTab === 0
                 FormCard.FormComboBoxDelegate {
                     id: dnsCombo
                     text: "Servidor de DNS"
@@ -738,8 +762,9 @@ Item {
                 }
             }
 
-            FormCard.FormHeader { title: "Minhas regras" }
+            FormCard.FormHeader { title: "Minhas regras"; visible: privPage.subTab === 1 }
             FormCard.FormCard {
+                visible: privPage.subTab === 1
                 FormCard.FormTextDelegate {
                     description: "Elementos escondidos com “Bloquear elemento” (botão direito na página) e regras suas, uma por linha, na sintaxe do AdBlock e do AdGuard: ||dominio.com^ bloqueia um domínio, site.com##.caixa esconde um elemento, @@||dominio.com^ libera."
                 }
@@ -764,10 +789,10 @@ Item {
 
             FormCard.FormHeader {
                 title: "Sites com o bloqueador desligado"
-                visible: view.store && view.store.adblockAllow.length > 0
+                visible: privPage.subTab === 1 && view.store && view.store.adblockAllow.length > 0
             }
             FormCard.FormCard {
-                visible: view.store && view.store.adblockAllow.length > 0
+                visible: privPage.subTab === 1 && view.store && view.store.adblockAllow.length > 0
                 Repeater {
                     model: view.store ? view.store.adblockAllow : []
                     delegate: FormCard.FormTextDelegate {
@@ -775,7 +800,7 @@ Item {
                         text: modelData
                         textItem.textFormat: Text.PlainText
                         trailing: QQC2.ToolButton {
-                            icon.name: "list-remove"
+                            icon.name: "edit-delete-remove"
                             text: "Voltar a bloquear"
                             display: QQC2.AbstractButton.IconOnly
                             QQC2.ToolTip.text: text
@@ -786,8 +811,9 @@ Item {
                 }
             }
 
-            FormCard.FormHeader { title: "Dados de navegação" }
+            FormCard.FormHeader { title: "Dados de navegação"; visible: privPage.subTab === 0 }
             FormCard.FormCard {
+                visible: privPage.subTab === 0
                 FormCard.FormTextDelegate {
                     text: "Apagar ao fechar o Konstela"
                     description: view.store && view.store.clearOnExit.enabled

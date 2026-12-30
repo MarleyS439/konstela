@@ -88,17 +88,7 @@ QQC2.ToolButton {
             onTriggered: { for (const i of button.mediaTabs) button.tabItems[i].refreshMedia() }
         }
 
-        background: Kirigami.ShadowedRectangle {
-            Kirigami.Theme.colorSet: Kirigami.Theme.View
-            Kirigami.Theme.inherit: false
-            color: Kirigami.Theme.backgroundColor
-            radius: Kirigami.Units.cornerRadius
-            border.width: 1
-            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.15)
-            shadow.size: Kirigami.Units.gridUnit
-            shadow.yOffset: 2
-            shadow.color: Qt.rgba(0, 0, 0, 0.3)
-        }
+        background: PopupFrame {}
 
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.largeSpacing

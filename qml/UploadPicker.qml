@@ -173,11 +173,20 @@ Kirigami.Dialog {
                         }
                     }
                 }
-                QQC2.Label {
+                Kirigami.PlaceholderMessage {
                     anchors.centerIn: parent
+                    width: parent.width - Kirigami.Units.gridUnit * 2
                     visible: fm.count === 0 && fm.status === FolderListModel.Ready
-                    opacity: 0.6
+                    icon.name: "folder-open"
                     text: dlg.folderMode ? "Sem subpastas aqui" : "Pasta vazia"
+                    explanation: dlg.atRoot ? "Escolha outra pasta acima." : "Suba um nível ou escolha outra pasta acima."
+                    helpfulAction: dlg.atRoot ? null : goUpPlaceholderAction
+                }
+                Kirigami.Action {
+                    id: goUpPlaceholderAction
+                    icon.name: "go-up"
+                    text: "Subir uma pasta"
+                    onTriggered: dlg.up()
                 }
             }
         }

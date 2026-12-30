@@ -91,6 +91,7 @@ QQC2.AbstractButton {
         width: Kirigami.Units.gridUnit * 21
         padding: Kirigami.Units.largeSpacing
         closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
+        background: PopupFrame {}
 
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.largeSpacing

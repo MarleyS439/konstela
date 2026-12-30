@@ -74,7 +74,7 @@ Rectangle {
             Layout.fillWidth: true
             flat: true
             icon.name: strip.collapsed ? "arrow-right-double" : "arrow-left-double"
-            text: strip.expanded ? (strip.collapsed ? "Fixar painel" : "Recolher") : ""
+            text: strip.collapsed ? "Fixar painel" : "Recolher"
             display: strip.expanded ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
             onClicked: strip.collapseToggled()
             QQC2.ToolTip.text: strip.collapsed ? "Fixar o painel aberto" : "Recolher para só os favicones"
@@ -323,7 +323,8 @@ Rectangle {
                                 Layout.fillWidth: true
                                 text: tabItem.title
                                 elide: Text.ElideRight
-                                opacity: tabItem.current || tabItem.selected ? 1 : tabItem.sleeping ? 0.45 : 0.75
+                                font.bold: tabItem.current
+                                opacity: tabItem.current || tabItem.selected ? 1 : tabItem.sleeping ? 0.45 : 0.78
                             }
                             QQC2.Label {
                                 visible: tabItem.grouped
@@ -340,13 +341,15 @@ Rectangle {
                         SmallButton {
                             visible: strip.expanded && (tabItem.audible || tabItem.muted)
                             icon.name: tabItem.muted ? "audio-volume-muted" : "audio-volume-high"
+                            text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"
                             onClicked: tabItem.page.view.audioMuted = !tabItem.muted
-                            QQC2.ToolTip.text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"
+                            QQC2.ToolTip.text: text
                         }
                         SmallButton {
                             visible: strip.expanded
                             icon.name: "window-close"
-                            opacity: tabItem.current || tabItem.selected || hover.hovered ? 1 : 0
+                            text: "Fechar aba"
+                            opacity: tabItem.current || tabItem.selected || hover.hovered ? 1 : 0.55
                             onClicked: strip.closeRequested(tabItem.index)
                             QQC2.ToolTip.text: "Fechar aba (Ctrl+W)"
                         }
@@ -359,7 +362,7 @@ Rectangle {
             Layout.fillWidth: true
             flat: true
             icon.name: "list-add"
-            text: strip.expanded ? "Nova aba" : ""
+            text: "Nova aba"
             display: strip.expanded ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
             onClicked: strip.newTabRequested()
             QQC2.ToolTip.text: "Nova aba (Ctrl+T)"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -371,6 +374,7 @@ Rectangle {
         implicitHeight: implicitWidth
         padding: 0
         flat: true
+        display: QQC2.AbstractButton.IconOnly
         icon.width: Kirigami.Units.iconSizes.small * 0.875
         icon.height: Kirigami.Units.iconSizes.small * 0.875
         QQC2.ToolTip.visible: hovered && QQC2.ToolTip.text !== ""
