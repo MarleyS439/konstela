@@ -2174,6 +2174,7 @@ Kirigami.ApplicationWindow {
     }
     Shortcut { sequence: StandardKey.Print; onActivated: root.printPage(root.currentTab) }
     Shortcut { sequence: StandardKey.Save; onActivated: if (root.currentTab && !root.currentTab.isBlank) root.currentView.triggerWebAction(WebEngineView.SavePage) }
+    Shortcut { sequence: StandardKey.Open; onActivated: root.openLocalFile() }
     Loader {
         id: pageMenuLoader
         active: false
@@ -2231,6 +2232,36 @@ Kirigami.ApplicationWindow {
         property var request: null
         onAccepted: { if (request) { request.dialogAccept([root.store.localPath(selectedFolder.toString())]); request = null } }
         onRejected: { if (request) { request.dialogReject(); request = null } }
+    }
+    FileDialog {
+        id: openLocalFileDialog
+        title: "Abrir arquivo"
+        fileMode: FileDialog.OpenFile
+        currentFolder: (root.store && root.store.uploadRoots.length) ? root.store.uploadRoots[0].url : ""
+        nameFilters: [
+            "Arquivos suportados (*.html *.htm *.xhtml *.mhtml *.png *.jpg *.jpeg *.webp *.gif *.svg *.pdf *.txt)",
+            "Páginas web (*.html *.htm *.xhtml *.mhtml)",
+            "Imagens (*.png *.jpg *.jpeg *.webp *.gif *.svg)",
+            "Documentos PDF (*.pdf)",
+            "Todos os arquivos (*)"
+        ]
+        onAccepted: {
+            const urlStr = selectedFile.toString()
+            if (urlStr) root.navigate(urlStr, false)
+        }
+    }
+    function openLocalFile() {
+        if (appInfo.sandboxed) {
+            const d = uploadPickerItem()
+            d.parent = dialogHost()
+            d.openForCallback(store.uploadRoots, "Abrir arquivo", "Abrir", (files) => {
+                if (files && files.length && root.store) {
+                    root.navigate(root.store.fileUrl(files[0]), false)
+                }
+            })
+        } else {
+            openLocalFileDialog.open()
+        }
     }
     function handleTabUpload(request, multi, folder) {
         if (appInfo.sandboxed) {
@@ -3194,6 +3225,7 @@ Kirigami.ApplicationWindow {
                             QQC2.MenuSeparator { visible: accountItem.visible; height: visible ? implicitHeight : 0 }
 
                             HintMenuItem { hint: "Ctrl+T"; text: "Nova aba"; icon.name: "tab-new"; onTriggered: root.newTab("") }
+                            HintMenuItem { hint: "Ctrl+O"; text: "Abrir arquivo…"; icon.name: "document-open"; onTriggered: root.openLocalFile() }
                             HintMenuItem { hint: "Ctrl+N"; text: "Nova janela"; icon.name: "window-new"; onTriggered: root.windows.open([""], false, -1, -1, 0, 0) }
                             HintMenuItem { hint: "Ctrl+Shift+N"; text: "Nova aba anônima"; icon.name: "view-private"; onTriggered: root.newTab("", false, true) }
                             HintMenuItem { hint: "Ctrl+Shift+T"; text: "Reabrir aba fechada"; icon.name: "edit-undo"; enabled: root.closedUrls.length > 0; onTriggered: root.reopenClosedTab() }

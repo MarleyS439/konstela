@@ -615,7 +615,7 @@ Item {
         // Combos com Alt/Meta e teclas puras (nav, abas, F-keys) ficam sempre com o navegador.
         readonly property var reservedCtrl: [
             Qt.Key_H, Qt.Key_J, Qt.Key_U, Qt.Key_D, Qt.Key_L, Qt.Key_K, Qt.Key_E, Qt.Key_R,
-            Qt.Key_T, Qt.Key_W, Qt.Key_P, Qt.Key_S, Qt.Key_F, Qt.Key_Tab, Qt.Key_PageUp,
+            Qt.Key_T, Qt.Key_W, Qt.Key_P, Qt.Key_S, Qt.Key_O, Qt.Key_F, Qt.Key_Tab, Qt.Key_PageUp,
             Qt.Key_PageDown, Qt.Key_0, Qt.Key_Equal, Qt.Key_Plus, Qt.Key_Minus]
         readonly property var reservedCtrlShift: [
             Qt.Key_O, Qt.Key_Y, Qt.Key_P, Qt.Key_L, Qt.Key_N, Qt.Key_T, Qt.Key_R, Qt.Key_I,

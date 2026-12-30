@@ -967,6 +967,15 @@ class Store(QObject):
     def localPath(self, url):
         return QUrl(url).toLocalFile()
 
+    @Slot(str, result=bool)
+    def isReadableFile(self, url_or_path):
+        """Indica se um caminho ou URL file:// existe e pode ser lido neste ambiente (útil no modo isolado)."""
+        raw = str(url_or_path or "").strip()
+        if not raw:
+            return False
+        p = QUrl(raw).toLocalFile() if raw.startswith("file:") else raw
+        return bool(p) and os.path.isfile(p) and os.access(p, os.R_OK)
+
     @Property(int, notify=historyChanged)
     def historyCount(self):
         return len(self._history)
@@ -6726,6 +6735,15 @@ class KeplerMessagesModel(QAbstractListModel):
         idx = self.index(row_idx, 0)
         self.dataChanged.emit(idx, idx, list(self._KEYS.keys()))
 
+    def remove_at(self, row_idx: int) -> bool:
+        if not (0 <= row_idx < len(self._rows)):
+            return False
+        self.beginRemoveRows(QModelIndex(), row_idx, row_idx)
+        del self._rows[row_idx]
+        self.endRemoveRows()
+        self.countChanged.emit()
+        return True
+
     def clear(self) -> None:
         if not self._rows:
             return
@@ -7105,6 +7123,22 @@ class KeplerClient(QObject):
     @Property(str, notify=stateChanged)
     def errorText(self):
         return self._error
+
+    @Slot()
+    def clearError(self):
+        if self._error:
+            self._error = ""
+            self.stateChanged.emit()
+
+    @Slot(int)
+    def dismissMessage(self, index: int):
+        """Remove uma notificação/mensagem específica do histórico visível do chat."""
+        if self._msg_model.remove_at(int(index)):
+            if self._reply_idx == index:
+                self._reply_idx = -1
+            elif self._reply_idx > index:
+                self._reply_idx -= 1
+            self.messagesChanged.emit()
 
     @Property(QObject, constant=True)
     def messagesModel(self):

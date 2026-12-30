@@ -144,6 +144,60 @@ Rectangle {
     }
 
     color: Kirigami.Theme.backgroundColor
+    property string dropErrorMessage: ""
+
+    // Permite arrastar arquivos locais (.html, imagens, PDFs) direto na Nova Aba
+    DropArea {
+        id: fileDropArea
+        anchors.fill: parent
+        z: 0
+        onEntered: (drag) => {
+            if (drag.keys.indexOf("konstela-bookmark") >= 0 || !drag.hasUrls) {
+                drag.accepted = false
+                return
+            }
+            const hasFile = drag.urls.some(u => String(u).startsWith("file://"))
+            if (hasFile) drag.accept(Qt.CopyAction)
+            else drag.accepted = false
+        }
+        onDropped: (drop) => {
+            if (!drop.hasUrls) { drop.accepted = false; return }
+            const readable = []
+            const blocked = []
+            for (let i = 0; i < drop.urls.length; i++) {
+                const u = String(drop.urls[i])
+                if (!u.startsWith("file://")) continue
+                if (!page.store || page.store.isReadableFile(u)) readable.push(u)
+                else {
+                    const name = decodeURIComponent(u.split("/").pop() || u)
+                    blocked.push(name)
+                }
+            }
+            if (readable.length > 0) {
+                page.dropErrorMessage = ""
+                page.openRequested(readable[0])
+                for (let j = 1; j < Math.min(readable.length, 6); j++) {
+                    page.openInNewTabRequested(readable[j])
+                }
+            }
+            if (blocked.length > 0) {
+                page.dropErrorMessage = "Não foi possível abrir " + blocked.join(", ")
+                    + " no modo isolado. Mova o arquivo para Downloads, Documentos, Imagens, Vídeos, Música ou Área de trabalho, ou use Ctrl+O."
+            }
+            drop.accept(Qt.CopyAction)
+        }
+    }
+
+    Kirigami.InlineMessage {
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
+        z: 20
+        visible: page.dropErrorMessage !== ""
+        type: Kirigami.MessageType.Warning
+        icon.name: "document-open-folder"
+        showCloseButton: true
+        text: page.dropErrorMessage
+        onVisibleChanged: if (!visible) page.dropErrorMessage = ""
+    }
 
     QQC2.ScrollView {
         id: scroller

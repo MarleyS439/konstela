@@ -14,6 +14,9 @@ Kirigami.Dialog {
 
     property var store: null
     property var request: null          // FileDialogRequest do WebEngineView
+    property var onPickedCallback: null // callback opcional (para Ctrl+O "Abrir arquivo…")
+    property string customTitle: ""
+    property string customActionText: ""
     property var roots: []              // [{name, path, url, icon}]
     property bool multi: false
     property bool folderMode: false     // FileModeUploadFolder: escolher uma pasta inteira
@@ -22,16 +25,32 @@ Kirigami.Dialog {
     property string path: ""            // pasta aberta agora
     property var picked: ({})           // conjunto de caminhos selecionados (arquivos)
 
-    title: folderMode ? "Enviar uma pasta" : multi ? "Enviar arquivos" : "Enviar um arquivo"
+    title: customTitle !== "" ? customTitle : (folderMode ? "Enviar uma pasta" : multi ? "Enviar arquivos" : "Enviar um arquivo")
     preferredWidth: Kirigami.Units.gridUnit * 32
     preferredHeight: Kirigami.Units.gridUnit * 28
     standardButtons: Kirigami.Dialog.NoButton
 
     function openFor(req, rootsList, isMulti, isFolder) {
         request = req
+        onPickedCallback = null
+        customTitle = ""
+        customActionText = ""
         roots = rootsList || []
         multi = !!isMulti
         folderMode = !!isFolder
+        picked = ({})
+        if (roots.length) selectRoot(roots[0])
+        else { path = ""; rootPath = "" }
+        open()
+    }
+    function openForCallback(rootsList, titleText, actionText, cb) {
+        request = null
+        onPickedCallback = cb || null
+        customTitle = titleText || "Abrir arquivo"
+        customActionText = actionText || "Abrir"
+        roots = rootsList || []
+        multi = false
+        folderMode = false
         picked = ({})
         if (roots.length) selectRoot(roots[0])
         else { path = ""; rootPath = "" }
@@ -57,19 +76,28 @@ Kirigami.Dialog {
     readonly property bool canSend: folderMode ? path !== "" : pickedList.length > 0
 
     function send() {
+        const files = folderMode ? (path ? [path] : []) : pickedList
+        if (onPickedCallback) {
+            const cb = onPickedCallback; onPickedCallback = null
+            if (files.length) cb(files)
+            close()
+            return
+        }
         if (!request) return
         const r = request; request = null
-        const files = folderMode ? (path ? [path] : []) : pickedList
         if (files.length) r.dialogAccept(files); else r.dialogReject()
         close()
     }
     // Esc, clique fora ou botão fechar: cancela de verdade (não deixa o pedido pendurado na página)
-    onRejected: { if (request) { const r = request; request = null; r.dialogReject() } }
+    onRejected: {
+        onPickedCallback = null
+        if (request) { const r = request; request = null; r.dialogReject() }
+    }
 
     customFooterActions: [
         Kirigami.Action {
-            text: dlg.folderMode ? "Enviar esta pasta" : "Enviar"
-            icon.name: "document-send"
+            text: dlg.customActionText !== "" ? dlg.customActionText : (dlg.folderMode ? "Enviar esta pasta" : "Enviar")
+            icon.name: dlg.customActionText !== "" ? "document-open" : "document-send"
             enabled: dlg.canSend
             onTriggered: dlg.send()
         },

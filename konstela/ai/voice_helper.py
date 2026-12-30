@@ -67,6 +67,19 @@ def cmd_info(kepler_dir: Optional[Path]) -> int:
     return 0
 
 
+def _speech_energy(frame: Any) -> float:
+    """Calcula energia RMS com remoção de DC e filtro passa-alta (pré-ênfase) para suprimir
+    ruído grave constante (ventoinha, ar-condicionado, zumbido elétrico)."""
+    import numpy as np
+
+    arr = np.asarray(frame, dtype=np.float32).reshape(-1)
+    if arr.size < 2:
+        return 0.0
+    arr = arr - float(np.mean(arr))
+    hp = arr[1:] - 0.95 * arr[:-1]
+    return float(np.sqrt(np.mean(hp * hp)))
+
+
 def cmd_listen(kepler_dir: Optional[Path], whisper_model: str = "") -> int:
     if not _setup_kepler_path(kepler_dir):
         _emit("error", message="Ambiente de microfone/STT não configurado.")
@@ -97,43 +110,80 @@ def cmd_listen(kepler_dir: Optional[Path], whisper_model: str = "") -> int:
         stream.start()
 
         has_spoken = False
+        is_speaking = False
         silence_start = None
+        last_voice_at = 0.0
+        above_streak = 0
         started = time.monotonic()
         speech_start_idx = 0
         max_seconds = 25.0
-        silence_limit = 1.4
+        silence_limit = 1.6
+        hangover_s = 0.35
+        last_emit = 0.0
+        last_emitted_state = (False, False)
 
         try:
-            time.sleep(0.25)
-            calib = [microphone.rms(f) for f in frames[-6:]]
-            noise_floor = float(np.percentile(calib, 25)) if calib else 250.0
-            threshold = max(220.0, noise_floor * 1.5)
+            # Calibra piso de ruído ambiente com filtro passa-alta (~0.35 s)
+            time.sleep(0.35)
+            calib = [_speech_energy(f) for f in frames[-8:]]
+            noise_floor = float(np.percentile(calib, 40)) if calib else 260.0
+            smoothed_energy = noise_floor
 
             while time.monotonic() - started < max_seconds:
                 time.sleep(0.06)
                 if not frames:
                     continue
-                energy = microphone.rms(frames[-1])
-                level = min(7, int((energy / max(threshold, 1.0)) * 3.0))
-                speaking = energy >= threshold
-                if speaking:
-                    if not has_spoken:
-                        has_spoken = True
-                        speech_start_idx = max(0, len(frames) - 4)
-                    silence_start = None
-                elif has_spoken:
+                now = time.monotonic()
+                raw_energy = _speech_energy(frames[-1])
+                # Suavização exponencial (EMA) evita picos instantâneos e oscilação rápida
+                smoothed_energy = 0.65 * smoothed_energy + 0.35 * raw_energy
+
+                # Histerese (Schmitt trigger): limiar mais alto para iniciar fala, mais baixo para manter
+                start_threshold = max(360.0, noise_floor * 2.4)
+                stop_threshold = max(240.0, noise_floor * 1.6)
+
+                if not is_speaking:
+                    if smoothed_energy >= start_threshold:
+                        above_streak += 1
+                        if above_streak >= 3:  # ~180 ms contínuos: ignora cliques/teclas/ruídos curtos
+                            is_speaking = True
+                            last_voice_at = now
+                            silence_start = None
+                            if not has_spoken:
+                                has_spoken = True
+                                speech_start_idx = max(0, len(frames) - 6)
+                    else:
+                        above_streak = 0
+                        # Atualiza lentamente o piso de ruído quando em silêncio
+                        noise_floor = 0.96 * noise_floor + 0.04 * min(raw_energy, start_threshold)
+                else:
+                    if smoothed_energy >= stop_threshold:
+                        last_voice_at = now
+                        silence_start = None
+                    elif (now - last_voice_at) >= hangover_s:
+                        is_speaking = False
+                        above_streak = 0
+                        silence_start = now
+
+                if has_spoken and not is_speaking:
                     if silence_start is None:
-                        silence_start = time.monotonic()
-                    elif time.monotonic() - silence_start >= silence_limit:
+                        silence_start = now
+                    elif (now - silence_start) >= silence_limit:
                         break
-                levels = [level] * 12
-                _emit(
-                    "status",
-                    activity="listening",
-                    label="Ouvindo…" if has_spoken else "Pode falar…",
-                    levels=levels,
-                    speaking=speaking,
-                )
+
+                state_key = (has_spoken, is_speaking)
+                if state_key != last_emitted_state or (now - last_emit) >= 0.12:
+                    last_emit = now
+                    last_emitted_state = state_key
+                    norm = max(0.0, (smoothed_energy - noise_floor) / max(start_threshold - noise_floor, 120.0))
+                    level = min(7, int(norm * 5.0)) if is_speaking else min(2, int(norm * 2.0))
+                    _emit(
+                        "status",
+                        activity="listening",
+                        label="Ouvindo…" if is_speaking else ("Aguardando fim…" if has_spoken else "Pode falar…"),
+                        levels=[level] * 12,
+                        speaking=is_speaking,
+                    )
         finally:
             try:
                 stream.stop()
@@ -320,7 +370,7 @@ def cmd_wake(kepler_dir: Optional[Path]) -> int:
             _emit("error", message=f"Modelo openWakeWord não encontrado: {path_str}")
             return 1
         oww = Model(wakeword_model_paths=[path_str])
-        threshold = 0.68
+        threshold = 0.74
         chunk = 1280
         sr = int(getattr(config, "SAMPLE_RATE", 16000) or 16000)
         _emit("wake_ready", word=str(word))
@@ -335,17 +385,33 @@ def cmd_wake(kepler_dir: Optional[Path]) -> int:
 
         with sd.InputStream(samplerate=sr, channels=1, dtype="int16", blocksize=chunk, callback=callback):
             cooldown_until = 0.0
+            noise_floor = 260.0
+            hit_streak = 0
             while True:
                 data = audio_q.get()
                 now = time.monotonic()
                 if now < cooldown_until:
+                    hit_streak = 0
+                    continue
+                energy = _speech_energy(data)
+                gate = max(320.0, noise_floor * 1.9)
+                if energy < gate:
+                    # Silêncio/ruído de fundo: adapta piso de ruído e zera sequência de disparo
+                    noise_floor = 0.98 * noise_floor + 0.02 * energy
+                    hit_streak = 0
+                    oww.predict(data)
                     continue
                 pred = oww.predict(data)
                 score = max(float(v) for v in pred.values()) if pred else 0.0
                 if score >= threshold:
-                    cooldown_until = now + 2.5
-                    _emit("wake_detected", word=str(word), score=round(score, 3))
-                    oww.reset()
+                    hit_streak += 1
+                    if hit_streak >= 2:  # exige 2 quadros seguidos (~160 ms) para evitar falsos positivos
+                        hit_streak = 0
+                        cooldown_until = now + 3.5
+                        _emit("wake_detected", word=str(word), score=round(score, 3))
+                        oww.reset()
+                else:
+                    hit_streak = 0
     except Exception as exc:
         _emit("error", message=f"Falha no openWakeWord: {exc}")
         return 1
