@@ -7671,7 +7671,7 @@ class KeplerClient(QObject):
             "retry": True,
         })
 
-    def _stop_active_interaction(self, notice_text: str):
+    def _stop_active_interaction(self, notice_text: str = ""):
         self._cancelled_by_user = True
         self._busy = False
         self._listening = False
@@ -7681,13 +7681,14 @@ class KeplerClient(QObject):
         self._status_label = ""
         self._levels = []
         self._finalize_progress()
-        self._append_msg({
-            "kind": "notice",
-            "text": notice_text,
-            "detail": "info",
-            "ok": True,
-            "items": [],
-        })
+        if notice_text:
+            self._append_msg({
+                "kind": "notice",
+                "text": notice_text,
+                "detail": "info",
+                "ok": True,
+                "items": [],
+            })
         if self._running:
             self._send_json({"type": "cancel"})
         self.stateChanged.emit()
@@ -7695,16 +7696,16 @@ class KeplerClient(QObject):
 
     @Slot()
     def cancel(self):
-        self._stop_active_interaction("Você interrompeu a pesquisa do Kepler.")
+        self._stop_active_interaction("")
 
     @Slot(str)
     def autoPauseByUser(self, reason: str = ""):
-        """Interrompe automaticamente o Kepler quando o usuário interage manualmente com a página."""
+        """Interrompe silenciosamente o Kepler quando o usuário interage manualmente no modo skydive."""
         if not (self._busy or self._status_activity == "working"):
             return
         if self._cancelled_by_user:
             return
-        self._stop_active_interaction("Você assumiu o controle — Kepler pausou.")
+        self._stop_active_interaction("")
 
     @Slot(int, bool)
     def answerConfirm(self, ask_id: int, allow: bool):
