@@ -938,7 +938,6 @@ Rectangle {
         cardMenu.dismiss()
         folderMenu.dismiss()
     }
-    function closeCardMenu() { closeMenus() }
 
     function showCardMenu(req) {
         cardMenu.site = req.site

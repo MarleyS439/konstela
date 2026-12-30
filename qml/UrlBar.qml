@@ -69,10 +69,6 @@ QQC2.TextField {
         lastLength = text.length
     }
 
-    function showSiteInfo() {
-        if (connection !== "") siteInfo.show()
-    }
-
     function focusAddress() {
         searchMode = false
         forceActiveFocus()

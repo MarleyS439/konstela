@@ -1364,62 +1364,6 @@ class AntigravityKonstelaServer:
             self._agent_key = ("", "")
         self._close_auth_proxy()
 
-    def _handle_slash_command(self, text: str, *, quiet: bool = False) -> bool:
-        parts = text.strip().split(maxsplit=1)
-        cmd = parts[0].lower()
-        arg = parts[1].strip() if len(parts) > 1 else ""
-        if cmd == "/help":
-            self.io.emit(
-                "notice",
-                text="Comandos: /models, /model <nome>, /brain local|gemini, /status, /clear",
-                style="info",
-                quiet=quiet,
-            )
-            return True
-        if cmd == "/status":
-            ollama_ok = bool(list_ollama_models(self.ollama_host, timeout=1.5))
-            self.io.emit(
-                "notice",
-                text=f"Backend: {self.brain} · Modelo: {self.model} · Ollama: {'online' if ollama_ok else 'offline'} ({ollama_base_url(self.ollama_host)})",
-                style="info",
-                quiet=quiet,
-            )
-            return True
-        if cmd == "/models":
-            self.local_models = list_ollama_models(self.ollama_host)
-            self._emit_state()
-            msg = ", ".join(self.local_models) if self.local_models else "Nenhum modelo encontrado (Ollama offline?)."
-            self.io.emit("notice", text=f"Modelos Ollama: {msg}", style="info", quiet=quiet)
-            return True
-        if cmd == "/model" and arg:
-            self.model = arg
-            self._emit_state()
-            self.io.emit("notice", text=f"Modelo alterado para {self.model}.", style="info", quiet=quiet)
-            return True
-        if cmd == "/brain":
-            sub = arg.split()
-            prov = sub[0].lower() if sub else ""
-            chosen = sub[1] if len(sub) > 1 else ""
-            if prov in ("local", "ollama"):
-                self.brain = "local"
-                self.model, self.local_models = pick_local_model(preferred=chosen, host=self.ollama_host)
-            elif prov == "gemini":
-                self.brain = "gemini"
-                if chosen:
-                    self.model = chosen
-            else:
-                self.io.emit("notice", text="Use /brain local ou /brain gemini.", style="warn", quiet=quiet)
-                return True
-            self._emit_state()
-            self.io.emit("notice", text=f"Backend alterado para {self.brain} ({self.model}).", style="info", quiet=quiet)
-            return True
-        if cmd == "/clear":
-            self.io.emit("clear")
-            if self._loop:
-                self._loop.create_task(self._reset_agent())
-            return True
-        return False
-
     async def _run_turn(self, text: str, page_context: Any, *, quiet: bool = False) -> None:
         self._cancel_flag.clear()
         if not quiet:
