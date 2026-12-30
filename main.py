@@ -28,13 +28,13 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
-from kepler_bridge import find_kepler_dir, kepler_command
-from secret_store import SecretStore, read_secret_fd, ensure_store_key
+from konstela.ai.kepler_bridge import find_antigravity_dir, find_kepler_dir, kepler_command
+from konstela.security.secret_store import SecretStore, read_secret_fd, ensure_store_key
 
 from PySide6.QtCore import (
     Property, QAbstractListModel, QByteArray, QMetaObject, QModelIndex, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
 )
-from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
+from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
 import PySide6.QtWebChannel  # noqa: F401  (registra o qwebchannel.js nos recursos)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtDBus import QDBusMessage
@@ -270,7 +270,7 @@ def runtime_folder():
 
 
 def instance_key(data_dir):
-    return hashlib.sha1(str(data_dir).encode()).hexdigest()[:12]
+    return hashlib.sha1(str(data_dir).encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 def app_info():
@@ -292,12 +292,14 @@ def app_info():
 
 
 def write_private(path, text):
-    """Grava só para o dono (0600), de forma atômica e sem seguir link simbólico."""
+    """Grava só para o dono (0600), de forma atômica (com fsync) e sem seguir link simbólico."""
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
     os.chmod(tmp, 0o600)
     tmp.replace(path)
 
@@ -966,6 +968,15 @@ class Store(QObject):
     @Slot(str, result=str)
     def localPath(self, url):
         return QUrl(url).toLocalFile()
+
+    @Slot(str, result=bool)
+    def isReadableFile(self, url_or_path):
+        """Indica se um caminho ou URL file:// existe e pode ser lido neste ambiente (útil no modo isolado)."""
+        raw = str(url_or_path or "").strip()
+        if not raw:
+            return False
+        p = QUrl(raw).toLocalFile() if raw.startswith("file:") else raw
+        return bool(p) and os.path.isfile(p) and os.access(p, os.R_OK)
 
     @Property(int, notify=historyChanged)
     def historyCount(self):
@@ -2238,6 +2249,12 @@ class Passwords(QObject):
         return (BASE_DIR / "js" / "no-av1.js").read_text(encoding="utf-8")
 
     @Slot(result=str)
+    def dropGuardScript(self):
+        if os.environ.get("KONSTELA_SANDBOXED") != "1":
+            return ""
+        return (BASE_DIR / "js" / "drop-guard.js").read_text(encoding="utf-8")
+
+    @Slot(result=str)
     def bridgeScript(self):
         """qwebchannel.js + conexão com o objeto "konstela" da aba (mundo isolado, quadro principal)."""
         f = QFile(":/qtwebchannel/qwebchannel.js")
@@ -2489,7 +2506,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 # ------------------------------------------------------ formato do cofre e dos backups
-# Especificação completa em FORMATO-DO-COFRE.md. Regras que mantêm as atualizações compatíveis:
+# Regras do formato 1 que mantêm as atualizações compatíveis:
 #   - "version" só sobe numa mudança INCOMPATÍVEL. Acrescentar campos ou coleções não muda nada.
 #   - Quem lê ignora o que não conhece e PRESERVA ao regravar (envelope, conteúdo e itens).
 #   - Versão maior do que a conhecida: só leitura, nada é gravado (pede para atualizar o Konstela).
@@ -2590,7 +2607,7 @@ class NextcloudSync(QObject):
     o Konstela recebe uma senha de aplicativo, que fica no KWallet e pode ser revogada no
     Nextcloud em Configurações → Segurança).
 
-    Cofre: um arquivo Konstela/vault.kvault na conta (formato em FORMATO-DO-COFRE.md). O servidor só vê dados cifrados (AES-256-GCM):
+    Cofre: um arquivo Konstela/vault.kvault na conta (formato 1, versionado). O servidor só vê dados cifrados (AES-256-GCM):
       - SK (aleatória) cifra o cofre inteiro; PK (aleatória) cifra cada senha, uma a uma.
       - SK e PK vão no cabeçalho do arquivo, cifradas com scrypt(senha do cofre). Num computador
         novo, basta essa senha uma vez.
@@ -2798,7 +2815,7 @@ class NextcloudSync(QObject):
                             self._post.emit(lambda: self._set("off", ""))
                             return
                         acct = {"server": server, "user": user, "appPassword": app_pw}
-                        self._kw(lambda kw, h: kw.writePassword(h, Passwords.FOLDER, self.ACCOUNT, json.dumps(acct), APP_ID))
+                        self._kw(lambda kw, h, acct=acct: kw.writePassword(h, Passwords.FOLDER, self.ACCOUNT, json.dumps(acct), APP_ID))
                         self._acct = acct
                         self._fetch_profile()
                         self._probe_remote()
@@ -4340,8 +4357,12 @@ class Security(QObject):
         self._cache.clear()
         self.overriddenChanged.emit()
 
+    MAX_CACHE = 256
+
     @Slot(str, object)
     def _finish(self, key, info):
+        if len(self._cache) >= self.MAX_CACHE and key not in self._cache:
+            self._cache.pop(next(iter(self._cache)))
         self._cache[key] = info
         self.certificateReady.emit(key, info)
 
@@ -4905,11 +4926,7 @@ class SecurityLog(QObject):
             self._events = []
 
     def _save(self):
-        tmp = self._file.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(self._events[-self.MAX:], f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self._file)
+        write_private(self._file, json.dumps(self._events[-self.MAX:], ensure_ascii=False, indent=1))
 
     @Slot("QVariantMap", bool, result=str)
     def report(self, event, private):
@@ -5030,7 +5047,7 @@ class Notifier(QObject):
             else:
                 # Um ícone por site (nome estável): não se acumula a cada execução
                 folder = self._cache
-                digest = hashlib.sha1(notification.origin().host().encode()).hexdigest()[:16]
+                digest = hashlib.sha1(notification.origin().host().encode(), usedforsecurity=False).hexdigest()[:16]
                 path = folder / f"notif-{digest}.png"
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             if img.save(str(path)):
@@ -6246,6 +6263,8 @@ class DownloadResume(QObject):
         if not folder:
             return False
         src = os.path.join(folder, name + ".download")
+        if os.path.islink(src):
+            return False
         if not os.path.isfile(src) and received > 0:
             return False
         eid = secrets.token_hex(8)
@@ -6262,11 +6281,13 @@ class DownloadResume(QObject):
                 try:
                     os.link(src, dst)        # instantâneo e sobrevive ao unlink do Qt no fechamento
                 except OSError:
-                    shutil.copyfile(src, dst)
+                    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with open(src, "rb") as rf, os.fdopen(fd, "wb") as wf:
+                        shutil.copyfileobj(rf, wf)
                     os.chmod(dst, 0o600)
             else:
-                with open(dst, "wb"):
-                    pass
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                os.close(fd)
                 os.chmod(dst, 0o600)
         except OSError:
             try:
@@ -6720,6 +6741,15 @@ class KeplerMessagesModel(QAbstractListModel):
         idx = self.index(row_idx, 0)
         self.dataChanged.emit(idx, idx, list(self._KEYS.keys()))
 
+    def remove_at(self, row_idx: int) -> bool:
+        if not (0 <= row_idx < len(self._rows)):
+            return False
+        self.beginRemoveRows(QModelIndex(), row_idx, row_idx)
+        del self._rows[row_idx]
+        self.endRemoveRows()
+        self.countChanged.emit()
+        return True
+
     def clear(self) -> None:
         if not self._rows:
             return
@@ -6746,6 +6776,7 @@ class KeplerClient(QObject):
     scrollToEnd = Signal()
 
     MAX_MESSAGES = 80
+    MAX_LINE_BYTES = 4 * 1024 * 1024
     FLUSH_MS = 65
 
     def __init__(self, store: Store, parent=None):
@@ -6755,6 +6786,7 @@ class KeplerClient(QObject):
         self._available = bool(
             os.environ.get("KONSTELA_KEPLER_AVAILABLE") == "1"
             or find_kepler_dir() is not None
+            or find_antigravity_dir() is not None
         )
         self._active_engine = self._store.keplerEngine
         self._active_interactive = self._store.keplerInteractiveResearch
@@ -6883,13 +6915,13 @@ class KeplerClient(QObject):
         self._available = bool(
             os.environ.get("KONSTELA_KEPLER_AVAILABLE") == "1"
             or find_kepler_dir() is not None
+            or find_antigravity_dir() is not None
         )
         self.availabilityChanged.emit()
         self.stateChanged.emit()
 
     @Property(bool, notify=availabilityChanged)
     def antigravityAvailable(self):
-        from kepler_bridge import find_antigravity_dir
         return find_antigravity_dir() is not None
 
     @Property(bool, constant=True)
@@ -7099,6 +7131,22 @@ class KeplerClient(QObject):
     def errorText(self):
         return self._error
 
+    @Slot()
+    def clearError(self):
+        if self._error:
+            self._error = ""
+            self.stateChanged.emit()
+
+    @Slot(int)
+    def dismissMessage(self, index: int):
+        """Remove uma notificação/mensagem específica do histórico visível do chat."""
+        if self._msg_model.remove_at(int(index)):
+            if self._reply_idx == index:
+                self._reply_idx = -1
+            elif self._reply_idx > index:
+                self._reply_idx -= 1
+            self.messagesChanged.emit()
+
     @Property(QObject, constant=True)
     def messagesModel(self):
         return self._msg_model
@@ -7235,6 +7283,9 @@ class KeplerClient(QObject):
         elif self._process is not None:
             data = bytes(self._process.readAllStandardOutput())
         if not data:
+            return
+        if len(self._buffer) + len(data) > self.MAX_LINE_BYTES:
+            self._buffer = b""
             return
         *lines, self._buffer = (self._buffer + data).split(b"\n")
         for line in lines:
@@ -8693,8 +8744,8 @@ def main():
     privacy.security_log = security_log
     security = Security()
     cleaner = DataCleaner(store, profile, passwords, permissions, data_dir)
-    app.commitDataRequest.connect(lambda _manager: windows.sessionEnding())
     app.aboutToQuit.connect(store.flush)            # gravações adiadas do histórico
+    app.aboutToQuit.connect(passwords.lock)         # limpa chave e entradas da memória ao sair
     app.aboutToQuit.connect(cleaner.on_quit)
     privacy.setupProfile(incognito)
     plasma = Plasma(store)
@@ -8722,14 +8773,15 @@ def main():
                       data_dir, plasma)
 
     compactor.attach(windows)
+    app.commitDataRequest.connect(lambda _manager, w=windows: w.sessionEnding())
 
-    def received(req):
+    def received(req, w=windows):
         tabs = [t["text"] for t in req.get("targets", []) if t.get("kind") == "tab"]
         for tab_id in tabs[:1]:
-            windows.activate_tab(tab_id)
+            w.activate_tab(tab_id)
         if tabs and len(tabs) == len(req.get("targets", [])):
             return                                    # só pediu para mostrar uma aba
-        windows.open_external(resolve_targets(store, req), bool(req.get("private")), bool(req.get("newWindow")))
+        w.open_external(resolve_targets(store, req), bool(req.get("private")), bool(req.get("newWindow")))
     single.received.connect(received)
     app.aboutToQuit.connect(notifier.forget_private)
     app.aboutToQuit.connect(windows.remove_tabs_file)

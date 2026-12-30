@@ -36,8 +36,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
-from kepler_bridge import find_kepler_dir, run_supervisor
-from secret_store import ensure_store_key
+from konstela.ai.kepler_bridge import find_antigravity_dir, find_kepler_dir, run_supervisor
+from konstela.security.secret_store import ensure_store_key
 
 APP_DIR = Path(__file__).resolve().parent
 APP_ID = "konstela"
@@ -74,7 +74,7 @@ def user_dir(key, fallback):
 
 
 def socket_path():
-    key = hashlib.sha1(str(DATA_DIR).encode()).hexdigest()[:12]
+    key = hashlib.sha1(str(DATA_DIR).encode(), usedforsecurity=False).hexdigest()[:12]
     return SOCKET_DIR / f"konstela-{key}.sock"
 
 
@@ -240,7 +240,8 @@ def compactor(read_fd, cg):
             last[d.name] = time.monotonic()
             try:
                 amount = int((d / "memory.current").read_text())
-                free = next(int(l.split()[1]) * 1024 for l in open("/proc/meminfo") if l.startswith("SwapFree:"))
+                with open("/proc/meminfo", encoding="utf-8") as mf:
+                    free = next(int(line.split()[1]) * 1024 for line in mf if line.startswith("SwapFree:"))
                 amount = min(amount, free // 2)       # nunca enche a swap
                 if amount < 4 * 2**20:
                     return
@@ -468,10 +469,20 @@ def bwrap_args(proxy_sock, sync_fd, extra_env=None):
     if download:
         download.mkdir(parents=True, exist_ok=True)
         rw(download)
-    for key, fb in (("DOCUMENTS", None), ("PICTURES", None), ("VIDEOS", None), ("MUSIC", None), ("DESKTOP", None)):
+    for key, fb in (
+        ("DOCUMENTS", "Documents"),
+        ("PICTURES", "Pictures"),
+        ("VIDEOS", "Videos"),
+        ("MUSIC", "Music"),
+        ("DESKTOP", "Desktop"),
+    ):
         d = user_dir(key, fb)
         if d and d.is_dir():
             rw(d)   # escrita: "Salvar como" grava aqui; downloads automáticos seguem presos ao Downloads
+    for key in ("PUBLICSHARE", "TEMPLATES"):
+        d = user_dir(key, None)
+        if d and d.is_dir():
+            ro(d)
     # Pastas mascaradas (ex.: o código-fonte do Konstela dentro de Downloads): somem lá dentro
     try:
         for line in (APP_DIR / "sandbox-mask").read_text().splitlines():
@@ -504,6 +515,11 @@ def bwrap_args(proxy_sock, sync_fd, extra_env=None):
             ro(os.environ["XAUTHORITY"])
     for sock in ("pipewire-0", "pulse/native"):
         ro(RUNTIME / sock)
+    # Portal de documentos (xdg-document-portal): permite ler arquivos entregues via
+    # org.freedesktop.portal.FileTransfer (drag-and-drop de apps Flatpak ou portal) sem abrir o host.
+    doc_portal = RUNTIME / "doc"
+    if doc_portal.is_dir():
+        ro(doc_portal)
     ro(CONFIG_HOME / "pulse" / "cookie")
     a += ["--ro-bind", str(proxy_sock), str(RUNTIME / "bus")]
     rw(SOCKET_DIR)
@@ -651,7 +667,7 @@ def main():
         extra["KONSTELA_COMPACT_FD"] = str(compact_fd)
     extra["KONSTELA_KEPLER_SOCK"] = str(kepler_sock)
     extra["KONSTELA_KEPLER_ALIVE_FD"] = str(kepler_alive_fd)
-    if find_kepler_dir() is not None:
+    if find_kepler_dir() is not None or find_antigravity_dir() is not None:
         extra["KONSTELA_KEPLER_AVAILABLE"] = "1"
     # Chave do armazém de senhas lida/criada AQUI, FORA do bwrap (onde o KWallet é acessível com a
     # identidade do próprio Konstela) e migração das entradas antigas; a chave vai por um fd herdado.

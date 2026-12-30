@@ -103,7 +103,16 @@ Item {
             WebEngineScript.ApplicationWorld, r => tab.hasUnsavedInput = r === true)
     }
     onOriginChanged: if (permissions) permissions.hold(tabId, origin, incognito)
-    Component.onDestruction: if (permissions) permissions.release(tabId)
+    Component.onDestruction: {
+        if (certError) {
+            const err = certError
+            certError = null
+            try { err.rejectCertificate() } catch (e) {}
+        }
+        heldGrants = []
+        try { web.stop() } catch (e) {}
+        if (permissions) permissions.release(tabId)
+    }
 
     // ---- captura (câmera, microfone, tela) liberada para o site desta aba
     readonly property var captureState: permissions && origin ? (permissions.live, permissions.liveFor(origin, incognito)) : ({})
@@ -228,8 +237,11 @@ Item {
     signal elementBlocked(string rule)
     function pickElement(x, y) {
         if (!tab.adblock || isBlank) return
-        const z = web.zoomFactor || 1
-        web.runJavaScript(tab.adblock.pickerScript() + "(" + (x / z) + "," + (y / z) + ")", WebEngineScript.ApplicationWorld)
+        const z = Number(web.zoomFactor) || 1
+        const nx = Number(x) / z
+        const ny = Number(y) / z
+        if (!isFinite(nx) || !isFinite(ny)) return
+        web.runJavaScript(tab.adblock.pickerScript() + "(" + nx + "," + ny + ")", WebEngineScript.ApplicationWorld)
     }
 
     // Imprimir: gera o PDF da página e entrega ao portal de impressão do Plasma
@@ -375,13 +387,17 @@ Item {
             + "if(t){t.play();return true}return null})()", r => refreshMedia())
     }
     function mediaSeek(seconds) {
+        const delta = Number(seconds)
+        if (!isFinite(delta)) return
         web.runJavaScript("(function(){const m=[...document.querySelectorAll('video,audio')];"
-            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=Math.max(0,p.currentTime+(" + seconds + "))})()",
+            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=Math.max(0,p.currentTime+(" + delta + "))})()",
             r => refreshMedia())
     }
     function mediaSeekTo(seconds) {
+        const target = Number(seconds)
+        if (!isFinite(target) || target < 0) return
         web.runJavaScript("(function(){const m=[...document.querySelectorAll('video,audio')];"
-            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=" + Number(seconds) + "})()",
+            + "const p=m.find(e=>!e.paused)||window.__konstelaLast||m[0];if(p)p.currentTime=" + target + "})()",
             r => refreshMedia())
     }
     function mediaPause() {
@@ -603,7 +619,11 @@ Item {
         settings.dnsPrefetchEnabled: !tab.incognito             // anônima: sem resolver links à toa
         settings.webRTCPublicInterfacesOnly: tab.incognito      // anônima: WebRTC não expõe o IP local
         settings.javascriptCanOpenWindows: false        // pop-ups só com clique do usuário
+        settings.javascriptCanAccessClipboard: false    // páginas não leem a área de transferência sem permissão
+        settings.allowWindowActivationFromJavaScript: false
+        settings.allowRunningInsecureContent: false     // sem conteúdo misto ativo (HTTP em página HTTPS)
         settings.localContentCanAccessFileUrls: false   // um .html baixado não lê outros arquivos seus
+        settings.localContentCanAccessRemoteUrls: false // um .html baixado não exfiltra dados para a rede
         settings.errorPageEnabled: false                // usamos a nossa tela de erro (ProblemPage)
         settings.forceDarkMode: tab.store.forceDark
 
@@ -615,7 +635,7 @@ Item {
         // Combos com Alt/Meta e teclas puras (nav, abas, F-keys) ficam sempre com o navegador.
         readonly property var reservedCtrl: [
             Qt.Key_H, Qt.Key_J, Qt.Key_U, Qt.Key_D, Qt.Key_L, Qt.Key_K, Qt.Key_E, Qt.Key_R,
-            Qt.Key_T, Qt.Key_W, Qt.Key_P, Qt.Key_S, Qt.Key_F, Qt.Key_Tab, Qt.Key_PageUp,
+            Qt.Key_T, Qt.Key_W, Qt.Key_P, Qt.Key_S, Qt.Key_O, Qt.Key_F, Qt.Key_Tab, Qt.Key_PageUp,
             Qt.Key_PageDown, Qt.Key_0, Qt.Key_Equal, Qt.Key_Plus, Qt.Key_Minus]
         readonly property var reservedCtrlShift: [
             Qt.Key_O, Qt.Key_Y, Qt.Key_P, Qt.Key_L, Qt.Key_N, Qt.Key_T, Qt.Key_R, Qt.Key_I,
@@ -631,7 +651,7 @@ Item {
                 event.accepted = true          // não é atalho do navegador → entrega ao site
         }
 
-        onUrlChanged: { tab.loginFormPresent = false; tab.externalUrl = "" }
+        onUrlChanged: { tab.loginFormPresent = false; tab.externalUrl = ""; tab.dropBlockedMessage = "" }
         onLoadingChanged: (info) => {
             if (info.status === WebEngineLoadingInfo.LoadStartedStatus) {
                 // Página nova (ou recarregada): "permitir desta vez" acaba, avisos recomeçam
@@ -781,6 +801,13 @@ Item {
         function submit(user, password) {
             if (tab.incognito || typeof password !== "string" || !password) return
             tab.loginSubmitted(tab.origin, typeof user === "string" ? user : "", password)
+        }
+        // Arquivo arrastado fora das pastas montadas no isolamento (ver js/drop-guard.js)
+        function sandboxDropBlocked(names) {
+            const label = typeof names === "string" ? T.escapeHtml(names.trim().slice(0, 180)) : ""
+            tab.dropBlockedMessage = label
+                ? "Não foi possível ler <b>" + label + "</b> ao arrastar no modo isolado. Mova o arquivo para Downloads, Documentos, Imagens, Vídeos, Música ou Área de trabalho, ou use o botão de enviar do site."
+                : "O arquivo arrastado está fora das pastas acessíveis no modo isolado. Mova-o para Downloads, Documentos, Imagens, Vídeos, Música ou Área de trabalho."
         }
     }
 
@@ -968,6 +995,26 @@ Item {
                 icon.name: "dialog-close"
                 displayHint: Kirigami.DisplayHint.IconOnly
                 onTriggered: tab.notice = null
+            }
+        ]
+    }
+
+    // Aviso quando um arquivo arrastado não pôde ser lido por estar fora das pastas do isolamento
+    property string dropBlockedMessage: ""
+    Kirigami.InlineMessage {
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Kirigami.Units.smallSpacing }
+        z: 9
+        visible: tab.dropBlockedMessage !== "" && tab.alert === null && tab.notice === null
+        type: Kirigami.MessageType.Warning
+        icon.name: "document-open-folder"
+        showCloseButton: true
+        text: tab.dropBlockedMessage
+        onVisibleChanged: if (!visible) tab.dropBlockedMessage = ""
+        actions: [
+            Kirigami.Action {
+                text: "Entendi"
+                icon.name: "dialog-ok"
+                onTriggered: tab.dropBlockedMessage = ""
             }
         ]
     }

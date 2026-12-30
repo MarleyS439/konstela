@@ -143,8 +143,10 @@ Rectangle {
         SmallButton {
             visible: strip.overflow
             icon.name: "arrow-left"
+            text: "Rolar abas para a esquerda"
             enabled: !list.atXBeginning
             onClicked: strip.scrollBy(-list.width * 0.6, true)
+            QQC2.ToolTip.text: text
         }
 
         ListView {
@@ -189,10 +191,10 @@ Rectangle {
                 readonly property var page: strip.tabItems.length, strip.tabItems[index]
                 readonly property bool current: index === strip.currentIndex
                 readonly property bool blank: !page || page.isBlank
-                readonly property bool incognito: page && page.incognito
-                readonly property bool loading: page && page.view.loading
-                readonly property bool audible: page && page.view.recentlyAudible
-                readonly property bool muted: page && page.view.audioMuted
+                readonly property bool incognito: !!(page && page.incognito)
+                readonly property bool loading: !!(page && page.view && page.view.loading)
+                readonly property bool audible: !!(page && page.view && page.view.recentlyAudible)
+                readonly property bool muted: !!(page && page.view && page.view.audioMuted)
                 readonly property bool sleeping: page !== null && page !== undefined && page.sleeping === true
                 readonly property bool discarded: page !== null && page !== undefined && page.discarded === true
                 readonly property bool selected: strip.hasMultiSelection && page !== null && page !== undefined
@@ -478,15 +480,17 @@ Rectangle {
                             Layout.fillWidth: true
                             text: tabItem.title
                             elide: Text.ElideRight
-                            opacity: tabItem.current || tabItem.selected ? 1 : tabItem.sleeping ? 0.45 : 0.75
+                            font.bold: tabItem.current
+                            opacity: tabItem.current || tabItem.selected ? 1 : tabItem.sleeping ? 0.45 : 0.78
                         }
 
                         // Câmera/microfone/tela liberados para o site da aba: clique desliga na hora
                         TabButton {
-                            visible: tabItem.page !== null && tabItem.page.capturing
+                            visible: !!(tabItem.page && tabItem.page.capturing)
                             icon.name: tabItem.page && tabItem.page.usingCamera ? "camera-web"
                                      : tabItem.page && tabItem.page.usingMic ? "audio-input-microphone" : "video-display"
                             icon.color: Kirigami.Theme.negativeTextColor
+                            text: "Desligar captura de mídia"
                             onClicked: tabItem.page.stopCapture()
                             QQC2.ToolTip.text: "Esta aba tem acesso a "
                                 + [tabItem.page && tabItem.page.usingCamera ? "câmera" : "",
@@ -497,12 +501,14 @@ Rectangle {
                         TabButton {
                             visible: tabItem.audible || tabItem.muted
                             icon.name: tabItem.muted ? "audio-volume-muted" : "audio-volume-high"
+                            text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"
                             onClicked: tabItem.page.view.audioMuted = !tabItem.muted
-                            QQC2.ToolTip.text: tabItem.muted ? "Ativar som da aba" : "Silenciar aba"
+                            QQC2.ToolTip.text: text
                         }
                         TabButton {
                             icon.name: "window-close"
-                            opacity: tabItem.current || tabItem.selected || hover.hovered ? 1 : 0.5
+                            text: "Fechar aba"
+                            opacity: tabItem.current || tabItem.selected || hover.hovered ? 1 : 0.6
                             onClicked: strip.closeRequested(tabItem.index)
                             QQC2.ToolTip.text: "Fechar aba (Ctrl+W)"
                         }
@@ -514,14 +520,17 @@ Rectangle {
         SmallButton {
             visible: strip.overflow
             icon.name: "arrow-right"
+            text: "Rolar abas para a direita"
             enabled: !list.atXEnd
             onClicked: strip.scrollBy(list.width * 0.6, true)
+            QQC2.ToolTip.text: text
         }
 
         SmallButton {
             id: plusButton
             icon.name: "list-add"
-            Layout.leftMargin: Kirigami.Units.smallSpacing
+            text: "Nova aba"
+            Layout.leftMargin: StyleTokens.itemSpacing
             onClicked: strip.newTabRequested()
             QQC2.ToolTip.text: "Nova aba (Ctrl+T)"
         }
@@ -535,6 +544,7 @@ Rectangle {
         implicitHeight: implicitWidth
         padding: 0
         flat: true
+        display: QQC2.AbstractButton.IconOnly
         icon.width: Kirigami.Units.iconSizes.small
         icon.height: Kirigami.Units.iconSizes.small
         QQC2.ToolTip.visible: hovered && QQC2.ToolTip.text !== ""

@@ -231,7 +231,7 @@ Kirigami.ApplicationWindow {
     property bool _wasMaximizedBeforeFullScreen: false
     property int _prevVisibility: Window.Windowed
     readonly property bool inFullScreen: webFullScreen || browserFullScreen
-    onVisibilityChanged: {
+    onVisibilityChanged: (visibility) => {
         if (_prevVisibility === Window.FullScreen && visibility !== Window.FullScreen && visibility !== Window.Minimized) {
             if (webFullScreen && root.currentView) root.currentView.triggerWebAction(WebEngineView.ExitFullScreen)
             webFullScreen = false
@@ -797,6 +797,7 @@ Kirigami.ApplicationWindow {
     function closeTab(index) {
         const item = tabAt(index)
         clearSplitIfRemoved(item)
+        if (devPanel.tab === item) devPanel.close()
         if (screenShareDialog.ownerTab === item) screenShareDialog.close()
         // Pedidos de permissão da aba que fecha: descartados sem resposta (o Chromium os
         // cancela com a página). deny() aqui gravaria um bloqueio permanente do site.
@@ -2174,6 +2175,7 @@ Kirigami.ApplicationWindow {
     }
     Shortcut { sequence: StandardKey.Print; onActivated: root.printPage(root.currentTab) }
     Shortcut { sequence: StandardKey.Save; onActivated: if (root.currentTab && !root.currentTab.isBlank) root.currentView.triggerWebAction(WebEngineView.SavePage) }
+    Shortcut { sequence: StandardKey.Open; onActivated: root.openLocalFile() }
     Loader {
         id: pageMenuLoader
         active: false
@@ -2231,6 +2233,36 @@ Kirigami.ApplicationWindow {
         property var request: null
         onAccepted: { if (request) { request.dialogAccept([root.store.localPath(selectedFolder.toString())]); request = null } }
         onRejected: { if (request) { request.dialogReject(); request = null } }
+    }
+    FileDialog {
+        id: openLocalFileDialog
+        title: "Abrir arquivo"
+        fileMode: FileDialog.OpenFile
+        currentFolder: (root.store && root.store.uploadRoots.length) ? root.store.uploadRoots[0].url : ""
+        nameFilters: [
+            "Arquivos suportados (*.html *.htm *.xhtml *.mhtml *.png *.jpg *.jpeg *.webp *.gif *.svg *.pdf *.txt)",
+            "Páginas web (*.html *.htm *.xhtml *.mhtml)",
+            "Imagens (*.png *.jpg *.jpeg *.webp *.gif *.svg)",
+            "Documentos PDF (*.pdf)",
+            "Todos os arquivos (*)"
+        ]
+        onAccepted: {
+            const urlStr = selectedFile.toString()
+            if (urlStr) root.navigate(urlStr, false)
+        }
+    }
+    function openLocalFile() {
+        if (appInfo.sandboxed) {
+            const d = uploadPickerItem()
+            d.parent = dialogHost()
+            d.openForCallback(store.uploadRoots, "Abrir arquivo", "Abrir", (files) => {
+                if (files && files.length && root.store) {
+                    root.navigate(root.store.fileUrl(files[0]), false)
+                }
+            })
+        } else {
+            openLocalFileDialog.open()
+        }
     }
     function handleTabUpload(request, multi, folder) {
         if (appInfo.sandboxed) {
@@ -2603,8 +2635,10 @@ Kirigami.ApplicationWindow {
         globalToolBarStyle: Kirigami.ApplicationHeaderStyle.None
 
         ColumnLayout {
+            id: mainColumn
             anchors.fill: parent
             spacing: 0
+            readonly property bool compactWindow: root.width < StyleTokens.compactBreakpoint
 
             TabStrip {
                 id: tabStrip
@@ -2641,22 +2675,34 @@ Kirigami.ApplicationWindow {
                 onMoveRequested: (from, to) => root.reorderTab(from, to)
             }
 
+            // Slot superior da barra de navegação (desktop largo); em janelas estreitas (tiling),
+            // a barra migra para bottomNavSlot conforme convergência do KDE HIG.
+            Item {
+                id: topNavSlot
+                Layout.fillWidth: true
+                Layout.preferredHeight: !mainColumn.compactWindow && !root.inFullScreen ? navBar.implicitHeight : 0
+                visible: Layout.preferredHeight > 0
+            }
+
             // Navegação
             QQC2.ToolBar {
                 id: navBar
-                Layout.fillWidth: true
+                parent: mainColumn.compactWindow ? bottomNavSlot : topNavSlot
+                anchors.fill: parent
+                position: mainColumn.compactWindow ? QQC2.ToolBar.Footer : QQC2.ToolBar.Header
                 visible: !root.inFullScreen
                 Kirigami.Theme.colorSet: Kirigami.Theme.Window
                 Kirigami.Theme.inherit: false
-                topPadding: Kirigami.Units.smallSpacing
-                bottomPadding: Kirigami.Units.smallSpacing
+                topPadding: StyleTokens.itemSpacing
+                bottomPadding: StyleTokens.itemSpacing
 
                 RowLayout {
                     anchors.fill: parent
-                    spacing: Kirigami.Units.smallSpacing
+                    spacing: StyleTokens.itemSpacing
 
                     NavButton {
                         id: sidebarButton
+                        Layout.rightMargin: StyleTokens.itemSpacing
                         readonly property int activeDownloads: root.activeDownloadCount
                         icon.name: root.sidebarVisible ? "sidebar-collapse-left" : "sidebar-expand-left"
                         checkable: true
@@ -2717,29 +2763,27 @@ Kirigami.ApplicationWindow {
                             }
                         }
                     }
-                    Kirigami.Separator {
-                        Layout.fillHeight: true
-                        Layout.topMargin: Kirigami.Units.smallSpacing
-                        Layout.bottomMargin: Kirigami.Units.smallSpacing
-                    }
-                    NavButton {
-                        icon.name: "go-previous"
-                        enabled: root.currentView && root.currentView.canGoBack
-                        onClicked: root.currentView.goBack()
-                        tip: "Voltar (Alt+←)"
-                    }
-                    NavButton {
-                        icon.name: "go-next"
-                        enabled: root.currentView && root.currentView.canGoForward
-                        onClicked: root.currentView.goForward()
-                        tip: "Avançar (Alt+→)"
-                    }
-                    NavButton {
-                        readonly property bool loading: root.currentView && root.currentView.loading
-                        icon.name: loading ? "process-stop" : "view-refresh"
-                        enabled: root.currentTab && !root.currentTab.isBlank
-                        onClicked: loading ? root.currentView.stop() : root.currentView.reload()
-                        tip: loading ? "Parar" : "Recarregar (F5)"
+                    RowLayout {
+                        spacing: StyleTokens.tightSpacing
+                        NavButton {
+                            icon.name: "go-previous"
+                            enabled: root.currentView && root.currentView.canGoBack
+                            onClicked: root.currentView.goBack()
+                            tip: "Voltar (Alt+←)"
+                        }
+                        NavButton {
+                            icon.name: "go-next"
+                            enabled: root.currentView && root.currentView.canGoForward
+                            onClicked: root.currentView.goForward()
+                            tip: "Avançar (Alt+→)"
+                        }
+                        NavButton {
+                            readonly property bool loading: root.currentView && root.currentView.loading
+                            icon.name: loading ? "process-stop" : "view-refresh"
+                            enabled: root.currentTab && !root.currentTab.isBlank
+                            onClicked: loading ? root.currentView.stop() : root.currentView.reload()
+                            tip: loading ? "Parar" : "Recarregar (F5)"
+                        }
                     }
 
                     UrlBar {
@@ -2816,17 +2860,7 @@ Kirigami.ApplicationWindow {
                             dim: false
                             closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
 
-                            background: Kirigami.ShadowedRectangle {
-                                Kirigami.Theme.colorSet: Kirigami.Theme.View
-                                Kirigami.Theme.inherit: false
-                                color: Kirigami.Theme.backgroundColor
-                                radius: Kirigami.Units.cornerRadius * 2
-                                border.width: 1
-                                border.color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
-                                shadow.size: Kirigami.Units.gridUnit
-                                shadow.yOffset: 2
-                                shadow.color: Qt.rgba(0, 0, 0, 0.25)
-                            }
+                            background: PopupFrame {}
 
                             function refreshFolders(selectId) {
                                 const list = [{ id: "", label: "Favoritos (Raiz)" }]
@@ -2931,7 +2965,7 @@ Kirigami.ApplicationWindow {
                                     Layout.fillWidth: true
                                     QQC2.Button {
                                         text: "Remover"
-                                        icon.name: "edit-delete"
+                                        icon.name: "edit-delete-remove"
                                         onClicked: {
                                             if (bookmarkPopup.bmUrl) root.store.removeBookmark(bookmarkPopup.bmUrl)
                                             bookmarkPopup.close()
@@ -2988,6 +3022,7 @@ Kirigami.ApplicationWindow {
                             width: Kirigami.Units.gridUnit * 22
                             height: Kirigami.Units.gridUnit * 28
                             padding: 1
+                            background: PopupFrame {}
                             onClosed: popupUrl = ""
                             contentItem: Loader {
                                 active: extPopup.popupUrl !== ""
@@ -3191,6 +3226,7 @@ Kirigami.ApplicationWindow {
                             QQC2.MenuSeparator { visible: accountItem.visible; height: visible ? implicitHeight : 0 }
 
                             HintMenuItem { hint: "Ctrl+T"; text: "Nova aba"; icon.name: "tab-new"; onTriggered: root.newTab("") }
+                            HintMenuItem { hint: "Ctrl+O"; text: "Abrir arquivo…"; icon.name: "document-open"; onTriggered: root.openLocalFile() }
                             HintMenuItem { hint: "Ctrl+N"; text: "Nova janela"; icon.name: "window-new"; onTriggered: root.windows.open([""], false, -1, -1, 0, 0) }
                             HintMenuItem { hint: "Ctrl+Shift+N"; text: "Nova aba anônima"; icon.name: "view-private"; onTriggered: root.newTab("", false, true) }
                             HintMenuItem { hint: "Ctrl+Shift+T"; text: "Reabrir aba fechada"; icon.name: "edit-undo"; enabled: root.closedUrls.length > 0; onTriggered: root.reopenClosedTab() }
@@ -3501,8 +3537,11 @@ Kirigami.ApplicationWindow {
                 Item {
                     id: sidebarHolder
                     readonly property bool shown: root.sidebarVisible && !root.inFullScreen
+                    readonly property real effectiveWidth: mainColumn.compactWindow
+                        ? Math.min(root.sidebarWidth, Math.max(Kirigami.Units.gridUnit * 14, root.width * 0.44))
+                        : root.sidebarWidth
                     Layout.fillHeight: true
-                    Layout.preferredWidth: shown ? root.sidebarWidth : 0
+                    Layout.preferredWidth: shown ? effectiveWidth : 0
                     visible: Layout.preferredWidth > 0
                     clip: true
                     Behavior on Layout.preferredWidth {
@@ -3520,7 +3559,7 @@ Kirigami.ApplicationWindow {
                 Sidebar {
                     id: sidebar
                     shown: sidebarHolder.shown
-                    width: root.sidebarWidth
+                    width: sidebarHolder.effectiveWidth
                     height: parent.height
                     x: sidebarHolder.width - width          // entra deslizando da esquerda
                     opacity: sidebarHolder.shown ? 1 : 0
@@ -3996,8 +4035,11 @@ Kirigami.ApplicationWindow {
                 Item {
                     id: keplerHolder
                     readonly property bool shown: !!(root.store && root.store.keplerEnabled) && root.keplerVisible && !root.inFullScreen
+                    readonly property real effectiveWidth: mainColumn.compactWindow
+                        ? Math.min(root.keplerWidth, Math.max(Kirigami.Units.gridUnit * 15, root.width * 0.46))
+                        : root.keplerWidth
                     Layout.fillHeight: true
-                    Layout.preferredWidth: shown ? root.keplerWidth : 0
+                    Layout.preferredWidth: shown ? effectiveWidth : 0
                     visible: Layout.preferredWidth > 0
                     clip: true
                     Behavior on Layout.preferredWidth {
@@ -4048,13 +4090,28 @@ Kirigami.ApplicationWindow {
                                 root.currentView.findText(text)
                         }
                     }
-                    QQC2.ToolButton { icon.name: "go-up"; onClicked: root.currentView.findText(findField.text, WebEngineView.FindBackward) }
-                    QQC2.ToolButton { icon.name: "go-down"; onClicked: root.currentView.findText(findField.text) }
-                    QQC2.Label { id: findStatus; opacity: 0.7 }
+                    QQC2.ToolButton {
+                        icon.name: "go-up"
+                        text: "Ocorrência anterior"
+                        display: QQC2.AbstractButton.IconOnly
+                        onClicked: root.currentView.findText(findField.text, WebEngineView.FindBackward)
+                        QQC2.ToolTip.text: text + " (Shift+Enter)"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    QQC2.ToolButton {
+                        icon.name: "go-down"
+                        text: "Próxima ocorrência"
+                        display: QQC2.AbstractButton.IconOnly
+                        onClicked: root.currentView.findText(findField.text)
+                        QQC2.ToolTip.text: text + " (Enter)"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    QQC2.Label { id: findStatus; opacity: StyleTokens.secondaryTextOpacity }
                     Item { Layout.fillWidth: true }
                     QQC2.ToolButton {
                         id: findClose
                         icon.name: "window-close"
+                        text: "Fechar busca na página"
+                        display: QQC2.AbstractButton.IconOnly
+                        QQC2.ToolTip.text: "Fechar (Esc)"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         onClicked: {
                             root.findVisible = false
                             findField.text = ""
@@ -4063,11 +4120,21 @@ Kirigami.ApplicationWindow {
                     }
                 }
             }
+
+            // Slot inferior da barra de navegação em janelas estreitas (convergência KDE HIG)
+            Item {
+                id: bottomNavSlot
+                Layout.fillWidth: true
+                Layout.preferredHeight: mainColumn.compactWindow && !root.inFullScreen ? navBar.implicitHeight : 0
+                visible: Layout.preferredHeight > 0
+            }
         }
     }
 
     component NavButton: QQC2.ToolButton {
         property string tip
+        text: tip
+        display: QQC2.AbstractButton.IconOnly
         QQC2.ToolTip.text: tip
         QQC2.ToolTip.visible: hovered && tip !== ""
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay

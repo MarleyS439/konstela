@@ -59,7 +59,7 @@ def open_tabs():
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime:
         return []
-    f = Path(runtime) / "konstela" / f"tabs-{hashlib.sha1(str(DATA).encode()).hexdigest()[:12]}.json"
+    f = Path(runtime) / "konstela" / f"tabs-{hashlib.sha1(str(DATA).encode(), usedforsecurity=False).hexdigest()[:12]}.json"
     try:
         if f.stat().st_uid != os.getuid():
             return []

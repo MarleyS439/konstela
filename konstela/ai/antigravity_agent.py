@@ -7,11 +7,11 @@ Fala o mesmo protocolo JSON linha a linha usado pelo KeplerClient em `main.py`, 
 testar o Antigravity SDK com modelo local (Ollama via OpenAI-compatible API) ou Gemini na nuvem
 sem alterar o Kepler nem o isolamento (bubblewrap) do navegador.
 
-Uso pelo Konstela (via kepler_bridge.py):
+Uso pelo Konstela (via konstela/ai/kepler_bridge.py):
     KONSTELA_ANTIGRAVITY=1 ./main.py
 
 Uso direto em terminal para teste rápido:
-    .venv-antigravity/bin/python antigravity_agent.py --cli "Explique o que você pode fazer"
+    .venv-antigravity/bin/python konstela/ai/antigravity_agent.py --cli "Explique o que você pode fazer"
 """
 
 from __future__ import annotations
@@ -36,8 +36,54 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-_DEFAULT_OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
-_DEFAULT_LOCAL_MODEL = os.environ.get("ANTIGRAVITY_MODEL") or os.environ.get("OLLAMA_MODEL") or ""
+_APP_DIR = Path(__file__).resolve().parents[2]
+if str(_APP_DIR) not in sys.path:
+    sys.path.insert(0, str(_APP_DIR))
+
+from konstela.ai.kepler_bridge import find_kepler_install_dir, load_ai_config
+
+_AI_CONFIG = load_ai_config()
+_DEFAULT_OLLAMA_HOST = (
+    os.environ.get("OLLAMA_HOST")
+    or str(_AI_CONFIG.get("ollama_host") or "http://localhost:11434")
+).rstrip("/")
+_DEFAULT_LOCAL_MODEL = (
+    os.environ.get("ANTIGRAVITY_MODEL")
+    or os.environ.get("OLLAMA_MODEL")
+    or str(_AI_CONFIG.get("default_model") or "")
+)
+_CLOUD_PROVIDERS: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "gemini",
+        "label": "Gemini",
+        "company": "Google",
+        "free": True,
+        "env": "GEMINI_API_KEY",
+        "model": "gemini-2.5-flash",
+        "models": ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"],
+        "base_url": "",
+    },
+    {
+        "name": "groq",
+        "label": "Groq",
+        "company": "Groq",
+        "free": True,
+        "env": "GROQ_API_KEY",
+        "model": "llama-3.3-70b-versatile",
+        "models": ["llama-3.3-70b-versatile", "openai/gpt-oss-20b"],
+        "base_url": "https://api.groq.com/openai/v1",
+    },
+    {
+        "name": "openai",
+        "label": "OpenAI",
+        "company": "OpenAI",
+        "free": False,
+        "env": "OPENAI_API_KEY",
+        "model": "gpt-4o-mini",
+        "models": ["gpt-4o-mini", "gpt-4.1-mini"],
+        "base_url": "https://api.openai.com/v1",
+    },
+)
 _REQUEST_TIMEOUT = 12.0
 _MAX_PAGE_CHARS = 12_000
 _MAX_ELEMENTS = 30
@@ -294,8 +340,10 @@ def _format_size(num_bytes: Any) -> str:
 def list_ollama_models_info(host: str = _DEFAULT_OLLAMA_HOST, timeout: float = 2.0) -> List[Dict[str, str]]:
     """Consulta os modelos instalados no Ollama local no formato esperado pela UI do Konstela."""
     url = f"{(host or 'http://localhost:11434').rstrip('/')}/api/tags"
+    if urllib.parse.urlparse(url).scheme.lower() not in ("http", "https"):
+        return []
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # nosec B310
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except (OSError, ValueError, urllib.error.URLError):
         return []
@@ -807,14 +855,19 @@ class AntigravityKonstelaServer:
     """Loop de bridge JSON-lines para o painel lateral do Konstela."""
 
     def __init__(self) -> None:
+        cfg = load_ai_config()
         self.io = KonstelaBridgeIO()
-        self.ollama_host = _DEFAULT_OLLAMA_HOST
+        self.ollama_host = (
+            os.environ.get("OLLAMA_HOST")
+            or str(cfg.get("ollama_host") or _DEFAULT_OLLAMA_HOST)
+        ).rstrip("/")
         self.brain = os.environ.get("ANTIGRAVITY_BACKEND", "local").strip().lower()
-        if self.brain not in ("local", "gemini"):
+        if self.brain not in ("local", "gemini", "groq", "openai"):
             self.brain = "local"
         self.local_models_info = list_ollama_models_info(host=self.ollama_host)
         self.local_models = [m["name"] for m in self.local_models_info]
-        chosen, _ = pick_local_model(host=self.ollama_host)
+        preferred_local = str(cfg.get("default_model") or "")
+        chosen, _ = pick_local_model(preferred=preferred_local, host=self.ollama_host)
         self.model = chosen
         self.mode = "texto"
         self.interactive_research = False
@@ -846,26 +899,85 @@ class AntigravityKonstelaServer:
 
     @staticmethod
     def _discover_kepler_dir() -> Optional[Path]:
-        candidates = []
-        env_dir = os.environ.get("KONSTELA_KEPLER_DIR")
-        if env_dir:
-            candidates.append(Path(env_dir))
-        data_home = os.environ.get("XDG_DATA_HOME")
-        candidates.append((Path(data_home) if data_home and os.path.isabs(data_home) else Path.home() / ".local" / "share") / "kepler")
-        candidates.append(Path.home() / "Projetos" / "kepler")
-        for d in candidates:
-            if (d / ".venv" / "bin" / "python").is_file() and (d / "src" / "audio" / "microphone.py").is_file():
-                return d
+        """Retorna apenas uma instalação padrão do Kepler com suporte de áudio, se presente."""
+        d = find_kepler_install_dir()
+        if d and (d / ".venv" / "bin" / "python").is_file() and (d / "src" / "audio" / "microphone.py").is_file():
+            return d
         return None
 
     def _voice_helper_cmd(self, *extra: str) -> Optional[List[str]]:
-        if not self._kepler_dir:
-            return None
-        helper = Path(__file__).resolve().parent / "antigravity_voice.py"
+        helper = Path(__file__).resolve().parent / "voice_helper.py"
         if not helper.is_file():
             return None
-        py = self._kepler_dir / ".venv" / "bin" / "python"
-        return [str(py), str(helper), "--kepler-dir", str(self._kepler_dir), *extra]
+        env_py = os.environ.get("KONSTELA_VOICE_PYTHON", "").strip()
+        cfg_py = str(load_ai_config().get("voice_python") or "").strip()
+        for raw_py in (env_py, cfg_py):
+            if raw_py:
+                py = Path(raw_py).expanduser()
+                if py.is_file() and os.access(py, os.X_OK):
+                    return [str(py), str(helper), *extra]
+        if self._kepler_dir:
+            py = self._kepler_dir / ".venv" / "bin" / "python"
+            if py.is_file():
+                return [str(py), str(helper), "--kepler-dir", str(self._kepler_dir), *extra]
+        return None
+
+    @staticmethod
+    def _read_kwallet_api_key(provider: str) -> str:
+        """Lê chave opcional de API no KWallet sem depender do código-fonte do Kepler."""
+        try:
+            import dbus
+
+            bus = dbus.SessionBus()
+            kw = dbus.Interface(
+                bus.get_object("org.kde.kwalletd6", "/modules/kwalletd6"),
+                "org.kde.KWallet",
+            )
+            wallet = kw.networkWallet()
+            h = int(kw.open(wallet, dbus.Int64(0), "konstela", timeout=3))
+            if h < 0:
+                return ""
+            for folder, entry in (
+                ("Konstela", f"ai-key-{provider}"),
+                ("Kepler", f"api-key-{provider}"),
+                ("Kepler", provider),
+            ):
+                if kw.hasFolder(h, folder, "konstela"):
+                    val = str(kw.readPassword(h, folder, entry, "konstela") or "").strip()
+                    if val:
+                        return val
+        except Exception:
+            pass
+        return ""
+
+    def _native_cloud_brains(self) -> List[Dict[str, Any]]:
+        """Lista provedores em nuvem suportados usando env, ai.json e KWallet (sem depender do Kepler)."""
+        cfg_providers = load_ai_config().get("providers")
+        if not isinstance(cfg_providers, dict):
+            cfg_providers = {}
+        out: List[Dict[str, Any]] = []
+        for spec in _CLOUD_PROVIDERS:
+            name = spec["name"]
+            p_cfg = cfg_providers.get(name) if isinstance(cfg_providers.get(name), dict) else {}
+            default_model = str(p_cfg.get("model") or spec["model"])
+            env_key = os.environ.get(spec["env"], "").strip()
+            configured = bool(env_key or self._read_kwallet_api_key(name))
+            models = list(spec["models"]) if configured else []
+            if configured and default_model and default_model not in models:
+                models.insert(0, default_model)
+            out.append({
+                "name": name,
+                "label": spec["label"],
+                "company": spec["company"],
+                "free": spec["free"],
+                "env": spec["env"],
+                "model": default_model,
+                "configured": configured,
+                "models": models,
+                "models_loading": False,
+                "paused": "",
+            })
+        return out
 
     def _load_voice_info(self) -> None:
         cmd = self._voice_helper_cmd("--info")
@@ -903,7 +1015,11 @@ class AntigravityKonstelaServer:
         cmd = self._voice_helper_cmd("--listen", "--whisper", self.whisper_model)
         if not cmd:
             self.io.emit("status", activity="", label="", levels=[], speaking=False)
-            self.io.emit("notice", text="Microfone requer o ambiente de áudio do Kepler instalado.", style="warn")
+            self.io.emit(
+                "notice",
+                text="Microfone opcional não configurado. Defina voice_python em ~/.config/konstela/ai.json ou instale o Kepler.",
+                style="warn",
+            )
             return
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
@@ -971,36 +1087,52 @@ class AntigravityKonstelaServer:
             self.io.emit("status", activity="", label="", levels=[], speaking=False)
 
     def _load_cloud_brains(self) -> None:
-        cmd = self._voice_helper_cmd("--brains")
-        if not cmd:
-            return
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0, check=False)
-            if r.returncode == 0 and r.stdout.strip():
-                data = json.loads(r.stdout.strip().splitlines()[-1])
-                if data.get("type") == "brains" and isinstance(data.get("brains"), list):
-                    self.cloud_brains = data["brains"]
-        except Exception:
-            pass
+        if self._kepler_dir:
+            cmd = self._voice_helper_cmd("--brains")
+            if cmd:
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0, check=False)
+                    if r.returncode == 0 and r.stdout.strip():
+                        data = json.loads(r.stdout.strip().splitlines()[-1])
+                        if data.get("type") == "brains" and isinstance(data.get("brains"), list) and data["brains"]:
+                            self.cloud_brains = data["brains"]
+                            return
+                except Exception:
+                    pass
+        self.cloud_brains = self._native_cloud_brains()
 
     def _fetch_brain_credentials(self, provider: str) -> Tuple[str, str, str]:
-        """Obtém chave/modelo/base_url em memória do KWallet via helper do Kepler (nunca grava em disco)."""
-        cmd = self._voice_helper_cmd("--brain-key", provider)
-        if not cmd:
-            return "", "", ""
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0, check=False)
-            if r.returncode == 0 and r.stdout.strip():
-                data = json.loads(r.stdout.strip().splitlines()[-1])
-                if data.get("type") == "brain_key":
-                    return (
-                        str(data.get("key") or "").strip(),
-                        str(data.get("model") or "").strip(),
-                        str(data.get("base_url") or "").strip(),
-                    )
-        except Exception:
-            pass
-        return "", "", ""
+        """Obtém chave/modelo/base_url em memória via env, KWallet ou instalação padrão do Kepler."""
+        spec = next((s for s in _CLOUD_PROVIDERS if s["name"] == provider), None)
+        cfg_providers = load_ai_config().get("providers")
+        p_cfg = cfg_providers.get(provider) if isinstance(cfg_providers, dict) and isinstance(cfg_providers.get(provider), dict) else {}
+        default_model = str(p_cfg.get("model") or (spec["model"] if spec else ""))
+        base_url = str(p_cfg.get("base_url") or (spec["base_url"] if spec else ""))
+
+        if spec:
+            env_key = os.environ.get(spec["env"], "").strip()
+            if env_key:
+                return env_key, default_model, base_url
+            kw_key = self._read_kwallet_api_key(provider)
+            if kw_key:
+                return kw_key, default_model, base_url
+
+        if self._kepler_dir:
+            cmd = self._voice_helper_cmd("--brain-key", provider)
+            if cmd:
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0, check=False)
+                    if r.returncode == 0 and r.stdout.strip():
+                        data = json.loads(r.stdout.strip().splitlines()[-1])
+                        if data.get("type") == "brain_key":
+                            return (
+                                str(data.get("key") or "").strip(),
+                                str(data.get("model") or default_model).strip(),
+                                str(data.get("base_url") or base_url).strip(),
+                            )
+                except Exception:
+                    pass
+        return "", default_model, base_url
 
     def _stop_wake(self) -> None:
         with self._wake_lock:

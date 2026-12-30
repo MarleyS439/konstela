@@ -176,6 +176,15 @@ Rectangle {
                     }
                 }
                 Item { Layout.fillWidth: true }
+                QQC2.ToolButton {
+                    icon.name: "window-close"
+                    text: "Fechar painel lateral"
+                    display: QQC2.AbstractButton.IconOnly
+                    onClicked: side.closeRequested()
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
             }
         }
 
@@ -445,11 +454,13 @@ Rectangle {
                                             QQC2.ToolButton {
                                                 id: fMenuBtn
                                                 icon.name: "overflow-menu"
+                                                text: "Ações da pasta"
+                                                display: QQC2.AbstractButton.IconOnly
                                                 onClicked: {
                                                     bmFolderMenu.folder = folder
                                                     bmFolderMenu.popup(fMenuBtn, 0, fMenuBtn.height)
                                                 }
-                                                QQC2.ToolTip.text: "Ações da pasta"
+                                                QQC2.ToolTip.text: text
                                                 QQC2.ToolTip.visible: hovered
                                             }
                                         }
@@ -523,18 +534,22 @@ Rectangle {
                                             QQC2.ToolButton {
                                                 id: bMenuBtn
                                                 icon.name: "overflow-menu"
+                                                text: "Mover ou abrir"
+                                                display: QQC2.AbstractButton.IconOnly
                                                 onClicked: {
                                                     bmItemMenu.site = bookmarkRow.site
                                                     bmItemMenu.popup(bMenuBtn, 0, bMenuBtn.height)
                                                 }
-                                                QQC2.ToolTip.text: "Mover ou abrir"
+                                                QQC2.ToolTip.text: text
                                                 QQC2.ToolTip.visible: hovered
                                             }
                                             QQC2.ToolButton {
                                                 id: bDelBtn
-                                                icon.name: "edit-delete"
+                                                icon.name: "edit-delete-remove"
+                                                text: "Remover favorito"
+                                                display: QQC2.AbstractButton.IconOnly
                                                 onClicked: side.store.removeBookmark(bookmarkRow.site.url)
-                                                QQC2.ToolTip.text: "Remover favorito"
+                                                QQC2.ToolTip.text: text
                                                 QQC2.ToolTip.visible: hovered
                                             }
                                         }
@@ -548,6 +563,13 @@ Rectangle {
                                 icon.name: "bookmarks"
                                 text: bookmarkSearch.text ? "Nada encontrado" : "Nenhum favorito"
                                 explanation: bookmarkSearch.text ? "" : "Use a estrela na barra de endereço, Ctrl+D ou crie uma pasta."
+                                helpfulAction: bookmarkSearch.text ? null : newBmFolderPlaceholderAction
+                            }
+                            Kirigami.Action {
+                                id: newBmFolderPlaceholderAction
+                                icon.name: "folder-new"
+                                text: "Nova pasta"
+                                onTriggered: side.openBookmarkFolderDialog("create", "", "")
                             }
                         }
                     }

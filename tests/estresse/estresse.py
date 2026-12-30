@@ -499,8 +499,8 @@ def invariants():
             errs.append(f"aba atual inválida ({cur} de {n})")
         if ev("root.currentTab === null"):
             errs.append("currentTab nulo")
-        if int(ev("tabRepeater.count")) != n:
-            errs.append("tabRepeater fora de sincronia com tabs")
+        if int(ev("tabItems.length")) != n:
+            errs.append("tabItems fora de sincronia com tabs")
     except Exception as e:                           # noqa: BLE001
         errs.append(str(e))
     return errs

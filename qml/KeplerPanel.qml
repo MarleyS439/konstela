@@ -272,31 +272,33 @@ Rectangle {
                 spacing: Kirigami.Units.smallSpacing
 
                 Kirigami.Icon {
+                    Layout.alignment: Qt.AlignVCenter
                     source: Qt.resolvedUrl(panel.kepler && panel.kepler.busy ? "../icons/kepler-active.svg" : "../icons/kepler.svg")
                     color: panel.kepler && panel.kepler.busy ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                     isMask: true
-                    implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                    implicitWidth: Kirigami.Units.iconSizes.medium
                     implicitHeight: implicitWidth
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
                     spacing: 0
                     QQC2.Label {
                         Layout.fillWidth: true
                         text: "Kepler"
-                        font.weight: Font.DemiBold
+                        font.bold: true
                         elide: Text.ElideRight
                     }
                     QQC2.ToolButton {
                         id: modelBtn
                         Layout.fillWidth: true
                         Layout.maximumWidth: Kirigami.Units.gridUnit * 14
-                        leftPadding: 4
-                        rightPadding: 6
-                        topPadding: 3
-                        bottomPadding: 3
-                        implicitHeight: Math.max(26, modelLbl.implicitHeight + 8)
+                        leftPadding: 0
+                        rightPadding: 4
+                        topPadding: 1
+                        bottomPadding: 1
+                        implicitHeight: Math.max(20, modelLbl.implicitHeight + 4)
                         flat: true
                         enabled: !!(panel.kepler && panel.kepler.available && !panel.kepler.busy)
                         onClicked: {
@@ -394,10 +396,17 @@ Rectangle {
                     }
                 }
 
+                // Ações agrupadas à direita (voz, opções e fechar painel)
+                RowLayout {
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: StyleTokens.tightSpacing
+
                 // Modo de resposta (texto / híbrido com voz / voz contínua)
                 QQC2.ToolButton {
                     id: voiceModeBtn
                     icon.name: panel.kepler && panel.kepler.mode !== "texto" ? "audio-volume-high" : "audio-volume-muted"
+                    text: "Modo de voz"
+                    display: QQC2.AbstractButton.IconOnly
                     checkable: true
                     checked: !!(panel.kepler && panel.kepler.mode !== "texto")
                     enabled: !!(panel.kepler && panel.kepler.available)
@@ -512,6 +521,8 @@ Rectangle {
                 QQC2.ToolButton {
                     id: moreBtn
                     icon.name: "application-menu"
+                    text: "Opções do Kepler"
+                    display: QQC2.AbstractButton.IconOnly
                     onClicked: moreMenu.visible ? moreMenu.close() : moreMenu.open()
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.text: "Opções do Kepler"
@@ -558,9 +569,12 @@ Rectangle {
 
                 QQC2.ToolButton {
                     icon.name: "window-close"
+                    text: "Fechar painel"
+                    display: QQC2.AbstractButton.IconOnly
                     onClicked: panel.closeRequested()
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.text: "Fechar painel (Ctrl+Shift+K)"
+                }
                 }
             }
         }
@@ -620,13 +634,21 @@ Rectangle {
 
         Kirigami.Separator { Layout.fillWidth: true }
 
-        // Erro de conexão/instalação
+        // Erro de conexão/instalação (fechável)
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing
             type: Kirigami.MessageType.Warning
             visible: !!(panel.kepler && panel.kepler.errorText !== "")
             text: panel.kepler ? panel.kepler.errorText : ""
+            actions: [
+                Kirigami.Action {
+                    icon.name: "dialog-close"
+                    text: "Fechar aviso"
+                    displayHint: Kirigami.DisplayHint.IconOnly
+                    onTriggered: if (panel.kepler) panel.kepler.clearError()
+                }
+            ]
         }
 
         // Lista de mensagens (estilo transcrição limpa do KDE, sem balões genéricos)
@@ -693,12 +715,47 @@ Rectangle {
             }
 
             Item {
+                id: emptyChatState
                 anchors.fill: parent
                 visible: msgList.count === 0
 
+                property int suggestionPage: 0
+                readonly property int pageSize: 4
+                readonly property var suggestionPool: [
+                    // Página 1: Página atual
+                    { icon: "document-edit", title: "Resumir esta página", prompt: "Resuma os pontos principais desta página de forma clara e objetiva." },
+                    { icon: "link", title: "Listar links desta página", prompt: "Liste os principais links disponíveis nesta página." },
+                    { icon: "help-contextual", title: "Explicar o que está aberto", prompt: "Explique de forma simples o conteúdo desta aba." },
+                    { icon: "languages", title: "Traduzir e resumir em PT-BR", prompt: "Traduza os pontos principais desta página para português do Brasil." },
+                    // Página 2: Pesquisa e comparação
+                    { icon: "edit-find", title: "Pesquisar notícias de tecnologia", prompt: "Pesquise na web as principais notícias de tecnologia de hoje." },
+                    { icon: "view-list-details", title: "Extrair prós e contras", prompt: "Analise esta página e liste os principais prós, contras e pontos de atenção." },
+                    { icon: "view-statistics", title: "Comparar opções desta página", prompt: "Compare os itens, planos ou preços apresentados nesta página em uma lista objetiva." },
+                    { icon: "checkmark", title: "Criar checklist de ações", prompt: "Transforme as instruções desta página em uma lista prática de passos." },
+                    // Página 3: Produtividade e mídia
+                    { icon: "code-context", title: "Explicar código ou documentação", prompt: "Explique de forma didática o código ou a documentação técnica aberta nesta aba." },
+                    { icon: "media-playback-start", title: "Buscar vídeo ou música no YouTube", prompt: "Pesquise uma playlist de música lo-fi instrumental no YouTube." },
+                    { icon: "weather-clear", title: "Consultar previsão do tempo", prompt: "Pesquise a previsão do tempo para hoje." },
+                    { icon: "bookmarks", title: "Sugerir leituras relacionadas", prompt: "Com base no assunto desta aba, sugira temas e fontes confiáveis para aprofundar." }
+                ]
+                readonly property int totalPages: Math.max(1, Math.ceil(suggestionPool.length / pageSize))
+                readonly property var currentSuggestions: {
+                    const start = (suggestionPage % totalPages) * pageSize
+                    return suggestionPool.slice(start, start + pageSize)
+                }
+
+                HoverHandler { id: starterHover }
+
+                Timer {
+                    interval: 12000
+                    repeat: true
+                    running: emptyChatState.visible && panel.shown && !starterHover.hovered
+                    onTriggered: emptyChatState.suggestionPage = (emptyChatState.suggestionPage + 1) % emptyChatState.totalPages
+                }
+
                 ColumnLayout {
                     anchors.centerIn: parent
-                    width: Math.min(parent.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 19)
+                    width: Math.min(parent.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 20)
                     spacing: Kirigami.Units.largeSpacing
 
                     ColumnLayout {
@@ -707,16 +764,17 @@ Rectangle {
 
                         Kirigami.Icon {
                             Layout.alignment: Qt.AlignHCenter
-                            source: "dialog-messages"
-                            implicitWidth: 32
-                            implicitHeight: 32
-                            opacity: 0.72
+                            source: Qt.resolvedUrl("../icons/kepler.svg")
+                            color: Kirigami.Theme.highlightColor
+                            isMask: true
+                            implicitWidth: Kirigami.Units.iconSizes.large
+                            implicitHeight: implicitWidth
                         }
                         QQC2.Label {
                             Layout.alignment: Qt.AlignHCenter
                             text: "Kepler"
                             font.pointSize: Kirigami.Theme.defaultFont.pointSize + 2
-                            font.weight: Font.DemiBold
+                            font.bold: true
                         }
                         QQC2.Label {
                             Layout.fillWidth: true
@@ -724,7 +782,7 @@ Rectangle {
                             wrapMode: Text.WordWrap
                             color: panel.mutedText
                             font: Kirigami.Theme.smallFont
-                            text: "Escolha um atalho abaixo, digite uma pergunta ou fale com o assistente."
+                            text: "Escolha uma sugestão, digite sua pergunta ou use o microfone."
                         }
                     }
 
@@ -733,34 +791,13 @@ Rectangle {
                         spacing: Kirigami.Units.smallSpacing
 
                         Repeater {
-                            model: [
-                                {
-                                    icon: "document-edit",
-                                    title: "Resumir esta página",
-                                    prompt: "Resuma os pontos principais desta página de forma clara e objetiva."
-                                },
-                                {
-                                    icon: "link",
-                                    title: "Listar links desta página",
-                                    prompt: "Liste os principais links disponíveis nesta página."
-                                },
-                                {
-                                    icon: "edit-find",
-                                    title: "Pesquisar notícias de tecnologia",
-                                    prompt: "Pesquise na web as principais notícias de tecnologia de hoje."
-                                },
-                                {
-                                    icon: "help-contextual",
-                                    title: "Explicar o que está aberto",
-                                    prompt: "Explique de forma simples o conteúdo desta aba."
-                                }
-                            ]
+                            model: emptyChatState.currentSuggestions
                             delegate: Rectangle {
                                 id: starterCard
                                 required property var modelData
                                 Layout.fillWidth: true
                                 implicitHeight: starterRow.implicitHeight + Kirigami.Units.smallSpacing * 2.2
-                                radius: Kirigami.Units.cornerRadius
+                                radius: StyleTokens.radiusSmall
                                 color: starterMouse.containsMouse
                                        ? Kirigami.Theme.hoverColor
                                        : panel.subtleFill
@@ -807,6 +844,28 @@ Rectangle {
                                     enabled: !!(panel.kepler && panel.kepler.available)
                                     onClicked: panel.dispatchMessage(starterCard.modelData.prompt)
                                 }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: StyleTokens.tightSpacing
+                            QQC2.Label {
+                                text: "Sugestões " + (emptyChatState.suggestionPage + 1) + "/" + emptyChatState.totalPages
+                                font: Kirigami.Theme.smallFont
+                                color: panel.mutedText
+                            }
+                            Item { Layout.fillWidth: true }
+                            QQC2.ToolButton {
+                                flat: true
+                                icon.name: "view-refresh"
+                                text: "Mais ideias"
+                                display: QQC2.AbstractButton.TextBesideIcon
+                                font: Kirigami.Theme.smallFont
+                                onClicked: emptyChatState.suggestionPage = (emptyChatState.suggestionPage + 1) % emptyChatState.totalPages
+                                QQC2.ToolTip.text: "Mostrar outras sugestões"
+                                QQC2.ToolTip.visible: hovered
+                                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             }
                         }
                     }
@@ -1288,9 +1347,20 @@ Rectangle {
 
                             Kirigami.InlineMessage {
                                 Layout.fillWidth: true
-                                type: Kirigami.MessageType.Information
+                                type: rowItem.msgDetail === "warn" ? Kirigami.MessageType.Warning
+                                      : rowItem.msgDetail === "error" ? Kirigami.MessageType.Error
+                                      : rowItem.msgDetail === "ok" ? Kirigami.MessageType.Positive
+                                      : Kirigami.MessageType.Information
                                 visible: rowItem.msgKind === "notice"
                                 text: rowItem.msgText
+                                actions: [
+                                    Kirigami.Action {
+                                        icon.name: "dialog-close"
+                                        text: "Fechar notificação"
+                                        displayHint: Kirigami.DisplayHint.IconOnly
+                                        onTriggered: if (panel.kepler) panel.kepler.dismissMessage(rowItem.index)
+                                    }
+                                ]
                             }
 
                             Rectangle {

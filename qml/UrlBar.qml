@@ -349,6 +349,7 @@ QQC2.TextField {
                 closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
                 enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration } }
                 exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration } }
+                background: PopupFrame {}
 
                 Connections {
                     target: field.security
@@ -468,17 +469,6 @@ QQC2.TextField {
                             field.sitePermissionsRequested(field.tab.origin)
                         }
                     }
-                }
-                background: Kirigami.ShadowedRectangle {
-                    Kirigami.Theme.colorSet: Kirigami.Theme.View
-                    Kirigami.Theme.inherit: false
-                    color: Kirigami.Theme.backgroundColor
-                    radius: Kirigami.Units.cornerRadius
-                    border.width: 1
-                    border.color: Qt.alpha(Kirigami.Theme.textColor, 0.15)
-                    shadow.size: Kirigami.Units.gridUnit
-                    shadow.yOffset: 2
-                    shadow.color: Qt.rgba(0, 0, 0, 0.3)
                 }
             }
         }
@@ -607,6 +597,7 @@ QQC2.TextField {
                 closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
                 focus: true                      // recebe o Esc
                 onClosed: if (field.view) field.view.forceActiveFocus()
+                background: PopupFrame { radius: StyleTokens.radiusSmall }
                 contentItem: RowLayout {
                     spacing: 0
                     QQC2.ToolButton {
@@ -660,6 +651,8 @@ QQC2.TextField {
             implicitWidth: Math.max(implicitHeight, shieldRow.implicitWidth + Kirigami.Units.smallSpacing * 2)
             padding: 0
             flat: true
+            text: active ? "Bloqueador ativo (" + shieldButton.count + " bloqueados)" : "Bloqueador desativado"
+            display: QQC2.AbstractButton.IconOnly
             onClicked: shieldMenu.visible ? shieldMenu.close() : shieldMenu.open()
             QQC2.ToolTip.text: active ? shieldButton.count + " anúncios/rastreadores bloqueados nesta página" : "Bloqueador desativado aqui"
             QQC2.ToolTip.visible: hovered
@@ -802,17 +795,7 @@ QQC2.TextField {
             NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration }
         }
 
-        background: Kirigami.ShadowedRectangle {
-            Kirigami.Theme.colorSet: Kirigami.Theme.View
-            Kirigami.Theme.inherit: false
-            color: Kirigami.Theme.backgroundColor
-            radius: Kirigami.Units.cornerRadius
-            border.width: 1
-            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.15)
-            shadow.size: Kirigami.Units.gridUnit
-            shadow.yOffset: 2
-            shadow.color: Qt.rgba(0, 0, 0, 0.3)
-        }
+        background: PopupFrame { radius: StyleTokens.radiusSmall }
 
         contentItem: ListView {
             id: list

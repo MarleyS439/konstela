@@ -144,6 +144,60 @@ Rectangle {
     }
 
     color: Kirigami.Theme.backgroundColor
+    property string dropErrorMessage: ""
+
+    // Permite arrastar arquivos locais (.html, imagens, PDFs) direto na Nova Aba
+    DropArea {
+        id: fileDropArea
+        anchors.fill: parent
+        z: 0
+        onEntered: (drag) => {
+            if (drag.keys.indexOf("konstela-bookmark") >= 0 || !drag.hasUrls) {
+                drag.accepted = false
+                return
+            }
+            const hasFile = drag.urls.some(u => String(u).startsWith("file://"))
+            if (hasFile) drag.accept(Qt.CopyAction)
+            else drag.accepted = false
+        }
+        onDropped: (drop) => {
+            if (!drop.hasUrls) { drop.accepted = false; return }
+            const readable = []
+            const blocked = []
+            for (let i = 0; i < drop.urls.length; i++) {
+                const u = String(drop.urls[i])
+                if (!u.startsWith("file://")) continue
+                if (!page.store || page.store.isReadableFile(u)) readable.push(u)
+                else {
+                    const name = decodeURIComponent(u.split("/").pop() || u)
+                    blocked.push(name)
+                }
+            }
+            if (readable.length > 0) {
+                page.dropErrorMessage = ""
+                page.openRequested(readable[0])
+                for (let j = 1; j < Math.min(readable.length, 6); j++) {
+                    page.openInNewTabRequested(readable[j])
+                }
+            }
+            if (blocked.length > 0) {
+                page.dropErrorMessage = "Não foi possível abrir " + blocked.join(", ")
+                    + " no modo isolado. Mova o arquivo para Downloads, Documentos, Imagens, Vídeos, Música ou Área de trabalho, ou use Ctrl+O."
+            }
+            drop.accept(Qt.CopyAction)
+        }
+    }
+
+    Kirigami.InlineMessage {
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
+        z: 20
+        visible: page.dropErrorMessage !== ""
+        type: Kirigami.MessageType.Warning
+        icon.name: "document-open-folder"
+        showCloseButton: true
+        text: page.dropErrorMessage
+        onVisibleChanged: if (!visible) page.dropErrorMessage = ""
+    }
 
     QQC2.ScrollView {
         id: scroller
@@ -192,17 +246,7 @@ Rectangle {
                     focus: false
                     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Kirigami.Units.shortDuration } }
                     exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: Kirigami.Units.shortDuration } }
-                    background: Kirigami.ShadowedRectangle {
-                        Kirigami.Theme.colorSet: Kirigami.Theme.View
-                        Kirigami.Theme.inherit: false
-                        color: Kirigami.Theme.backgroundColor
-                        radius: Kirigami.Units.cornerRadius * 2
-                        border.width: 1
-                        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.15)
-                        shadow.size: Kirigami.Units.gridUnit
-                        shadow.yOffset: 2
-                        shadow.color: Qt.rgba(0, 0, 0, 0.25)
-                    }
+                    background: PopupFrame {}
                     contentItem: ListView {
                         id: sugList
                         implicitHeight: contentHeight
@@ -594,24 +638,18 @@ Rectangle {
             }
 
             // Pasta vazia (quando dentro de uma pasta sem subpastas nem favoritos)
-            ColumnLayout {
+            Kirigami.PlaceholderMessage {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.topMargin: Kirigami.Units.gridUnit * 2
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 26
                 visible: page.inSubfolder && page.currentFolders.length === 0 && pinModel.count === 0
-                spacing: Kirigami.Units.smallSpacing
-                QQC2.Label {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: "Esta pasta está vazia"
-                    opacity: 0.7
-                    font.weight: Font.DemiBold
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    opacity: 0.55
-                    text: "Mova favoritos para cá pela estrela (Ctrl+D), pelo menu dos cartões ou pelo painel lateral."
+                icon.name: "folder-open"
+                text: "Esta pasta está vazia"
+                explanation: "Mova favoritos para cá pela estrela (Ctrl+D), pelo menu dos cartões ou pelo painel lateral."
+                helpfulAction: Kirigami.Action {
+                    icon.name: "folder-new"
+                    text: "Nova subpasta"
+                    onTriggered: page.openFolderDialog("create", page.currentFolderId, "")
                 }
             }
 
@@ -620,33 +658,20 @@ Rectangle {
             CardGrid { model: page.topList; isPinned: false; visible: page.topList.length > 0 }
 
             // ---- vazio
-            ColumnLayout {
+            Kirigami.PlaceholderMessage {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.topMargin: Kirigami.Units.gridUnit * 2.5
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 26
                 visible: page.empty && !page.inSubfolder
-                spacing: Kirigami.Units.smallSpacing
-                QQC2.Label {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: "Seus sites vão aparecer aqui"
-                    opacity: 0.7
-                    font.weight: Font.DemiBold
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    opacity: 0.55
-                    text: page.incognito
-                        ? "Sites fixados aparecem também na aba anônima."
-                        : "Os sites que você mais visita viram cartões nesta página. Fixe os favoritos com a estrela (Ctrl+D)."
-                }
-                QQC2.Button {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: Kirigami.Units.smallSpacing
+                icon.name: page.incognito ? "view-private" : "bookmarks"
+                text: "Seus sites vão aparecer aqui"
+                explanation: page.incognito
+                    ? "Sites fixados aparecem também na aba anônima."
+                    : "Os sites que você mais visita viram cartões nesta página. Fixe os favoritos com a estrela (Ctrl+D)."
+                helpfulAction: Kirigami.Action {
                     icon.name: "folder-new"
                     text: "Criar pasta de favoritos"
-                    onClicked: page.openFolderDialog("create", "", "")
+                    onTriggered: page.openFolderDialog("create", "", "")
                 }
             }
 
@@ -690,7 +715,7 @@ Rectangle {
         }
         QQC2.MenuItem {
             text: cardMenu.pinned ? "Desafixar (remover dos favoritos)" : "Fixar nos favoritos"
-            icon.name: cardMenu.pinned ? "starred-symbolic" : "bookmark-new"
+            icon.name: cardMenu.pinned ? "edit-delete-remove" : "bookmark-new"
             onTriggered: page.togglePin(cardMenu.site, cardMenu.pinned)
         }
         QQC2.MenuItem {
@@ -1069,15 +1094,18 @@ Rectangle {
         QQC2.ToolButton {
             id: fMoreBtn
             anchors.right: parent.right
-            anchors.rightMargin: Kirigami.Units.smallSpacing
+            anchors.rightMargin: StyleTokens.itemSpacing
             anchors.verticalCenter: parent.verticalCenter
             icon.name: "overflow-menu"
-            opacity: fcard.hovered || hovered || checked ? 1 : 0.45
+            text: "Ações da pasta"
+            display: QQC2.AbstractButton.IconOnly
+            opacity: fcard.hovered || hovered || checked ? 1 : 0.55
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
             checked: folderMenu.visible && folderMenu.opener === fMoreBtn
             property bool menuWasOpen: false
             onPressed: menuWasOpen = folderMenu.visible && folderMenu.opener === fMoreBtn
             onClicked: page.openFolderMenu(fcard.folder, fMoreBtn, menuWasOpen)
-            QQC2.ToolTip.text: "Ações da pasta"
+            QQC2.ToolTip.text: text
             QQC2.ToolTip.visible: hovered && !checked
         }
     }
@@ -1189,23 +1217,28 @@ Rectangle {
             anchors.right: moreButton.left
             anchors.verticalCenter: parent.verticalCenter
             icon.name: card.isPinned ? "starred-symbolic" : "non-starred-symbolic"
-            opacity: card.isPinned || card.hovered || hovered ? 1 : 0
+            text: card.isPinned ? "Desafixar (remover dos favoritos)" : "Fixar nos favoritos"
+            display: QQC2.AbstractButton.IconOnly
+            opacity: card.isPinned || card.hovered || hovered ? 1 : 0.45
+            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
             onClicked: page.togglePin(card.site, card.isPinned)
-            QQC2.ToolTip.text: card.isPinned ? "Desafixar (remover dos favoritos)" : "Fixar nos favoritos"
+            QQC2.ToolTip.text: text
             QQC2.ToolTip.visible: hovered
         }
         QQC2.ToolButton {
             id: moreButton
             objectName: "cardMore"
             anchors.right: parent.right
-            anchors.rightMargin: Kirigami.Units.smallSpacing
+            anchors.rightMargin: StyleTokens.itemSpacing
             anchors.verticalCenter: parent.verticalCenter
             icon.name: "overflow-menu"
+            text: "Mais ações"
+            display: QQC2.AbstractButton.IconOnly
             checked: cardMenu.visible && cardMenu.opener === moreButton
             property bool menuWasOpen: false
             onPressed: menuWasOpen = cardMenu.visible && cardMenu.opener === moreButton
             onClicked: page.openCardMenu(card.site, card.isPinned, moreButton, menuWasOpen)
-            QQC2.ToolTip.text: "Mais ações"
+            QQC2.ToolTip.text: text
             QQC2.ToolTip.visible: hovered && !checked
         }
     }
