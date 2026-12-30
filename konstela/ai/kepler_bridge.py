@@ -183,9 +183,11 @@ def _configured_kepler_command() -> Optional[List[str]]:
 
 
 def find_kepler_dir() -> Optional[Path]:
-    """Encontra o diretório de execução do backend de IA ativo (Kepler padrão ou Antigravity)."""
+    """Encontra o diretório de execução do backend de IA ativo (Antigravity ou fallback para Kepler)."""
     if antigravity_enabled():
-        return find_antigravity_dir()
+        ag_dir = find_antigravity_dir()
+        if ag_dir is not None:
+            return ag_dir
     installed = find_kepler_install_dir()
     if installed is not None:
         return installed
@@ -198,9 +200,11 @@ def find_kepler_dir() -> Optional[Path]:
 
 
 def kepler_command(kepler_dir: Path) -> List[str]:
-    """Comando para iniciar o motor JSON do Kepler (ou Antigravity SDK quando selecionado)."""
+    """Comando para iniciar o motor JSON do Kepler (ou Antigravity SDK quando disponível)."""
     if antigravity_enabled():
-        return antigravity_command(kepler_dir)
+        ag_dir = find_antigravity_dir()
+        if ag_dir is not None and kepler_dir == ag_dir:
+            return antigravity_command(kepler_dir)
     custom = _configured_kepler_command()
     if custom is not None:
         return custom
