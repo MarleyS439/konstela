@@ -231,7 +231,7 @@ Kirigami.ApplicationWindow {
     property bool _wasMaximizedBeforeFullScreen: false
     property int _prevVisibility: Window.Windowed
     readonly property bool inFullScreen: webFullScreen || browserFullScreen
-    onVisibilityChanged: {
+    onVisibilityChanged: (visibility) => {
         if (_prevVisibility === Window.FullScreen && visibility !== Window.FullScreen && visibility !== Window.Minimized) {
             if (webFullScreen && root.currentView) root.currentView.triggerWebAction(WebEngineView.ExitFullScreen)
             webFullScreen = false
