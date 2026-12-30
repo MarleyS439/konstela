@@ -137,7 +137,7 @@ Kirigami.ApplicationWindow {
     }
     onCurrentIndexChanged: {
         sessionDirty = true
-        if (root.kepler && (root.kepler.busy || root.keplerAutonomous)) {
+        if (root.kepler && root.keplerAutonomous) {
             if (Date.now() - root._lastKeplerActionMs > 1200) {
                 root.kepler.autoPauseByUser("troca de aba")
             }
@@ -2381,12 +2381,16 @@ Kirigami.ApplicationWindow {
             if (root.kepler && !root.kepler.busy && root.keplerAutonomous) {
                 root.keplerAutonomous = false
                 const wasCancelled = !!(root.kepler.progressCancelled)
-                const summary = wasCancelled
-                    ? "Você interrompeu o Kepler."
-                    : (root.kepler.lastAssistantSummary || "Pesquisa concluída.")
                 const wasYoutube = root._keplerWasYoutubePlay
                 root._keplerWasYoutubePlay = false
                 root._keplerAutoHiddenPanel = false
+                if (root.kepler && root.kepler.setKeepScreenAwake) {
+                    root.kepler.setKeepScreenAwake(false)
+                }
+                if (wasCancelled) {
+                    return
+                }
+                const summary = root.kepler.lastAssistantSummary || "Pesquisa concluída."
                 // Ao concluir o modo Skydive (exceto reprodução no YouTube), abre sempre o painel lateral com o resultado
                 if (!wasYoutube) {
                     if (keplerLoader) keplerLoader.active = true
@@ -2395,26 +2399,20 @@ Kirigami.ApplicationWindow {
                 } else if (!root.keplerVisible) {
                     root.keplerDoneUnread = true
                 }
-                if (root.kepler && root.kepler.setKeepScreenAwake) {
-                    root.kepler.setKeepScreenAwake(false)
-                }
                 root.showPassiveNotification(
-                    wasCancelled ? "Você interrompeu o Kepler."
-                    : wasYoutube ? "Reproduzindo no YouTube"
+                    wasYoutube ? "Reproduzindo no YouTube"
                     : ("Kepler concluiu: " + summary),
                     "long",
-                    root.keplerVisible ? "" : (wasCancelled ? "Abrir painel" : "Ver resultados"),
+                    root.keplerVisible ? "" : "Ver resultados",
                     () => {
                         root.keplerVisible = true
                         if (keplerLoader) keplerLoader.active = true
                     }
                 )
-                if (!wasCancelled) {
-                    root.kepler.notifyCompletion(
-                        wasYoutube ? "Kepler · YouTube" : "Kepler concluiu a pesquisa",
-                        summary
-                    )
-                }
+                root.kepler.notifyCompletion(
+                    wasYoutube ? "Kepler · YouTube" : "Kepler concluiu a pesquisa",
+                    summary
+                )
             }
         }
     }
@@ -3613,13 +3611,13 @@ Kirigami.ApplicationWindow {
                     QQC2.SplitView.fillHeight: true
                     clip: true
 
-                    // Pausa automaticamente o Kepler quando o usuário clica/rola na página manualmente.
-                    // Só fica ativo enquanto o Kepler está trabalhando; ao detectar o evento, pausa e repassa o gesto.
+                    // Pausa silenciosamente o Kepler quando o usuário clica/rola na página manualmente
+                    // APENAS enquanto o modo skydive (keplerAutonomous) estiver operando o navegador.
                     MouseArea {
                         id: keplerUserInterruptArea
                         anchors.fill: parent
                         z: 999
-                        visible: !!(root.kepler && (root.kepler.busy || root.kepler.statusActivity === "working" || root.keplerAutonomous))
+                        visible: !!(root.kepler && root.keplerAutonomous)
                         acceptedButtons: Qt.AllButtons
                         hoverEnabled: false
                         propagateComposedEvents: true
