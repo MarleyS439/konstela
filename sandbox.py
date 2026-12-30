@@ -74,7 +74,7 @@ def user_dir(key, fallback):
 
 
 def socket_path():
-    key = hashlib.sha1(str(DATA_DIR).encode()).hexdigest()[:12]
+    key = hashlib.sha1(str(DATA_DIR).encode(), usedforsecurity=False).hexdigest()[:12]
     return SOCKET_DIR / f"konstela-{key}.sock"
 
 
@@ -240,7 +240,8 @@ def compactor(read_fd, cg):
             last[d.name] = time.monotonic()
             try:
                 amount = int((d / "memory.current").read_text())
-                free = next(int(l.split()[1]) * 1024 for l in open("/proc/meminfo") if l.startswith("SwapFree:"))
+                with open("/proc/meminfo", encoding="utf-8") as mf:
+                    free = next(int(line.split()[1]) * 1024 for line in mf if line.startswith("SwapFree:"))
                 amount = min(amount, free // 2)       # nunca enche a swap
                 if amount < 4 * 2**20:
                     return

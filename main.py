@@ -34,7 +34,7 @@ from konstela.security.secret_store import SecretStore, read_secret_fd, ensure_s
 from PySide6.QtCore import (
     Property, QAbstractListModel, QByteArray, QMetaObject, QModelIndex, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
 )
-from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QProcessEnvironment, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
+from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, SLOT, QFile, QIODevice, QLibraryInfo, QLocale, QMimeData, QMimeDatabase, QTranslator
 import PySide6.QtWebChannel  # noqa: F401  (registra o qwebchannel.js nos recursos)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtDBus import QDBusMessage
@@ -270,7 +270,7 @@ def runtime_folder():
 
 
 def instance_key(data_dir):
-    return hashlib.sha1(str(data_dir).encode()).hexdigest()[:12]
+    return hashlib.sha1(str(data_dir).encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 def app_info():
@@ -2815,7 +2815,7 @@ class NextcloudSync(QObject):
                             self._post.emit(lambda: self._set("off", ""))
                             return
                         acct = {"server": server, "user": user, "appPassword": app_pw}
-                        self._kw(lambda kw, h: kw.writePassword(h, Passwords.FOLDER, self.ACCOUNT, json.dumps(acct), APP_ID))
+                        self._kw(lambda kw, h, acct=acct: kw.writePassword(h, Passwords.FOLDER, self.ACCOUNT, json.dumps(acct), APP_ID))
                         self._acct = acct
                         self._fetch_profile()
                         self._probe_remote()
@@ -5047,7 +5047,7 @@ class Notifier(QObject):
             else:
                 # Um ícone por site (nome estável): não se acumula a cada execução
                 folder = self._cache
-                digest = hashlib.sha1(notification.origin().host().encode()).hexdigest()[:16]
+                digest = hashlib.sha1(notification.origin().host().encode(), usedforsecurity=False).hexdigest()[:16]
                 path = folder / f"notif-{digest}.png"
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             if img.save(str(path)):
@@ -8744,7 +8744,6 @@ def main():
     privacy.security_log = security_log
     security = Security()
     cleaner = DataCleaner(store, profile, passwords, permissions, data_dir)
-    app.commitDataRequest.connect(lambda _manager: windows.sessionEnding())
     app.aboutToQuit.connect(store.flush)            # gravações adiadas do histórico
     app.aboutToQuit.connect(passwords.lock)         # limpa chave e entradas da memória ao sair
     app.aboutToQuit.connect(cleaner.on_quit)
@@ -8774,14 +8773,15 @@ def main():
                       data_dir, plasma)
 
     compactor.attach(windows)
+    app.commitDataRequest.connect(lambda _manager, w=windows: w.sessionEnding())
 
-    def received(req):
+    def received(req, w=windows):
         tabs = [t["text"] for t in req.get("targets", []) if t.get("kind") == "tab"]
         for tab_id in tabs[:1]:
-            windows.activate_tab(tab_id)
+            w.activate_tab(tab_id)
         if tabs and len(tabs) == len(req.get("targets", [])):
             return                                    # só pediu para mostrar uma aba
-        windows.open_external(resolve_targets(store, req), bool(req.get("private")), bool(req.get("newWindow")))
+        w.open_external(resolve_targets(store, req), bool(req.get("private")), bool(req.get("newWindow")))
     single.received.connect(received)
     app.aboutToQuit.connect(notifier.forget_private)
     app.aboutToQuit.connect(windows.remove_tabs_file)

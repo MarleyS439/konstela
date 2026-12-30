@@ -340,8 +340,10 @@ def _format_size(num_bytes: Any) -> str:
 def list_ollama_models_info(host: str = _DEFAULT_OLLAMA_HOST, timeout: float = 2.0) -> List[Dict[str, str]]:
     """Consulta os modelos instalados no Ollama local no formato esperado pela UI do Konstela."""
     url = f"{(host or 'http://localhost:11434').rstrip('/')}/api/tags"
+    if urllib.parse.urlparse(url).scheme.lower() not in ("http", "https"):
+        return []
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # nosec B310
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except (OSError, ValueError, urllib.error.URLError):
         return []
