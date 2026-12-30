@@ -107,10 +107,10 @@ Rectangle {
                 readonly property var page: strip.tabItems.length, strip.tabItems[index]
                 readonly property bool current: index === strip.currentIndex
                 readonly property bool blank: !page || page.isBlank
-                readonly property bool incognito: page && page.incognito
-                readonly property bool loading: page && page.view.loading
-                readonly property bool audible: page && page.view.recentlyAudible
-                readonly property bool muted: page && page.view.audioMuted
+                readonly property bool incognito: !!(page && page.incognito)
+                readonly property bool loading: !!(page && page.view && page.view.loading)
+                readonly property bool audible: !!(page && page.view && page.view.recentlyAudible)
+                readonly property bool muted: !!(page && page.view && page.view.audioMuted)
                 readonly property bool sleeping: page !== null && page !== undefined && page.sleeping === true
                 readonly property bool discarded: page !== null && page !== undefined && page.discarded === true
                 readonly property bool selected: strip.hasMultiSelection && page !== null && page !== undefined
