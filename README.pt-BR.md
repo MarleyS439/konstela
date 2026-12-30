@@ -55,7 +55,7 @@ As versões clara e escura de cada tela estão em [`docs/screenshots/`](docs/scr
 4. **Senhas**
    * Os logins salvos são cifrados com **AES-256-GCM**; a chave vem da sua **senha mestra** (scrypt) e só fica na memória enquanto as senhas estão desbloqueadas.
    * Guardadas no **KWallet** como entradas embaralhadas, de nomes aleatórios: quem ler a carteira não vê as senhas nem os sites.
-   * **Sincronização com o Nextcloud** de favoritos e senhas, **cifrada de ponta a ponta**: você entra pela página do seu Nextcloud, o servidor só guarda dados embaralhados e mantém um backup cifrado por dia (os 7 últimos), que você restaura ou exclui nas configurações. O formato do backup é versionado e documentado em [FORMATO-DO-COFRE.md](FORMATO-DO-COFRE.md), para continuar valendo nas próximas versões. A foto, o nome e o e-mail da conta aparecem no menu.
+   * **Sincronização com o Nextcloud** de favoritos e senhas, **cifrada de ponta a ponta**: você entra pela página do seu Nextcloud, o servidor só guarda dados embaralhados e mantém um backup cifrado por dia (os 7 últimos), que você restaura ou exclui nas configurações. O formato do backup é versionado para continuar valendo nas próximas versões. A foto, o nome e o e-mail da conta aparecem no menu.
 5. **Leve na memória**
    * Abas paradas **congelam** (sem usar processador) depois de 5 minutos e **saem da memória** depois de 1 hora; os dois tempos podem ser mudados. Congeladas, elas são **comprimidas no zram** do sistema: a memória delas cai para quase nada e a aba volta na hora, sem recarregar.
    * Quando a memória aperta (memória livre ou a pressão PSI do kernel), sai primeiro a aba que mais vale tirar: a que libera mais memória, está parada há mais tempo e é menos usada (o uso soma a cada visita e cai pela metade a cada 30 minutos, então as abas a que você sempre volta ficam). Abas travadas no gerenciador de tarefas, tocando som ou vídeo, usando câmera, microfone ou tela, carregando ou com texto não enviado nunca entram em repouso.
@@ -136,6 +136,7 @@ O app sempre roda da própria cópia em `~/.local/share/konstela-app`, nunca da 
 | --- | --- |
 | `main.py` | O navegador: perfis, janelas, bloqueador, senhas, permissões, integração com o Plasma, gerenciamento de memória |
 | `sandbox.py` | Abre o Konstela dentro do bubblewrap, xdg-dbus-proxy e Landlock |
+| `konstela/` | Pacote Python interno (`security/` para o armazém cifrado de segredos, `ai/` para ponte desacoplada de IA/Kepler) |
 | `qml/` | Interface (Kirigami / Qt Quick) |
 | `js/` | Scripts injetados nas páginas (preenchimento de senhas, barras de rolagem, preferência de codec do YouTube) |
 | `krunner/` | Plugin do KRunner (D-Bus) |

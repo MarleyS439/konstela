@@ -1,17 +1,20 @@
 #!/usr/bin/python3 -I
 # © 2026 MarleyS439. Todos os direitos reservados.
 # SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
-"""Supervisor leve fora da sandbox para conectar o painel do Konstela ao Kepler.
+"""Supervisor leve fora da sandbox para conectar o painel do Konstela aos serviços de IA.
 
-Quando o isolamento (bubblewrap) está ativo, o Kepler não pode rodar dentro da caixa porque
-precisa de acesso ao Ollama, às configurações próprias e às ferramentas locais. Este módulo:
-  • descobre a instalação local do Kepler sem caminhos pessoais fixos;
-  • escuta num socket Unix privado dentro de SOCKET_DIR (sem iniciar o Kepler até ser usado);
-  • quando o usuário ativa e abre o painel, inicia `main.py --bridge --konstela` e repassa
-    mensagens JSON linha a linha;
-  • encerra o processo do Kepler quando o painel desconecta ou o navegador fecha.
+Quando o isolamento (bubblewrap) está ativo, o backend de IA (Kepler instalado ou agente
+Antigravity SDK / Ollama) roda fora da caixa para acessar o Ollama local, APIs externas e
+dispositivos de áudio. Este módulo:
+  • lê configuração externa opcional em ~/.config/konstela/ai.json e variáveis de ambiente;
+  • descobre apenas instalações padrão do Kepler (sem acoplamento a diretórios de projeto);
+  • escuta num socket Unix privado dentro de SOCKET_DIR (sob demanda, sem iniciar até ser usado);
+  • degrada de forma graciosa quando nenhum backend de IA está instalado/ativo.
 """
 
+from __future__ import annotations
+
+import importlib.util
 import json
 import os
 import re
@@ -21,7 +24,10 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional
+
+APP_DIR = Path(__file__).resolve().parents[2]
+_AI_DIR = Path(__file__).resolve().parent
 
 
 def _data_home() -> Path:
@@ -29,12 +35,43 @@ def _data_home() -> Path:
     return Path(val) if val and os.path.isabs(val) else Path.home() / ".local" / "share"
 
 
-def _candidate_dirs() -> List[Path]:
+def _config_home() -> Path:
+    val = os.environ.get("XDG_CONFIG_HOME")
+    return Path(val) if val and os.path.isabs(val) else Path.home() / ".config"
+
+
+def ai_config_path() -> Path:
+    """Caminho do arquivo opcional de configuração externa de IA (~/.config/konstela/ai.json)."""
+    override = os.environ.get("KONSTELA_AI_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return _config_home() / "konstela" / "ai.json"
+
+
+def load_ai_config() -> Dict[str, Any]:
+    """Carrega ~/.config/konstela/ai.json se existir; retorna {} caso contrário."""
+    try:
+        raw = ai_config_path().read_text(encoding="utf-8")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _candidate_kepler_dirs() -> List[Path]:
+    """Diretórios padrão de instalação do Kepler (nunca diretórios pessoais de código-fonte)."""
     dirs: List[Path] = []
-    env_dir = os.environ.get("KONSTELA_KEPLER_DIR")
+    env_dir = os.environ.get("KONSTELA_KEPLER_DIR", "").strip()
     if env_dir:
-        dirs.append(Path(env_dir))
+        dirs.append(Path(env_dir).expanduser())
+
+    cfg_dir = str(load_ai_config().get("kepler_dir") or "").strip()
+    if cfg_dir:
+        dirs.append(Path(cfg_dir).expanduser())
+
     dirs.append(_data_home() / "kepler")
+    dirs.append(Path("/usr/local/share/kepler"))
+    dirs.append(Path("/usr/share/kepler"))
 
     exe = shutil.which("kepler") or shutil.which("kp")
     if exe:
@@ -52,7 +89,6 @@ def _candidate_dirs() -> List[Path]:
         except OSError:
             pass
 
-    dirs.append(Path.home() / "Projetos" / "kepler")
     return dirs
 
 
@@ -79,28 +115,52 @@ def antigravity_enabled() -> bool:
     return _read_configured_engine() == "antigravity"
 
 
-def find_antigravity_dir() -> Optional[Path]:
-    """Encontra o diretório do agente Antigravity SDK local ao repositório do Konstela."""
-    here = Path(__file__).resolve().parent
-    agent = here / "antigravity_agent.py"
-    venv_py = here / ".venv-antigravity" / "bin" / "python"
-    if agent.is_file() and venv_py.is_file():
-        return here
+def find_antigravity_python(repo_dir: Optional[Path] = None) -> Optional[Path]:
+    """Localiza o interpretador Python com o Antigravity SDK instalado."""
+    candidates: List[Path] = []
+    env_py = os.environ.get("KONSTELA_ANTIGRAVITY_PYTHON", "").strip()
+    if env_py:
+        candidates.append(Path(env_py).expanduser())
+
+    cfg_py = str(load_ai_config().get("antigravity_python") or "").strip()
+    if cfg_py:
+        candidates.append(Path(cfg_py).expanduser())
+
+    candidates.append(_data_home() / "konstela" / "antigravity-venv" / "bin" / "python")
+    base = repo_dir or APP_DIR
+    candidates.append(base / ".venv-antigravity" / "bin" / "python")
+
+    for py in candidates:
+        if py.is_file() and os.access(py, os.X_OK):
+            return py
+
+    if importlib.util.find_spec("google.antigravity") is not None:
+        return Path(sys.executable)
     return None
 
 
-def antigravity_command(repo_dir: Path) -> List[str]:
+def find_antigravity_dir() -> Optional[Path]:
+    """Encontra a raiz do Konstela quando o agente Antigravity SDK está disponível."""
+    agent = _AI_DIR / "antigravity_agent.py"
+    if agent.is_file() and find_antigravity_python(APP_DIR) is not None:
+        return APP_DIR
+    return None
+
+
+def antigravity_command(repo_dir: Optional[Path] = None) -> List[str]:
     """Comando para iniciar o agente Antigravity SDK no protocolo JSON do Konstela."""
-    py = repo_dir / ".venv-antigravity" / "bin" / "python"
-    return [str(py), str(repo_dir / "antigravity_agent.py")]
+    base = repo_dir or APP_DIR
+    agent = base / "konstela" / "ai" / "antigravity_agent.py"
+    if not agent.is_file():
+        agent = _AI_DIR / "antigravity_agent.py"
+    py = find_antigravity_python(base) or (base / ".venv-antigravity" / "bin" / "python")
+    return [str(py), str(agent)]
 
 
-def find_kepler_dir() -> Optional[Path]:
-    """Encontra o diretório de instalação do Kepler (ou do agente Antigravity em modo de teste)."""
-    if antigravity_enabled():
-        return find_antigravity_dir()
+def find_kepler_install_dir() -> Optional[Path]:
+    """Encontra uma instalação padrão do Kepler (ignora o seletor de motor Antigravity)."""
     seen = set()
-    for d in _candidate_dirs():
+    for d in _candidate_kepler_dirs():
         try:
             key = str(d.resolve())
         except OSError:
@@ -108,34 +168,79 @@ def find_kepler_dir() -> Optional[Path]:
         if key in seen:
             continue
         seen.add(key)
-        if (d / "main.py").is_file() and ((d / ".venv" / "bin" / "python").is_file() or (d / "run.sh").is_file()):
+        if (d / "main.py").is_file() and (
+            (d / ".venv" / "bin" / "python").is_file() or (d / "run.sh").is_file()
+        ):
             return d
     return None
 
 
+def _configured_kepler_command() -> Optional[List[str]]:
+    raw = load_ai_config().get("kepler_command")
+    if isinstance(raw, list) and raw and all(isinstance(x, str) and x.strip() for x in raw):
+        return [str(x) for x in raw]
+    return None
+
+
+def find_kepler_dir() -> Optional[Path]:
+    """Encontra o diretório de execução do backend de IA ativo (Kepler padrão ou Antigravity)."""
+    if antigravity_enabled():
+        return find_antigravity_dir()
+    installed = find_kepler_install_dir()
+    if installed is not None:
+        return installed
+    if _configured_kepler_command() is not None:
+        return APP_DIR
+    exe = shutil.which("kepler")
+    if exe:
+        return Path(exe).resolve().parent
+    return None
+
+
 def kepler_command(kepler_dir: Path) -> List[str]:
-    """Comando para iniciar o motor JSON do Kepler (ou Antigravity SDK em modo de teste)."""
+    """Comando para iniciar o motor JSON do Kepler (ou Antigravity SDK quando selecionado)."""
     if antigravity_enabled():
         return antigravity_command(kepler_dir)
+    custom = _configured_kepler_command()
+    if custom is not None:
+        return custom
     run_sh = kepler_dir / "run.sh"
     if run_sh.is_file():
         return ["/bin/bash", str(run_sh), "--bridge", "--konstela"]
-    venv_py = kepler_dir / ".venv" / "bin" / "python"
-    py = str(venv_py) if venv_py.is_file() else sys.executable
-    return [py, str(kepler_dir / "main.py"), "--bridge", "--konstela"]
+    main_py = kepler_dir / "main.py"
+    if main_py.is_file():
+        venv_py = kepler_dir / ".venv" / "bin" / "python"
+        py = str(venv_py) if venv_py.is_file() else sys.executable
+        return [py, str(main_py), "--bridge", "--konstela"]
+    exe = shutil.which("kepler")
+    if exe:
+        return [exe, "--bridge", "--konstela"]
+    return [sys.executable, str(main_py), "--bridge", "--konstela"]
 
 
 def _proxy_session(conn: socket.socket, alive_fd: int, kepler_dir: Path) -> None:
     cmd = kepler_command(kepler_dir)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(kepler_dir),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=sys.stderr,
-        bufsize=0,
-        start_new_session=True,
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(kepler_dir),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=sys.stderr,
+            bufsize=0,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        msg = json.dumps({
+            "type": "error",
+            "message": f"Não foi possível iniciar o serviço de IA: {exc}",
+        }, ensure_ascii=False) + "\n"
+        try:
+            conn.sendall(msg.encode("utf-8"))
+        except OSError:
+            pass
+        return
+
     assert proc.stdin is not None and proc.stdout is not None
     c_fd = conn.fileno()
     p_in = proc.stdin.fileno()
@@ -241,7 +346,7 @@ def _proxy_session(conn: socket.socket, alive_fd: int, kepler_dir: Path) -> None
 
 
 def run_supervisor(sock_path: Path, alive_fd: int) -> None:
-    """Escuta por conexões do Konstela e inicia o Kepler sob demanda até alive_fd fechar."""
+    """Escuta por conexões do Konstela e inicia o backend de IA sob demanda até alive_fd fechar."""
     sock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     sock_path.unlink(missing_ok=True)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -261,7 +366,10 @@ def run_supervisor(sock_path: Path, alive_fd: int) -> None:
                     if not kepler_dir:
                         msg = json.dumps({
                             "type": "error",
-                            "message": "Kepler não encontrado neste computador. Instale o Kepler primeiro.",
+                            "message": (
+                                "Nenhum assistente de IA disponível. Instale o Kepler em "
+                                "~/.local/share/kepler ou configure ~/.config/konstela/ai.json."
+                            ),
                         }, ensure_ascii=False) + "\n"
                         conn.sendall(msg.encode("utf-8"))
                         continue

@@ -127,7 +127,15 @@ Item {
             worldId: WebEngineScript.MainWorld,
             runsOnSubFrames: true,
         }] : []
-        profile.userScripts.collection = extra.concat([{
+        const dropGuard = passwords.dropGuardScript ? passwords.dropGuardScript() : ""
+        const sandboxExtra = dropGuard ? [{
+            name: "konstela-drop-guard",
+            sourceCode: dropGuard,
+            injectionPoint: WebEngineScript.DocumentCreation,
+            worldId: WebEngineScript.ApplicationWorld,
+            runsOnSubFrames: false,
+        }] : []
+        profile.userScripts.collection = extra.concat(sandboxExtra, [{
             // Login do Google com identidade de Firefox (só accounts.google.com; ver main.py)
             name: "konstela-ua-quirk",
             sourceCode: passwords.uaQuirkScript(),

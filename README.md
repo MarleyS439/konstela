@@ -55,7 +55,7 @@ Light and dark versions of every screen are in [`docs/screenshots/`](docs/screen
 4. **Passwords**
    * Saved logins are encrypted with **AES-256-GCM**; the key comes from your **master password** (scrypt) and stays in memory only while unlocked.
    * Stored in **KWallet** as opaque entries with random names: anyone reading the wallet sees neither the passwords nor the sites.
-   * **Nextcloud sync** for bookmarks and passwords, **end-to-end encrypted**: you sign in on your own Nextcloud page, the server only stores scrambled data and keeps a daily encrypted backup (last 7) that you can restore or delete in Settings. The backup format is versioned and documented in [FORMATO-DO-COFRE.md](FORMATO-DO-COFRE.md) so it keeps working in future versions. Your account photo, name and email appear in the menu.
+   * **Nextcloud sync** for bookmarks and passwords, **end-to-end encrypted**: you sign in on your own Nextcloud page, the server only stores scrambled data and keeps a daily encrypted backup (last 7) that you can restore or delete in Settings. The backup format is versioned so it keeps working in future versions. Your account photo, name and email appear in the menu.
 5. **Light on memory**
    * Idle tabs **freeze** (no CPU) after 5 minutes and **leave memory** after 1 hour; both times can be changed. Frozen tabs are **compressed into the system's zram**: their memory drops to almost nothing and the tab comes back instantly, without reloading.
    * When memory gets tight (free memory or the kernel's PSI pressure), the tab that is most worth unloading leaves first: the one that frees the most memory, has been idle longest and is used least (usage counts each visit and halves every 30 minutes, so tabs you keep coming back to stay). Tabs that are locked in the task manager, playing audio or video, using the camera, microphone or screen, loading or with unsent text are never put to sleep.
@@ -136,6 +136,7 @@ The app always runs from its own copy in `~/.local/share/konstela-app`, never fr
 | --- | --- |
 | `main.py` | The browser: profiles, windows, blocker, passwords, permissions, Plasma integration, memory management |
 | `sandbox.py` | Starts Konstela inside bubblewrap, xdg-dbus-proxy and Landlock |
+| `konstela/` | Internal Python package (`security/` for encrypted secret store, `ai/` for decoupled AI/Kepler bridge) |
 | `qml/` | Interface (Kirigami / Qt Quick) |
 | `js/` | Scripts injected into pages (password filling, scroll bars, YouTube codec preference) |
 | `krunner/` | KRunner plugin (D-Bus) |

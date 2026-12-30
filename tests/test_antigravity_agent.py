@@ -12,8 +12,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import antigravity_agent as ag_mod
-import kepler_bridge
+from konstela.ai import antigravity_agent as ag_mod
+from konstela.ai import kepler_bridge
 
 
 class TestValidationAndGuards(unittest.TestCase):
@@ -84,8 +84,7 @@ class TestBridgeAndTools(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KONSTELA_ANTIGRAVITY": "1"}):
             self.assertTrue(kepler_bridge.antigravity_enabled())
             cmd = kepler_bridge.kepler_command(repo)
-            self.assertTrue(cmd[0].endswith(".venv-antigravity/bin/python"))
-            self.assertTrue(cmd[1].endswith("antigravity_agent.py"))
+            self.assertTrue(cmd[1].endswith("konstela/ai/antigravity_agent.py"))
 
     def test_emit_state_matches_konstela_qml_schema(self):
         out = io.StringIO()

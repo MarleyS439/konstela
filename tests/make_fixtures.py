@@ -1,7 +1,7 @@
 # © 2026 MarleyS439. Todos os direitos reservados.
 # SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
 """Gera tests/fixtures/vault-v1.kvault UMA VEZ. Não rode de novo: o arquivo fica congelado para
-sempre, e toda versão futura do Konstela precisa continuar lendo-o (ver FORMATO-DO-COFRE.md)."""
+sempre, e toda versão futura do Konstela precisa continuar lendo-o."""
 import json, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import main as m

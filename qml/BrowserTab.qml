@@ -631,7 +631,7 @@ Item {
                 event.accepted = true          // não é atalho do navegador → entrega ao site
         }
 
-        onUrlChanged: { tab.loginFormPresent = false; tab.externalUrl = "" }
+        onUrlChanged: { tab.loginFormPresent = false; tab.externalUrl = ""; tab.dropBlockedMessage = "" }
         onLoadingChanged: (info) => {
             if (info.status === WebEngineLoadingInfo.LoadStartedStatus) {
                 // Página nova (ou recarregada): "permitir desta vez" acaba, avisos recomeçam
@@ -781,6 +781,13 @@ Item {
         function submit(user, password) {
             if (tab.incognito || typeof password !== "string" || !password) return
             tab.loginSubmitted(tab.origin, typeof user === "string" ? user : "", password)
+        }
+        // Arquivo arrastado fora das pastas montadas no isolamento (ver js/drop-guard.js)
+        function sandboxDropBlocked(names) {
+            const label = typeof names === "string" ? T.escapeHtml(names.trim().slice(0, 180)) : ""
+            tab.dropBlockedMessage = label
+                ? "Não foi possível ler <b>" + label + "</b> ao arrastar no modo isolado. Mova o arquivo para Downloads, Documentos, Imagens, Vídeos, Música ou Área de trabalho, ou use o botão de enviar do site."
+                : "O arquivo arrastado está fora das pastas acessíveis no modo isolado. Mova-o para Downloads, Documentos, Imagens, Vídeos, Música ou Área de trabalho."
         }
     }
 
@@ -968,6 +975,26 @@ Item {
                 icon.name: "dialog-close"
                 displayHint: Kirigami.DisplayHint.IconOnly
                 onTriggered: tab.notice = null
+            }
+        ]
+    }
+
+    // Aviso quando um arquivo arrastado não pôde ser lido por estar fora das pastas do isolamento
+    property string dropBlockedMessage: ""
+    Kirigami.InlineMessage {
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Kirigami.Units.smallSpacing }
+        z: 9
+        visible: tab.dropBlockedMessage !== "" && tab.alert === null && tab.notice === null
+        type: Kirigami.MessageType.Warning
+        icon.name: "document-open-folder"
+        showCloseButton: true
+        text: tab.dropBlockedMessage
+        onVisibleChanged: if (!visible) tab.dropBlockedMessage = ""
+        actions: [
+            Kirigami.Action {
+                text: "Entendi"
+                icon.name: "dialog-ok"
+                onTriggered: tab.dropBlockedMessage = ""
             }
         ]
     }
