@@ -68,16 +68,14 @@ def cmd_info(kepler_dir: Optional[Path]) -> int:
 
 
 def _speech_energy(frame: Any) -> float:
-    """Calcula energia RMS com remoção de DC e filtro passa-alta (pré-ênfase) para suprimir
-    ruído grave constante (ventoinha, ar-condicionado, zumbido elétrico)."""
+    """Calcula energia RMS com remoção de offset DC (preserva voz, ignora viés elétrico)."""
     import numpy as np
 
     arr = np.asarray(frame, dtype=np.float32).reshape(-1)
-    if arr.size < 2:
+    if arr.size == 0:
         return 0.0
     arr = arr - float(np.mean(arr))
-    hp = arr[1:] - 0.95 * arr[:-1]
-    return float(np.sqrt(np.mean(hp * hp)))
+    return float(np.sqrt(np.mean(arr * arr)))
 
 
 def cmd_listen(kepler_dir: Optional[Path], whisper_model: str = "") -> int:
@@ -117,16 +115,16 @@ def cmd_listen(kepler_dir: Optional[Path], whisper_model: str = "") -> int:
         started = time.monotonic()
         speech_start_idx = 0
         max_seconds = 25.0
-        silence_limit = 1.6
-        hangover_s = 0.35
+        silence_limit = 1.4
+        hangover_s = 0.40
         last_emit = 0.0
         last_emitted_state = (False, False)
 
         try:
-            # Calibra piso de ruído ambiente com filtro passa-alta (~0.35 s)
-            time.sleep(0.35)
-            calib = [_speech_energy(f) for f in frames[-8:]]
-            noise_floor = float(np.percentile(calib, 40)) if calib else 260.0
+            # Calibra piso de ruído ambiente com percentil baixo para ignorar estalos do PipeWire
+            time.sleep(0.25)
+            calib = [_speech_energy(f) for f in frames[-6:]]
+            noise_floor = float(np.percentile(calib, 25)) if calib else 220.0
             smoothed_energy = noise_floor
 
             while time.monotonic() - started < max_seconds:
@@ -136,16 +134,16 @@ def cmd_listen(kepler_dir: Optional[Path], whisper_model: str = "") -> int:
                 now = time.monotonic()
                 raw_energy = _speech_energy(frames[-1])
                 # Suavização exponencial (EMA) evita picos instantâneos e oscilação rápida
-                smoothed_energy = 0.65 * smoothed_energy + 0.35 * raw_energy
+                smoothed_energy = 0.55 * smoothed_energy + 0.45 * raw_energy
 
-                # Histerese (Schmitt trigger): limiar mais alto para iniciar fala, mais baixo para manter
-                start_threshold = max(360.0, noise_floor * 2.4)
-                stop_threshold = max(240.0, noise_floor * 1.6)
+                # Histerese (Schmitt trigger): limiar calibrado para RMS de voz real
+                start_threshold = max(210.0, noise_floor * 1.65)
+                stop_threshold = max(145.0, noise_floor * 1.25)
 
                 if not is_speaking:
                     if smoothed_energy >= start_threshold:
                         above_streak += 1
-                        if above_streak >= 3:  # ~180 ms contínuos: ignora cliques/teclas/ruídos curtos
+                        if above_streak >= 2:  # ~120 ms contínuos: ignora cliques curtos sem atrasar a fala
                             is_speaking = True
                             last_voice_at = now
                             silence_start = None
@@ -154,8 +152,11 @@ def cmd_listen(kepler_dir: Optional[Path], whisper_model: str = "") -> int:
                                 speech_start_idx = max(0, len(frames) - 6)
                     else:
                         above_streak = 0
-                        # Atualiza lentamente o piso de ruído quando em silêncio
-                        noise_floor = 0.96 * noise_floor + 0.04 * min(raw_energy, start_threshold)
+                        # Acompanha rapidamente queda de transiente inicial e lentamente o ruído constante
+                        if raw_energy < noise_floor:
+                            noise_floor = 0.70 * noise_floor + 0.30 * raw_energy
+                        else:
+                            noise_floor = 0.96 * noise_floor + 0.04 * min(raw_energy, start_threshold)
                 else:
                     if smoothed_energy >= stop_threshold:
                         last_voice_at = now
