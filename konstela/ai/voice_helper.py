@@ -370,7 +370,7 @@ def cmd_wake(kepler_dir: Optional[Path]) -> int:
             _emit("error", message=f"Modelo openWakeWord não encontrado: {path_str}")
             return 1
         oww = Model(wakeword_model_paths=[path_str])
-        threshold = 0.74
+        threshold = 0.68  # Calibração oficial do modelo openWakeWord do Kepler
         chunk = 1280
         sr = int(getattr(config, "SAMPLE_RATE", 16000) or 16000)
         _emit("wake_ready", word=str(word))
@@ -385,33 +385,17 @@ def cmd_wake(kepler_dir: Optional[Path]) -> int:
 
         with sd.InputStream(samplerate=sr, channels=1, dtype="int16", blocksize=chunk, callback=callback):
             cooldown_until = 0.0
-            noise_floor = 260.0
-            hit_streak = 0
             while True:
                 data = audio_q.get()
                 now = time.monotonic()
                 if now < cooldown_until:
-                    hit_streak = 0
-                    continue
-                energy = _speech_energy(data)
-                gate = max(320.0, noise_floor * 1.9)
-                if energy < gate:
-                    # Silêncio/ruído de fundo: adapta piso de ruído e zera sequência de disparo
-                    noise_floor = 0.98 * noise_floor + 0.02 * energy
-                    hit_streak = 0
-                    oww.predict(data)
                     continue
                 pred = oww.predict(data)
                 score = max(float(v) for v in pred.values()) if pred else 0.0
                 if score >= threshold:
-                    hit_streak += 1
-                    if hit_streak >= 2:  # exige 2 quadros seguidos (~160 ms) para evitar falsos positivos
-                        hit_streak = 0
-                        cooldown_until = now + 3.5
-                        _emit("wake_detected", word=str(word), score=round(score, 3))
-                        oww.reset()
-                else:
-                    hit_streak = 0
+                    cooldown_until = now + 2.5
+                    _emit("wake_detected", word=str(word), score=round(score, 3))
+                    oww.reset()
     except Exception as exc:
         _emit("error", message=f"Falha no openWakeWord: {exc}")
         return 1
