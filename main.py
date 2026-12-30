@@ -28,8 +28,8 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I tira o dir do script do sys.path; o app precisa dele
-from kepler_bridge import find_kepler_dir, kepler_command
-from secret_store import SecretStore, read_secret_fd, ensure_store_key
+from konstela.ai.kepler_bridge import find_antigravity_dir, find_kepler_dir, kepler_command
+from konstela.security.secret_store import SecretStore, read_secret_fd, ensure_store_key
 
 from PySide6.QtCore import (
     Property, QAbstractListModel, QByteArray, QMetaObject, QModelIndex, QObject, QProcess, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot,
@@ -2238,6 +2238,12 @@ class Passwords(QObject):
         return (BASE_DIR / "js" / "no-av1.js").read_text(encoding="utf-8")
 
     @Slot(result=str)
+    def dropGuardScript(self):
+        if os.environ.get("KONSTELA_SANDBOXED") != "1":
+            return ""
+        return (BASE_DIR / "js" / "drop-guard.js").read_text(encoding="utf-8")
+
+    @Slot(result=str)
     def bridgeScript(self):
         """qwebchannel.js + conexão com o objeto "konstela" da aba (mundo isolado, quadro principal)."""
         f = QFile(":/qtwebchannel/qwebchannel.js")
@@ -2489,7 +2495,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 # ------------------------------------------------------ formato do cofre e dos backups
-# Especificação completa em FORMATO-DO-COFRE.md. Regras que mantêm as atualizações compatíveis:
+# Regras do formato 1 que mantêm as atualizações compatíveis:
 #   - "version" só sobe numa mudança INCOMPATÍVEL. Acrescentar campos ou coleções não muda nada.
 #   - Quem lê ignora o que não conhece e PRESERVA ao regravar (envelope, conteúdo e itens).
 #   - Versão maior do que a conhecida: só leitura, nada é gravado (pede para atualizar o Konstela).
@@ -2590,7 +2596,7 @@ class NextcloudSync(QObject):
     o Konstela recebe uma senha de aplicativo, que fica no KWallet e pode ser revogada no
     Nextcloud em Configurações → Segurança).
 
-    Cofre: um arquivo Konstela/vault.kvault na conta (formato em FORMATO-DO-COFRE.md). O servidor só vê dados cifrados (AES-256-GCM):
+    Cofre: um arquivo Konstela/vault.kvault na conta (formato 1, versionado). O servidor só vê dados cifrados (AES-256-GCM):
       - SK (aleatória) cifra o cofre inteiro; PK (aleatória) cifra cada senha, uma a uma.
       - SK e PK vão no cabeçalho do arquivo, cifradas com scrypt(senha do cofre). Num computador
         novo, basta essa senha uma vez.
@@ -6755,6 +6761,7 @@ class KeplerClient(QObject):
         self._available = bool(
             os.environ.get("KONSTELA_KEPLER_AVAILABLE") == "1"
             or find_kepler_dir() is not None
+            or find_antigravity_dir() is not None
         )
         self._active_engine = self._store.keplerEngine
         self._active_interactive = self._store.keplerInteractiveResearch
@@ -6883,13 +6890,13 @@ class KeplerClient(QObject):
         self._available = bool(
             os.environ.get("KONSTELA_KEPLER_AVAILABLE") == "1"
             or find_kepler_dir() is not None
+            or find_antigravity_dir() is not None
         )
         self.availabilityChanged.emit()
         self.stateChanged.emit()
 
     @Property(bool, notify=availabilityChanged)
     def antigravityAvailable(self):
-        from kepler_bridge import find_antigravity_dir
         return find_antigravity_dir() is not None
 
     @Property(bool, constant=True)

@@ -1,22 +1,50 @@
 # Python
 __pycache__/
 *.py[cod]
-.venv-antigravity/
+*.pyo
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+.venv-*/
+venv/
+
+# Temporary, patch and archive artifacts
+*.patch
+*.orig
+*.rej
+*.bak
+*.tmp
+*.log
+*.zip
+*.tar.gz
+*.tar.xz
+*.tar.zst
 
 # Local-only files
 integracoes/
 sandbox-mask
+graphify-out/
 
 # Packaging outputs (makepkg)
 packaging/src/
 packaging/pkg/
-packaging/*.tar.gz
 packaging/*.pkg.tar.*
 *.pkg.tar.zst
-dist/
 
-# Editors
+# Editors & OS
 .vscode/
 .idea/
 *.swp
+*.swo
 *~
+.DS_Store
+Thumbs.db

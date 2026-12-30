@@ -1,6 +1,6 @@
 # © 2026 MarleyS439. Todos os direitos reservados.
 # SPDX-License-Identifier: LicenseRef-Konstela-Proprietary
-"""Compatibilidade do formato do cofre e dos backups (FORMATO-DO-COFRE.md).
+"""Compatibilidade do formato do cofre e dos backups (formato 1).
 Os arquivos em tests/fixtures são congelados: se este teste falhar, a mudança quebrou backups
 de quem já usa o Konstela. Corrija o código, nunca o arquivo."""
 import json, os, sys
