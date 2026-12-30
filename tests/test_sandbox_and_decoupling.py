@@ -84,6 +84,25 @@ class TestKeplerDecoupling(unittest.TestCase):
                 self.assertEqual(key, "test-gemini-key")
                 self.assertTrue(model)
 
+    def test_antigravity_falls_back_to_installed_kepler_when_venv_missing(self):
+        with tempfile.TemporaryDirectory(prefix="konstela-agfb-") as td:
+            tdp = Path(td)
+            kdir = tdp / "share" / "kepler"
+            kdir.mkdir(parents=True)
+            (kdir / "main.py").write_text("# stub\n", encoding="utf-8")
+            (kdir / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {
+                "XDG_DATA_HOME": str(tdp / "share"),
+                "XDG_CONFIG_HOME": str(tdp / "config"),
+                "KONSTELA_ANTIGRAVITY": "1",
+                "KONSTELA_KEPLER_DIR": "",
+                "KONSTELA_AI_CONFIG": str(tdp / "config" / "konstela" / "ai.json"),
+            }), mock.patch.object(kepler_bridge, "find_antigravity_dir", return_value=None):
+                found = kepler_bridge.find_kepler_dir()
+                self.assertEqual(found, kdir)
+                cmd = kepler_bridge.kepler_command(found)
+                self.assertIn(str(kdir / "run.sh"), cmd)
+
 
 class TestSandboxDragDropSupport(unittest.TestCase):
     def test_bwrap_mounts_doc_portal_and_xdg_fallbacks(self):

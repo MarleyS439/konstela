@@ -132,7 +132,7 @@ check_deps() {
 # ---------------------------------------------------------------- source code
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 work=""
-cleanup() { [ -n "$work" ] && rm -rf "$work"; }
+cleanup() { [ -n "$work" ] && rm -rf "$work" || true; }
 trap cleanup EXIT
 
 if [ -z "$SRC" ] || [ ! -f "$SRC/main.py" ] || [ ! -f "$SRC/sandbox.py" ]; then
