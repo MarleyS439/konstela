@@ -8490,7 +8490,63 @@ def harden_engine_environment():
     # é o que faz a VA-API engatar no backend GL (ANGLE) que o Chromium usa aqui.
     if gpu_acceleration_enabled() and hw_video_decode_enabled():
         enable_features(["VaapiVideoDecoder", "VaapiVideoDecodeLinuxGL"])
+
+    # DRM (Widevine CDM): se houver libwidevinecdm.so disponível (ex.: Chromium/Chrome/Brave/Vivaldi/Yandex
+    # montado somente-leitura na sandbox), informa explicitamente ao QtWebEngine para suportar áudio/vídeo DRM.
+    if not any(f.startswith("--widevine-path=") for f in kept):
+        cdm = find_widevine_cdm()
+        if cdm and " " not in cdm:
+            kept.append(f"--widevine-path={cdm}")
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(kept)
+
+
+def find_widevine_cdm(search_roots=None):
+    """Localiza o binário libwidevinecdm.so mais recente disponível para reprodução DRM (EME)."""
+    if search_roots is None:
+        cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+        search_roots = (
+            cfg / "chromium" / "WidevineCdm",
+            cfg / "google-chrome" / "WidevineCdm",
+            cfg / "BraveSoftware" / "Brave-Browser" / "WidevineCdm",
+            cfg / "vivaldi" / "WidevineCdm",
+            cfg / "yandex-browser" / "WidevineCdm",
+            Path("/opt/google/chrome/WidevineCdm"),
+            Path("/opt/brave.com/brave/WidevineCdm"),
+            Path("/opt/vivaldi/WidevineCdm"),
+            Path("/usr/lib/chromium/WidevineCdm"),
+            Path("/usr/lib/qt6/plugins/ppapi"),
+        )
+    sub = Path("_platform_specific") / "linux_x64" / "libwidevinecdm.so"
+    for root in search_roots:
+        root = Path(root)
+        if not root.is_dir():
+            continue
+        direct = root / "libwidevinecdm.so"
+        if direct.is_file():
+            return str(direct)
+        direct_sub = root / sub
+        if direct_sub.is_file():
+            return str(direct_sub)
+        hint = root / "latest-component-updated-widevine-cdm"
+        if hint.is_file():
+            try:
+                data = json.loads(hint.read_text(encoding="utf-8"))
+                p = Path(str(data.get("Path") or ""))
+                for cand in (p / sub, p / "libwidevinecdm.so"):
+                    if cand.is_file():
+                        return str(cand)
+            except Exception:                      # noqa: BLE001
+                pass
+        versions = sorted(
+            (d for d in root.iterdir() if d.is_dir() and d.name[0:1].isdigit()),
+            key=lambda d: [int(x) if x.isdigit() else 0 for x in d.name.split(".")],
+            reverse=True,
+        )
+        for ver in versions:
+            for cand in (ver / sub, ver / "libwidevinecdm.so"):
+                if cand.is_file():
+                    return str(cand)
+    return ""
 
 
 def data_dir_path():
