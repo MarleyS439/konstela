@@ -502,6 +502,22 @@ def bwrap_args(proxy_sock, sync_fd, extra_env=None):
               DATA_HOME / "mime", CACHE_HOME / "fontconfig", HOME / ".XCompose"):
         ro(p)
     ro("/var/cache/fontconfig")
+    # DRM (Widevine CDM): monta somente-leitura apenas a pasta do módulo Widevine (nunca perfis/cookies
+    # de outros navegadores) para que serviços protegidos (Amazon Music, Spotify, Netflix, Prime) funcionem
+    # também dentro do isolamento.
+    for cdm_dir in (
+        CONFIG_HOME / "chromium" / "WidevineCdm",
+        CONFIG_HOME / "google-chrome" / "WidevineCdm",
+        CONFIG_HOME / "BraveSoftware" / "Brave-Browser" / "WidevineCdm",
+        CONFIG_HOME / "vivaldi" / "WidevineCdm",
+        CONFIG_HOME / "yandex-browser" / "WidevineCdm",
+        Path("/opt/google/chrome/WidevineCdm"),
+        Path("/opt/brave.com/brave/WidevineCdm"),
+        Path("/opt/vivaldi/WidevineCdm"),
+        Path("/usr/lib/chromium/WidevineCdm"),
+        Path("/usr/lib/qt6/plugins/ppapi"),
+    ):
+        ro(cdm_dir)
 
     # Sessão: Wayland/X11, som, D-Bus filtrado, socket da instância única
     a += ["--dir", str(RUNTIME), "--chmod", "0700", str(RUNTIME)]
