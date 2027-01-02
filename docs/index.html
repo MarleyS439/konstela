@@ -148,7 +148,7 @@
               </span>
               <h3 data-i18n="f1Title">Isolated by Design</h3>
             </div>
-            <p data-i18n="f1Desc">The whole browser runs in a bubblewrap sandbox with a Landlock kernel rule and a filtered D-Bus. It sees only Downloads, your personal folders (read-only) and its own data, so a compromised site cannot reach the rest of your files.</p>
+            <p data-i18n="f1Desc">Runs inside a bubblewrap sandbox with Landlock and a filtered D-Bus. It only accesses Downloads and its own data, with read-only Widevine DRM support.</p>
           </article>
 
           <article class="breeze-card accent-green">
@@ -158,7 +158,7 @@
               </span>
               <h3 data-i18n="f2Title">Ads and Trackers Blocked</h3>
             </div>
-            <p data-i18n="f2Desc">A built-in blocker with EasyList, EasyPrivacy, EasyList Portuguese, Peter Lowe's list and optional AdGuard filters, block element from the right-click menu, optional AdGuard DNS over HTTPS, no client hints, per-site permissions with a live camera and microphone indicator, warnings for deceptive addresses and a security log.</p>
+            <p data-i18n="f2Desc">Built-in EasyList, EasyPrivacy and AdGuard filters, element picker, optional DNS-over-HTTPS, per-site permissions with live mic/camera indicators and phishing warnings.</p>
           </article>
 
           <article class="breeze-card accent-indigo">
@@ -168,7 +168,7 @@
               </span>
               <h3 data-i18n="f3Title">Encrypted Passwords</h3>
             </div>
-            <p data-i18n="f3Desc">Saved logins are encrypted with AES-256-GCM using a key derived from your master password (scrypt) and stored in KWallet as opaque entries. Anyone reading the wallet sees neither the passwords nor which sites they belong to.</p>
+            <p data-i18n="f3Desc">Saved logins are encrypted with AES-256-GCM (scrypt key from your master password) and stored in KWallet as opaque entries — hiding both passwords and domains.</p>
           </article>
 
           <article class="breeze-card accent-purple">
@@ -178,7 +178,7 @@
               </span>
               <h3 data-i18n="f4Title">Light on Memory</h3>
             </div>
-            <p data-i18n="f4Desc">Idle tabs freeze, get compressed into zram (a frozen tab drops from hundreds of MB to almost nothing and comes back instantly, without reloading) and later leave memory, sooner when the kernel reports memory pressure: first the one that frees the most and you use least. A background tab burning CPU freezes early when the processor is busy. Sessions restore without loading every tab, same-site tabs share one process, a task manager (Shift+Esc) shows what each tab costs and lets you lock individual tabs to keep them from suspending (locking many tabs uses more memory and CPU), and YouTube is asked for a format your GPU decodes (H.264 when it cannot do VP9).</p>
+            <p data-i18n="f4Desc">Idle tabs freeze into zram and wake instantly without reloading. Lazy session restore, per-site process sharing, a task manager (Shift+Esc) with tab locking, and GPU-friendly YouTube video.</p>
           </article>
 
           <article class="breeze-card accent-orange">
@@ -188,7 +188,7 @@
               </span>
               <h3 data-i18n="f5Title">Tabs Your Way</h3>
             </div>
-            <p data-i18n="f5Desc">Drag tabs between windows or out into a new one, split view side by side or stacked (Ctrl+Shift+D) with a draggable divider, Ctrl+1..9 to switch tabs, true fullscreen (F11) hiding all browser bars, bookmark folders on the start page and sidebar with drag-and-drop organization, private windows that forget everything when closed, reopen closed tabs, dark mode for sites, a QR code of the page, a full right-click menu (share, save, print, page source), search suggestions, browser extensions and developer tools.</p>
+            <p data-i18n="f5Desc">Drag tabs across windows, split view (Ctrl+Shift+D), bookmark folders, private windows, forced dark mode, QR codes, local file viewer (Ctrl+O), extensions and DevTools.</p>
           </article>
 
           <article class="breeze-card accent-teal">
@@ -198,22 +198,24 @@
               </span>
               <h3 data-i18n="f6Title">At Home in Plasma</h3>
             </div>
-            <p data-i18n="f6Desc">Downloads in the Plasma panel with progress on the taskbar; paused or in-progress downloads survive closing the browser and resume where they stopped; bookmarks, history and open tabs in KRunner; sharing to your phone with KDE Connect; windows that follow Activities; and Kirigami settings that follow the system language.</p>
+            <p data-i18n="f6Desc">Resumable downloads in the Plasma panel, KRunner search for tabs and bookmarks, KDE Connect sharing, Activities support and native Kirigami settings.</p>
           </article>
 
           <article class="breeze-card accent-blue card-wide">
-            <div class="card-header">
-              <span class="card-icon icon-blue" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 00.6-7.95A6 6 0 006.2 9.1 4.5 4.5 0 007 18z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 14l2-2 2 2M12 12v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </span>
-              <h3><span data-i18n="f7Title">Sync with your Nextcloud</span> <span class="new-pill" data-i18n="newPill">New</span></h3>
+            <div class="card-wide-copy">
+              <div class="card-header">
+                <span class="card-icon icon-blue" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 00.6-7.95A6 6 0 006.2 9.1 4.5 4.5 0 007 18z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 14l2-2 2 2M12 12v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </span>
+                <h3><span data-i18n="f7Title">Sync with your Nextcloud</span> <span class="new-pill" data-i18n="newPill">New</span></h3>
+              </div>
+              <p data-i18n="f7Desc">Sync bookmarks and passwords across computers using your own Nextcloud — no third-party server. Everything is end-to-end encrypted with AES-256-GCM before leaving your device.</p>
             </div>
-            <p data-i18n="f7Desc">Bookmarks and passwords follow you between computers through your own Nextcloud, with no Konstela account and no third-party server. Sign in with the official Nextcloud login (an app password you can revoke at any time), choose a vault password, and everything is end-to-end encrypted with AES-256-GCM before it leaves your computer: the server only ever stores ciphertext. Changes merge on their own, even with several computers, and deletions travel too.</p>
             <ul class="card-list">
-              <li data-i18n="f7a">Your profile from Nextcloud: photo, name and e-mail in the menu</li>
-              <li data-i18n="f7b">Daily encrypted backups (last 7), listed in Settings with Restore and Delete</li>
-              <li data-i18n="f7c">A documented, versioned backup format that future versions keep reading</li>
-              <li data-i18n="f7d">Passwords sync only while unlocked; protection against old copies being replayed</li>
+              <li data-i18n="f7a">Nextcloud profile (avatar, name and e-mail) in the menu</li>
+              <li data-i18n="f7b">Daily encrypted backups (last 7) with one-click Restore</li>
+              <li data-i18n="f7c">Versioned vault format with automatic multi-device merge</li>
+              <li data-i18n="f7d">Passwords sync only while unlocked, with replay protection</li>
             </ul>
           </article>
         </div>
